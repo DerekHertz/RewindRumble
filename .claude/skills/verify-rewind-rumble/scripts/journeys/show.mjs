@@ -275,10 +275,12 @@ export function squadMoveFor(show, seatId, leaders = []) {
   if (show?.phase !== "act4_save_2026" || show.step !== "stage1_switchboard") return null;
   const coop = show.coopState;
   if (!coop || coop.tank === "full" || coop.switchboardCleared || coop.advancing) return null;
-  const squad = (coop.squads ?? []).find((q) => q.members?.some((m) => m.seatId === seatId));
+  const squad = (coop.orders ?? []).find((q) => q.members?.some((m) => m.seatId === seatId));
   const me = squad?.members.find((m) => m.seatId === seatId);
   if (!squad || !me || me.acted || squad.phase !== "open") return null;
-  if (squad.members.some((m) => m.seatId !== seatId && leaders.includes(m.seatId) && !m.acted)) return null;
+  if (squad.orderKind === "sequence" && squad.members.find(m => !m.acted) !== me) return null;
+  if (squad.orderKind === "hold_unlock" && !me.holder && squad.members.some(m => m.holder && !m.acted)) return null;
+  if ((!squad.orderKind || squad.orderKind === "all_hands") && squad.members.some((m) => m.seatId !== seatId && leaders.includes(m.seatId) && !m.acted)) return null;
   const missionVisit = coop.missionVisit;
   return {
     key: `${missionVisit}:${squad.id}:${squad.attempt}`,
@@ -325,7 +327,7 @@ export function recordTank(ledger, coop, source = "") {
 
 export function recordCoop(ledger, coop, source = "") {
   if (ledger.tanks) recordTank(ledger, coop, source);
-  for (const q of coop?.squads ?? []) {
+  for (const q of coop?.orders ?? []) {
     const key = `${coop.missionVisit}:${q.id}:${q.attempt}`;
     if (q.phase === "open" || ledger.outcomes.has(key)) continue;
     ledger.outcomes.set(key, { phase: q.phase, control: q.control, members: q.members.map((m) => m.seatId), windowMs: q.windowMs });
@@ -351,7 +353,7 @@ export const ACT4_TOY_MIN = { full: 64, simple: 72 };
 export const ACT4_TAP_MIN = 40;
 
 /**
- * Every way one phone's measured Sync Squads screen falls short (empty = it fits). No scroll either way, the
+ * Every way one phone's measured Shared Orders screen falls short (empty = it fits). No scroll either way, the
  * squad line and the one control wholly on screen, every part of the control (its toy, label, lever slot and
  * handle) on screen, the control no smaller than the floor and its handle no smaller than a tap target.
  * Every squadmate's name sits inside the squad line (a long name wraps, never clips).
@@ -570,7 +572,7 @@ function shovedBy(a, b, contact) {
 }
 
 /**
- * The Act 3 Sync Squads loop's own patience: the journey gives up on the tank after this long. It is the journey's
+ * The Act 3 Shared Orders loop's own patience: the journey gives up on the tank after this long. It is the journey's
  * limit, not a product rule (Mission Control has no time limit of its own); hitting it fails the tank-fill check.
  */
 export const ACT4_JOURNEY_LIMIT_MS = 150_000;
@@ -1547,7 +1549,7 @@ export default async function show(s) {
       );
     });
 
-    await proof.step("Act 3 · Save 2026!: Sync Squads — squads of phones work one big control together (#112), the tank fills and auto-advances, the vault is mashed and auto-launches", async () => {
+    await proof.step("Act 3 · Save 2026!: Shared Orders — squads of phones work one big control together (#112), the tank fills and auto-advances, the vault is mashed and auto-launches", async () => {
       await jump("Act 3");
       await tvStage("act4_save_2026", "intro").waitFor();
       proof.check("TV: header `Act 3 · Save 2026!`", (await header()) === "Act 3 · Save 2026!", await header());
@@ -1559,9 +1561,9 @@ export default async function show(s) {
       await atStep("act4_save_2026", "stage1_switchboard");
       const pub0 = (await showOf(s)).coopState;
       proof.check(
-        "#112 server: the stage opens with an empty tank, 24 successes to fill (2 per phone, capped), and squads of 3 phones — at most 3 at once, each on its own control",
-        pub0.fuel === 0 && pub0.tasksToFill === 24 && (pub0.squads ?? []).length >= 1 && pub0.squads.length <= 3 && pub0.squads.every((q) => q.members.length === 3) && new Set(pub0.squads.map((q) => q.control)).size === pub0.squads.length,
-        { fuel: pub0.fuel, tasksToFill: pub0.tasksToFill, squads: pub0.squads?.map((q) => `${q.id}:${q.control}×${q.members.length}`) },
+        "DER-184: one shared all-hands order opens a six-order tank",
+        pub0.fuel === 0 && pub0.tasksToFill === 6 && pub0.orders.length === 1 && pub0.orders[0].orderKind === "all_hands" && pub0.orders[0].members.length === pub0.waitingOn.length,
+        { fuel: pub0.fuel, tasksToFill: pub0.tasksToFill, orders: pub0.orders?.map((q) => `${q.id}:${q.control}×${q.members.length}`) },
       );
       // The tank waits for every phone. When the stage opens nobody has played yet: the TV names who it is
       // waiting on, and the GM remote lists every seat with a Skip.
@@ -1574,7 +1576,7 @@ export default async function show(s) {
       );
       squadGate.open = true;
       /**
-       * One phone's Sync Squads screen at every ACT4_PHONE_SIZES size (`act4Fit`), its control live and the
+       * One phone's Shared Orders screen at every ACT4_PHONE_SIZES size (`act4Fit`), its control live and the
        * bots in its squad waiting on it: no scroll, the squad line and the one control on screen, the control above
        * its floor. Reduced motion, so a nudging toy is measured at rest. Screenshots at 390×844 and 360×560.
        */
@@ -1618,8 +1620,9 @@ export default async function show(s) {
         }
         for (const [seat, [label, page, simpleMode]] of Object.entries(phoneOf)) {
           const move = squadMoveFor(pub, seat);
-          if (!move || phoneBusy.has(seat) || driven.some((d) => d.key === move.key)) continue;
-          const rec = { phone: label, key: move.key, kind: move.squad.control, how: null };
+          if (!move || phoneBusy.has(seat) || driven.some((d) => d.phone === label && d.key === move.key)) continue;
+          const part = move.squad.members.find(m => m.seatId === seat);
+          const rec = { phone: label, key: move.key, kind: part.control, how: null };
           driven.push(rec);
           const work = async () => {
             await page.locator('[data-testid="save2026-control"][data-live]').waitFor({ timeout: 5_000 });
@@ -1628,17 +1631,24 @@ export default async function show(s) {
               const lines = (await page.getByTestId("save2026-play-switchboard").innerText()).split("\n").map((l) => l.trim()).filter(Boolean);
               const squadLine = (await page.getByTestId("save2026-squad-line").innerText()).trim();
               const word = (await page.locator(".s26-control-label").innerText()).trim();
-              phoneText[label] = { lines, squadLine, word, ok: /^Your squad: /.test(squadLine) && lines.every((l) => squadLine.replace(/\s+/g, " ").includes(l.replace(/\s+/g, " ")) || l === word) };
+              phoneText[label] = { lines, squadLine, word, ok: squadLine.length > 0 && lines.every((l) => squadLine.replace(/\s+/g, " ").includes(l.replace(/\s+/g, " ")) || l === word) };
               const card = tv.getByTestId(`save2026-squad-${move.squad.id}`);
               tvFaces[label] = { members: move.squad.members.length, faces: await card.locator("[data-face]").count().catch(() => 0), call: await card.innerText().catch(() => "") };
               if (!shotTaken) {
                 shotTaken = true;
-                await named(tv, "act4-sync-squads.png");
+                await named(tv, "act4-sync-orders.png");
               }
               await named(page, `act4-phone-${label}-squad.png`);
-              fitResult[label] = await act4PhoneFit(label, page, simpleMode, move.squad.control);
+              fitResult[label] = await act4PhoneFit(label, page, simpleMode, part.control);
             }
-            rec.how = await workControl(page);
+            if (part.holder) {
+              await page.getByTestId("save2026-control").hover();
+              await page.mouse.down();
+              try {
+                await until(async () => (await showOf(s)).coopState?.orders?.[0]?.id !== move.squad.id, { what: "safety hold released", timeout: 25_000 });
+                rec.how = "continuous hold";
+              } finally { await page.mouse.up(); }
+            } else rec.how = await workControl(page);
           };
           phoneBusy.set(
             seat,
@@ -1659,7 +1669,7 @@ export default async function show(s) {
         Object.keys(fitResult).length ? fitResult : "never measured: no phone was dealt into a squad",
       );
       proof.check(
-        "#112 phones: a called phone shows only `Your squad: …` and its control's one word",
+        "#112 phones: a called phone shows its dependency banner and control label",
         !!phoneText.full?.ok && !!phoneText.simple?.ok,
         phoneText,
       );
@@ -1670,7 +1680,7 @@ export default async function show(s) {
       );
       const verdicts = squadVerdicts(driven, squadLedger.outcomes);
       proof.check(
-        "#112 phones + server: each phone's real gesture (tap / hold / spin / pull) led a squad the server scored a success (coopState.squads), not the phone's own echo",
+        "#112 phones + server: each phone's real gesture (tap / hold / spin / pull) led a squad the server scored a success (coopState.orders), not the phone's own echo",
         ["full", "simple"].every((p) => verdicts.some((v) => v.phone === p && v.server === "success")),
         verdicts,
       );

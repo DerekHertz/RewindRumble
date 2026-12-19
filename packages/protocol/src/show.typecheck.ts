@@ -53,16 +53,16 @@ export const revealCountdown: Pick<ShowStateSnapshot, "autoAdvance" | "advanceTi
 
 // One squad's task, the same for the TV and every phone.
 export const squad: CoopSquad = {
-  id: "q3",
+  id: "q3", orderKind: "all_hands", holdingLost: false,
   control: "crank",
-  members: [{ seatId: "nana", name: "Grandma", acted: true }, { seatId: "sam", name: "Sam", acted: false }],
+  members: [{ seatId: "nana", name: "Grandma", control: "button", holder: false, acted: true }, { seatId: "sam", name: "Sam", control: "button", holder: false, acted: false }],
   attempt: 2,
   phase: "open",
   windowMs: 3500,
   windowLeftMs: 1200,
 };
-export const missionControl: Pick<CoopState, "squads" | "fuel" | "fuelTarget" | "tasksDone" | "tasksToFill" | "tank"> = {
-  squads: [squad],
+export const missionControl: Pick<CoopState, "orders" | "fuel" | "fuelTarget" | "tasksDone" | "tasksToFill" | "tank"> = {
+  orders: [squad],
   fuel: 42,
   fuelTarget: 100,
   tasksDone: 5,

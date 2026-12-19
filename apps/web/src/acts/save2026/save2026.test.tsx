@@ -60,7 +60,7 @@ import {
   SPUTTER_SFX_GAP_MS,
   sputterSfxDue,
   squadInput,
-  squadLine,
+
   tankOf,
   vaultPercent,
   waitingLine,
@@ -88,7 +88,8 @@ function squad(id: string, control: CoopSquad["control"], members: Array<[string
   return {
     id,
     control,
-    members: members.map(([seatId, name, acted]) => ({ seatId, name, acted: acted ?? false })),
+    orderKind: "sequence", holdingLost: false,
+    members: members.map(([seatId, name, acted]) => ({ seatId, name, control, holder: false, acted: acted ?? false })),
     attempt: 1,
     phase: "open",
     windowMs: 2500,
@@ -96,7 +97,7 @@ function squad(id: string, control: CoopSquad["control"], members: Array<[string
   };
 }
 
-/** Two squads at once: Ann + Bob on the lever, Cy + Dee on the crank. */
+/** Two successive deals: Ann + Bob on the lever, Cy + Dee on the crank. */
 const SQUADS: CoopSquad[] = [
   squad("q1", "lever", [
     ["ann", "Aunt Ann"],
@@ -110,7 +111,7 @@ const SQUADS: CoopSquad[] = [
 
 function coop(over: Partial<CoopState> = {}): CoopState {
   return {
-    squads: SQUADS,
+    orders: [{ ...SQUADS[0]!, members: SQUADS.flatMap(q => q.members) }],
     missionVisit: VISIT,
     fuel: 42,
     fuelTarget: 100,
@@ -261,7 +262,7 @@ describe("gestures", () => {
  * way a phone fires them: the finger drifting off the pad (or the card re-laying out under a still finger) fires
  * pointerleave; a second finger fires its own pointerdown / pointerup / pointercancel.
  */
-describe("Sync Squads hold pad (#102: a held finger keeps holding)", () => {
+describe("Shared Orders hold pad (#102: a held finger keeps holding)", () => {
   /** `capture`: how the button's `setPointerCapture` behaves (`"absent"`, `"throws"`, or it works). */
   function setup(capture: "ok" | "absent" | "throws" = "ok") {
     let now = 0;
@@ -490,7 +491,7 @@ describe("Sync Squads hold pad (#102: a held finger keeps holding)", () => {
   });
 });
 
-describe("Sync Squads hold pad: only a live pad starts a hold", () => {
+describe("Shared Orders hold pad: only a live pad starts a hold", () => {
   it("a press while the squad is not open (or this phone already acted) starts nothing and sends nothing", () => {
     let now = 0;
     let live = false;
@@ -858,9 +859,9 @@ describe("PR #155 Codex: a control's text is its one word (no emoji glyphs leak 
     const ann = squad("q1", "lever", [["ann", "Aunt Ann"]]);
     for (const kind of CONTROL_KINDS) {
       for (const simple of [false, true]) {
-        const s = { ...ann, control: kind };
-        const html = play(show("stage1_switchboard", { squads: [s] }), "ann", simple);
-        expect(visibleText(html)).toBe(`${squadLine(s, PLAYERS)} ${CONTROL_LABEL[kind]}`);
+        const s = { ...ann, control: kind, members: ann.members.map(m => ({...m, control: kind})) };
+        const html = play(show("stage1_switchboard", { orders: [s] }), "ann", simple);
+        expect(visibleText(html)).toBe(`Your turn! ${CONTROL_LABEL[kind]}`);
         const control = html.slice(html.indexOf('data-testid="save2026-control"'));
         expect(visibleText(control.slice(control.indexOf(">") + 1))).toBe(CONTROL_LABEL[kind]);
         expect(control).not.toMatch(/\p{Extended_Pictographic}/u);
@@ -908,7 +909,7 @@ describe("rules", () => {
   it("finds this phone's squad and names it with the same faces the TV shows", () => {
     const s = coop();
     expect(mySquad(s, "ann")?.id).toBe("q1");
-    expect(mySquad(s, "dee")?.id).toBe("q2");
+    expect(mySquad(s, "dee")?.id).toBe("q1");
     expect(mySquad(s, "nobody")).toBeUndefined();
     // One face per seat, in join order: different seats never share one in a room of up to 16.
     const faces = PLAYERS.map((p) => faceFor(p.memberId, PLAYERS));
@@ -916,7 +917,6 @@ describe("rules", () => {
     expect(faceFor("ann", PLAYERS)).toBe(faceFor("ann", PLAYERS));
     // A seat that left the lobby still gets a face.
     expect(faceFor("ghost", PLAYERS).length).toBeGreaterThan(0);
-    expect(squadLine(SQUADS[0]!, PLAYERS)).toBe(`Your squad: ${faceFor("ann", PLAYERS)} Aunt Ann + ${faceFor("bob", PLAYERS)} Grandpa Bob`);
   });
 
   it("a press names the squad, the visit and the attempt it was made for; the play mode is its own message", () => {
@@ -938,7 +938,7 @@ describe("rules", () => {
     expect(canPress(q, "ann", VISIT, null)).toBe(true);
     expect(canPress(q, "cy", VISIT, null)).toBe(false);
     expect(canPress(q, "ann", VISIT, pressKey(VISIT, q))).toBe(false);
-    expect(canPress({ ...q, members: [{ seatId: "ann", name: "Aunt Ann", acted: true }] }, "ann", VISIT, null)).toBe(false);
+    expect(canPress({ ...q, members: [{ ...q.members[0]!, acted: true }] }, "ann", VISIT, null)).toBe(false);
     expect(canPress({ ...q, phase: "sputter" }, "ann", VISIT, null)).toBe(false);
     expect(canPress({ ...q, phase: "success" }, "ann", VISIT, null)).toBe(false);
     const retry = { ...q, attempt: 2 };
@@ -1005,7 +1005,7 @@ describe("rules", () => {
 /**
  * 12 phones with 24-char wide names (`W`x22 + 01..12) on a 1280x720 TV. jsdom has no layout,
  * so this replays the box arithmetic from save2026.css's own numbers: the TV shell, the stage card, the mission
- * grid, three squad cards of three faces, and the "waiting on" line. Unset line-heights count as a generous 1.3.
+ * grid, a three-column shared order, and the "waiting on" line. Unset line-heights count as a generous 1.3.
  */
 describe("Save2026TvStage at 1280x720 with 12 players and 24-char names (PR #138)", () => {
   const VW = 1280;
@@ -1070,29 +1070,23 @@ describe("Save2026TvStage at 1280x720 with 12 players and 24-char names (PR #138
 
   const names = Array.from({ length: 12 }, (_, i) => `${"W".repeat(22)}${String(i + 1).padStart(2, "0")}`);
   const seats = names.map((n, i) => player(`p${i + 1}`, n));
-  const squads12 = [0, 1, 2].map((k) =>
-    squad(
-      `q${k + 1}`,
-      CONTROL_KINDS[k]!,
-      [0, 1, 2].map((j) => [`p${k * 3 + j + 1}`, names[k * 3 + j]!] as [string, string]),
-    ),
-  );
+  const squads12 = [squad("q1", "button", seats.map(p => [p.memberId, p.name]), {orderKind: "all_hands"})];
   const waitingOn = seats.map((p) => ({ seatId: p.memberId, name: p.name }));
-  const s = show("stage1_switchboard", { squads: squads12, waitingOn });
+  const s = show("stage1_switchboard", { orders: squads12, waitingOn });
   const html = renderToStaticMarkup(<Save2026TvStage show={s} snapshot={snapshot(s, seats)} membersById={{}} reactions={[]} />);
 
-  it("renders the case: three squads of three, every long name, and the waiting-on line", () => {
-    expect(html.match(/data-testid="save2026-squad-/g)).toHaveLength(3);
-    expect(html.match(/class="s26-face-name"/g)).toHaveLength(9);
-    for (const n of names.slice(0, 9)) expect(html).toContain(`<span class="s26-face-name">${n}</span>`);
+  it("renders the case: one order for twelve, every long name, and the waiting-on line", () => {
+    expect(html.match(/data-testid="save2026-squad-/g)).toHaveLength(1);
+    expect(html.match(/class="s26-face-name"/g)).toHaveLength(12);
+    for (const n of names) expect(html).toContain(`<span class="s26-face-name">${n}</span>`);
     expect(html).toContain('data-testid="save2026-tv-waiting-on"');
   });
 
-  it("each squad's faces stay on one row and long names ellipsize (min-width 0) instead of wrapping", () => {
+  it("faces use three columns and long names ellipsize (min-width 0) instead of wrapping", () => {
     const faces = decls(".s26-faces");
     const face = decls(".s26-face");
     const name = decls(".s26-face-name");
-    expect(faces["flex-wrap"]).toBe("nowrap");
+    expect(decls(".s26-squad .s26-faces[data-sync]")["grid-template-columns"]).toBe("repeat(3, minmax(0, 1fr))");
     expect(face["min-width"]).toBe("0");
     expect(decls(".s26-face > .rr-avatar")["flex"]).toBe("none");
     expect(name).toMatchObject({ overflow: "hidden", "text-overflow": "ellipsis", "white-space": "nowrap", "min-width": "0" });
@@ -1119,35 +1113,16 @@ describe("Save2026TvStage at 1280x720 with 12 players and 24-char names (PR #138
     const facesW = sideW - 2 * sqB - sqP.l - sqP.r - iconCol - len(sq["column-gap"]!, font);
     expect(facesW).toBeGreaterThan(300);
 
-    // Faces: [row gap, column gap]; each face is avatar + gap + name (capped at max-width).
-    const faces = decls(".s26-faces");
-    const [rowGap, colGap] = split(faces["gap"]!, " ").map((g) => len(g, font));
-    const faceGap = len(decls(".s26-face")["gap"]!, font);
-    const nameCap = len(decls(".s26-face-name")["max-width"]!, font);
-    const want = AVATAR + faceGap + Math.min(nameCap, names[0]!.length * WIDE_GLYPH_EM * font);
-    let rows = 1;
-    if (faces["flex-wrap"] !== "nowrap") {
-      let used = 0;
-      for (let i = 0; i < 3; i += 1) {
-        const add = (used > 0 ? colGap! : 0) + want;
-        if (used > 0 && used + add > facesW) {
-          rows += 1;
-          used = want;
-        } else used += add;
-      }
-    } else {
-      // One row: the names share what the avatars and gaps leave. Each still shows a few letters.
-      const nameRoom = (facesW - 2 * colGap! - 3 * (AVATAR + faceGap)) / 3;
-      expect(nameRoom, "name room").toBeGreaterThanOrEqual(3 * font);
-    }
-    expect(rows, "face rows per squad").toBe(1);
-    const facesH = len(faces["padding-top"]!, font) + rows * AVATAR + (rows - 1) * rowGap!;
+    const faceFont = Math.min(font, VH * 0.021);
+    const nameRoom = (facesW - 2 * 0.6 * faceFont) / 3 - AVATAR - 0.45 * faceFont;
+    expect(nameRoom).toBeGreaterThanOrEqual(3 * faceFont);
+    const facesH = 26 + 4 * Math.max(AVATAR, 3 * 1.1 * faceFont) + 3 * 0.6 * faceFont;
     const icon = decls(".s26-squad-icon");
     const iconH = len(icon["height"]!, len(icon["font-size"]!, font));
     const call = decls(".s26-squad-call");
     const callH = len(call["font-size"]!, font) * lineHeight(call);
     const squadH = 2 * sqB + sqP.t + sqP.b + Math.max(iconH, callH + len(sq["row-gap"]!, font) + facesH);
-    const squadsH = 3 * squadH + 2 * len(decls(".s26-squads")["gap"]!, font);
+    const squadsH = squadH;
 
     // The tally: the big numbers and the "Fill it with" line.
     const tally = decls(".s26-tally");
@@ -1176,12 +1151,46 @@ describe("Save2026TvStage at 1280x720 with 12 players and 24-char names (PR #138
   });
 });
 
+describe("shared orders", () => {
+  it("shows the current relay step to active, waiting and resting phones", () => {
+    const q = squad("q1","lever",[["ann","Ann"],["bob","Bob"]],{orderKind:"sequence"});
+    const frame = show("stage1_switchboard", {orders:[q]});
+    expect(tv(frame)).toContain("Sequence Relay");
+    expect(play(frame,"ann")).toContain("Your turn!");
+    expect(play(frame,"bob")).toContain("Waiting for Ann to pull the lever");
+    expect(play(frame,"cy")).toContain("Cheer for Ann");
+    expect(canPress(q,"bob",VISIT,null)).toBe(false);
+    q.members[0]!.acted = true;
+    expect(canPress(q,"bob",VISIT,null)).toBe(true);
+  });
+  it("pauses gadgets until the safety pad is down", () => {
+    const q = squad("q1","button",[["ann","Ann"],["bob","Bob"]],{orderKind:"hold_unlock"});
+    q.members[0]!.holder = true;
+    expect(play(show("stage1_switchboard",{orders:[q]}),"ann")).toContain("HOLD to unlock Bob");
+    expect(canPress(q,"bob",VISIT,null)).toBe(false);
+    q.members[0]!.acted = true;
+    expect(canPress(q,"bob",VISIT,null)).toBe(true);
+    q.members[0]!.acted = false;
+    q.holdingLost = true;
+    expect(tv(show("stage1_switchboard",{orders:[q]}))).toContain("HOLDING LOST");
+  });
+  it("calls all hands on one card", () => {
+    const q = squad("q1","button",Array.from({length:12},(_,i)=>[String(i),"Player "+i]),{orderKind:"all_hands"});
+    const html = tv(show("stage1_switchboard",{orders:[q]}));
+    expect(html).toContain("All-Hands Sync");
+    expect(play(show("stage1_switchboard",{orders:[q]}),"0")).toContain("Ready in 3");
+    q.members[1]!.acted = true;
+    expect(play(show("stage1_switchboard",{orders:[q]}),"0")).toContain("Ready — GO!");
+    expect(html.match(/data-face=/g)).toHaveLength(12);
+  });
+});
+
 describe("Save2026TvStage", () => {
-  it("intro (#112, DER-78): the Sync Squads How to Play steps, with a tiny picture", () => {
+  it("intro (#112, DER-78): the Shared Orders How to Play steps, with a tiny picture", () => {
     const html = tv(show("intro"));
     expect(html).toContain('data-howto="act4_save_2026"');
-    expect(html).toContain("Act 3 — Save 2026 (Sync Squads)");
-    expect(html).toContain("Find your squad on TV");
+    expect(html).toContain("Act 3 — Save 2026 (Shared Orders)");
+    expect(html).toContain("Find your part on TV");
     expect(html).toContain("Act TOGETHER!");
     expect(html).toContain(INTRO_PICTURE);
     expect(html).not.toMatch(/Shouted Orders|gadget/i);
@@ -1191,21 +1200,21 @@ describe("Save2026TvStage", () => {
   it("stage 1: one task per squad with its icon, big words and every member's face", () => {
     const html = tv(show("stage1_switchboard"));
     expect(html).toContain('data-testid="save2026-tv-switchboard"');
-    expect(html.match(/data-testid="save2026-squad-/g)).toHaveLength(2);
+    expect(html.match(/data-testid="save2026-squad-/g)).toHaveLength(1);
     expect(html).toContain(CONTROL_CALL.lever);
     expect(html).toContain(CONTROL_CALL.crank);
     expect(html).toContain(CONTROL_ICON.lever);
     for (const p of PLAYERS) expect(html).toContain(`data-face="${p.memberId}"`);
     expect(html).toContain(faceFor("ann", PLAYERS));
-    expect(html).not.toMatch(/order|gadget|shout/i);
+    expect(html).toContain("Shared order");
   });
 
   it("Codex B: a fresh squad's faces are lit and waiting, as the intro promises; the call says the hold's 2s", () => {
-    const html = tv(show("stage1_switchboard", { squads: [squad("q1", "hold", [["ann", "Aunt Ann"], ["bob", "Grandpa Bob"]])] }));
+    const html = tv(show("stage1_switchboard", { orders: [squad("q1", "hold", [["ann", "Aunt Ann"], ["bob", "Grandpa Bob"]])] }));
     expect(html).toMatch(/data-face="ann"[^>]*data-state="go"/);
-    expect(html).toMatch(/data-face="bob"[^>]*data-state="go"/);
+    expect(html).toMatch(/data-face="bob"[^>]*data-state="wait"/);
     expect(html).toContain("HOLD THE PAD 2s!");
-    const acted = tv(show("stage1_switchboard", { squads: [squad("q1", "hold", [["ann", "Aunt Ann", true], ["bob", "Grandpa Bob"]])] }));
+    const acted = tv(show("stage1_switchboard", { orders: [squad("q1", "hold", [["ann", "Aunt Ann", true], ["bob", "Grandpa Bob"]])] }));
     expect(acted).toMatch(/data-face="ann"[^>]*data-state="in"/);
     expect(acted).toMatch(/data-face="bob"[^>]*data-state="go"/);
     const css = readFileSync(new URL("./save2026.css", import.meta.url), "utf8");
@@ -1227,19 +1236,20 @@ describe("Save2026TvStage", () => {
         { windowLeftMs: 1000 },
       ),
     ];
-    const html = tv(show("stage1_switchboard", { squads: acted }));
+    const html = tv(show("stage1_switchboard", { orders: acted }));
     expect(html).toMatch(/data-face="ann"[^>]*data-acted="true"/);
     expect(html).not.toMatch(/data-face="bob"[^>]*data-acted="true"/);
     expect(html).toContain('data-testid="save2026-window"');
   });
 
   it("stage 1: a sputter is a funny miss and says the squad goes again; a success cheers", () => {
-    const html = tv(show("stage1_switchboard", { squads: [squad("q1", "hold", [["ann", "Aunt Ann"]], { phase: "sputter" }), squad("q2", "crank", [["bob", "Grandpa Bob", true]], { phase: "success" })] }));
+    const html = tv(show("stage1_switchboard", { orders: [squad("q1", "hold", [["ann", "Aunt Ann"]], { phase: "sputter" })] }));
+    const success = tv(show("stage1_switchboard", { orders: [squad("q2", "crank", [["bob", "Grandpa Bob", true]], { phase: "success" })] }));
     expect(html).toMatch(/data-testid="save2026-squad-q1"[^>]*data-phase="sputter"/);
     expect(html).toContain("PFFFT!");
     expect(html).toContain("Again!");
-    expect(html).toMatch(/data-testid="save2026-squad-q2"[^>]*data-phase="success"/);
-    expect(html).toContain("NAILED IT!");
+    expect(success).toMatch(/data-testid="save2026-squad-q2"[^>]*data-phase="success"/);
+    expect(success).toContain("NAILED IT!");
   });
 
   it("stage 1 (#95/#98): each tank state has its own cue; the TV names who it still waits on until full", () => {
@@ -1294,14 +1304,14 @@ describe("Save2026PlayView", () => {
       const html = play(show("stage1_switchboard"), "ann", simple);
       expect(html.match(/data-testid="save2026-control"/g)).toHaveLength(1);
       expect(html).toMatch(/data-testid="save2026-control"[^>]*data-kind="lever"/);
-      expect(visibleText(html)).toBe(`${squadLine(SQUADS[0]!, PLAYERS)} ${CONTROL_LABEL.lever}`);
+      expect(visibleText(html)).toBe(`Your turn! ${CONTROL_LABEL.lever}`);
       expect(html.includes('data-simple="true"')).toBe(simple);
     }
   });
 
   it("stage 1: each kind of control renders as its own toy", () => {
     for (const kind of CONTROL_KINDS) {
-      const html = play(show("stage1_switchboard", { squads: [squad("q1", kind, [["ann", "Aunt Ann"]])] }));
+      const html = play(show("stage1_switchboard", { orders: [squad("q1", kind, [["ann", "Aunt Ann"]])] }));
       expect(html).toMatch(new RegExp(`data-testid="save2026-control"[^>]*data-kind="${kind}"`));
       expect(visibleText(html)).toContain(CONTROL_LABEL[kind]);
     }
@@ -1309,13 +1319,13 @@ describe("Save2026PlayView", () => {
 
   it("DER-75: the pump shows 5 empty bars, the switches 3 off toggles, the slider an empty track, in Full and Simple", () => {
     for (const simple of [false, true]) {
-      const pump = play(show("stage1_switchboard", { squads: [squad("q1", "pump", [["ann", "Aunt Ann"]])] }), "ann", simple);
+      const pump = play(show("stage1_switchboard", { orders: [squad("q1", "pump", [["ann", "Aunt Ann"]])] }), "ann", simple);
       expect(pump.match(/class="s26-pump-bar"/g)).toHaveLength(5);
       expect(pump).toMatch(/data-testid="save2026-control"[^>]*data-live="true"/);
-      const sw = play(show("stage1_switchboard", { squads: [squad("q1", "switches", [["ann", "Aunt Ann"]])] }), "ann", simple);
+      const sw = play(show("stage1_switchboard", { orders: [squad("q1", "switches", [["ann", "Aunt Ann"]])] }), "ann", simple);
       expect(sw.match(/class="s26-switch"/g)).toHaveLength(3);
       expect(sw.match(/aria-pressed="false"/g)).toHaveLength(3);
-      const sl = play(show("stage1_switchboard", { squads: [squad("q1", "slider", [["ann", "Aunt Ann"]])] }), "ann", simple);
+      const sl = play(show("stage1_switchboard", { orders: [squad("q1", "slider", [["ann", "Aunt Ann"]])] }), "ann", simple);
       expect(sl).toMatch(/role="slider"[^>]*aria-valuenow="0"/);
       expect(sl).toContain('class="s26-slider-knob"');
       expect(sl.includes('data-simple="true"')).toBe(simple);
@@ -1332,18 +1342,18 @@ describe("Save2026PlayView", () => {
   });
 
   it("stage 1: once this phone acted the control locks with a tick; a sputter and a success show their beat", () => {
-    const acted = play(show("stage1_switchboard", { squads: [squad("q1", "button", [["ann", "Aunt Ann", true], ["bob", "Grandpa Bob"]])] }));
+    const acted = play(show("stage1_switchboard", { orders: [squad("q1", "button", [["ann", "Aunt Ann", true], ["bob", "Grandpa Bob"]])] }));
     expect(acted).toMatch(/data-testid="save2026-control"[^>]*data-acted="true"/);
     expect(visibleText(acted)).toMatch(/✓$/);
-    const sputter = play(show("stage1_switchboard", { squads: [squad("q1", "button", [["ann", "Aunt Ann"]], { phase: "sputter" })] }));
+    const sputter = play(show("stage1_switchboard", { orders: [squad("q1", "button", [["ann", "Aunt Ann"]], { phase: "sputter" })] }));
     expect(sputter).toMatch(/data-testid="save2026-control"[^>]*data-phase="sputter"/);
     expect(visibleText(sputter)).toMatch(/PFFT!$/);
-    const success = play(show("stage1_switchboard", { squads: [squad("q1", "button", [["ann", "Aunt Ann", true]], { phase: "success" })] }));
+    const success = play(show("stage1_switchboard", { orders: [squad("q1", "button", [["ann", "Aunt Ann", true]], { phase: "success" })] }));
     expect(visibleText(success)).toMatch(/YES!$/);
   });
 
   it("stage 1: a phone not in a squad right now watches the TV; a full tank says hands off", () => {
-    const html = play(show("stage1_switchboard", { squads: [SQUADS[1]!] }), "ann");
+    const html = play(show("stage1_switchboard", { orders: [SQUADS[1]!] }), "ann");
     expect(html).not.toContain('data-testid="save2026-control"');
     expect(html).toContain('data-testid="save2026-play-watch"');
     const full = play(show("stage1_switchboard", { tank: "full", fuel: 100 }), "ann");

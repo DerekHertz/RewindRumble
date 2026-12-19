@@ -169,7 +169,7 @@ use rewind_rumble_server::lobby::{self, Channel, LobbyState, Outbound, RoomServe
 use rewind_rumble_server::model::SpiceLevel;
 use rewind_rumble_server::show::{AwardId,
     points, Act5View, AnswerView, BingoCellState, GoalWalkView, FeudBoardView, FeudStage, FeudTeam, FeudTeamScores, FeudTeams, HostCues, HostKey, HotSeatPhase, JeopardyHostClue, JeopardyPhase, JeopardyPublicState, JeopardyResult, JEOPARDY_VALUES, FEUD_POINT_SCALE, FEUD_STRIKES, CoopSquad, CoopState, LiveAnswer, RevealData, RevealSeatPick, RoundKind, SentenceHostBoard, SentencePublicState, SentenceStage, ShowPhase, ShowPrompt, ShowStateSnapshot, ShowStep, ShowView,
-    SquadMember, SquadPhase, TankState, TimerConfig, FUEL_FULL, MAX_SQUADS, SEAT_GRACE_MS, SYNC_WINDOW_COZY_MS, SYNC_WINDOW_FULL_MS, TIMER_MAX_REMAINING_MS,
+    OrderKind, SquadMember, SquadPhase, TankState, TimerConfig, FUEL_FULL, MAX_SQUADS, SEAT_GRACE_MS, SYNC_WINDOW_COZY_MS, SYNC_WINDOW_FULL_MS, TIMER_MAX_REMAINING_MS,
 };
 use rewind_rumble_server::feud_boards::{FeudBoard, FeudBoardAnswer, FeudBoardBook, FeudBoardSource};
 use rewind_rumble_server::feud::{validate_survey_says, validate_who_wrote_that, FeudBank, SurveySaysAnswer, SurveySaysInput, WhoWroteThatInput};
@@ -1588,9 +1588,9 @@ fn coop_error(op: SOp, before: &ShowStateSnapshot, after: &ShowStateSnapshot) ->
         return Some("the team bonus was paid again after liftoff (double launch)".into());
     }
     let room_input = !op.ticks();
-    if room_input && vb.step == ShowStep::Stage1Switchboard && va.step == ShowStep::Stage1Switchboard {
+    if vb.step == ShowStep::Stage1Switchboard && va.step == ShowStep::Stage1Switchboard {
         let b = &vb.coop_state;
-        if cs.fuel < b.fuel || cs.tasks_missed != b.tasks_missed {
+        if cs.fuel < b.fuel || (room_input && cs.tasks_missed != b.tasks_missed) {
             return Some(format!("room input {op:?} cost fuel or charged a miss: {}% ({} missed) -> {}% ({} missed)", b.fuel, b.tasks_missed, cs.fuel, cs.tasks_missed));
         }
         if b.advancing && !cs.advancing {
@@ -1622,11 +1622,20 @@ fn in_play(own: &lobby::Ownership, r: &Run) -> BTreeSet<String> {
 /// an open or sputtering squad is in play (a drop dissolves its squad), and
 /// with anyone in play somebody is dealt a squad (never a soft-lock).
 pub fn squad_shape_error(cs: &CoopState, in_play: &BTreeSet<String>) -> Option<String> {
-    if cs.squads.len() > MAX_SQUADS {
+    if cs.squads.len() > 1 {
         return Some(format!("{} squads at once (max {MAX_SQUADS})", cs.squads.len()));
     }
     let (mut seats, mut controls) = (BTreeSet::new(), BTreeSet::new());
     for q in &cs.squads {
+        if q.phase == SquadPhase::Open && cs.tank != TankState::Full {
+            let holders = q.members.iter().filter(|m| m.holder).count();
+            let valid = match q.order_kind {
+                OrderKind::Sequence => holders == 0 && !q.members.windows(2).any(|w| !w[0].acted && w[1].acted),
+                OrderKind::HoldUnlock => (1..=2).contains(&holders) && holders < q.members.len(),
+                OrderKind::AllHands => holders == 0 && q.members.len() > 1,
+            };
+            if !valid || q.members.iter().all(|m| m.acted) { return Some(format!("invalid or blocked order {q:?}")); }
+        }
         if q.members.is_empty() {
             return Some(format!("squad {} has no members", q.id));
         }
@@ -3232,6 +3241,14 @@ pub fn sync_error(attempts: &mut BTreeMap<(String, u32), Attempt>, cb: Option<&C
                 }
             }
         }
+        if q.order_kind != OrderKind::AllHands {
+            if q.window_left_ms.is_some() || q.phase == Sputter { return Some(format!("{tag}: timed a non-sync order")); }
+            if newly == Some(Success) {
+                if acted.len() != q.members.len() { return Some(format!("{tag}: incomplete order")); }
+                successes += 1;
+            }
+            continue;
+        }
         match q.phase {
             Open if acted.is_empty() => {
                 if q.window_ms != expect(q) || q.window_left_ms.is_some() {
@@ -3324,7 +3341,11 @@ pub fn sync_error(attempts: &mut BTreeMap<(String, u32), Attempt>, cb: Option<&C
 pub fn press_error(p: &Press, cb: &CoopState, ca: &CoopState) -> Option<String> {
     let live = cb.squads.iter().find(|o| p.squad.as_ref().is_some_and(|q| q.id == o.id));
     let should = match (p.kind, &p.seat, live) {
-        (PressKind::Valid, Some(seat), Some(o)) => cb.tank != TankState::Full && o.phase == SquadPhase::Open && o.members.iter().any(|m| &m.seat_id == seat && !m.acted),
+        (PressKind::Valid, Some(seat), Some(o)) => cb.tank != TankState::Full && o.phase == SquadPhase::Open && o.members.iter().any(|m| &m.seat_id == seat && !m.acted && match o.order_kind {
+            OrderKind::Sequence => o.members.iter().find(|p| !p.acted) == Some(m),
+            OrderKind::HoldUnlock => m.holder || o.members.iter().all(|p| !p.holder || p.acted),
+            OrderKind::AllHands => true,
+        }),
         _ => false,
     };
     if let (true, Some(seat), Some(o)) = (should, &p.seat, live) {
@@ -4146,12 +4167,12 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
                 // PR #61 re-check: the GM leaves and reopens Mission Control mid-attempt.
                 4 => open.into_iter().chain([SOp::Coop(0), SOp::Tick(1_000)]).chain(open).collect(),
                 // #95 (SH14): Bob's phone drops, Alice fills the tank alone so it is
-                // held for Bob, Bob is back and his first squad sputters on the held tank.
+                // held for Bob. Finish the solo relay and let the idle safety order rotate to All Hands.
                 5 => open
                     .into_iter()
                     .chain([SOp::Close(1)])
                     .chain((0..6).flat_map(|_| [SOp::Coop(0), SOp::Tick(1_500)]))
-                    .chain([SOp::Reopen(1), SOp::JoinB(1), SOp::Coop(0), SOp::Tick(1_500), SOp::Coop(1), SOp::Tick(3_000)])
+                    .chain([SOp::Reopen(1), SOp::JoinB(1), SOp::Coop(0), SOp::Tick(1_500), SOp::Tick(20_000), SOp::Coop(1), SOp::Tick(4_000)])
                     .collect(),
                 // #98 review (SH14): Bob's phone is off when Mission Control opens, Alice
                 // fills the tank alone, and Bob joins during the celebratory beat.
@@ -4842,9 +4863,10 @@ async fn self_check(world: &World) -> Vec<String> {
     {
         use SquadPhase::{Open, Sputter, Success};
         let squad = |id: &str, members: &[(&str, bool)], phase: SquadPhase, attempt: u32, window: u64, left: Option<u64>| CoopSquad {
+            order_kind: OrderKind::AllHands, holding_lost: false,
             id: id.into(),
             control: rewind_rumble_server::show::ControlKind::Lever,
-            members: members.iter().map(|(s, a)| SquadMember { seat_id: (*s).into(), name: (*s).into(), acted: *a }).collect(),
+            members: members.iter().map(|(s, a)| SquadMember { holder:false, control:rewind_rumble_server::show::ControlKind::Button, seat_id: (*s).into(), name: (*s).into(), acted: *a }).collect(),
             attempt,
             phase,
             window_ms: window,

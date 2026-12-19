@@ -1,8 +1,3 @@
-/**
- * Pure Act 4 rules shared by the TV stage and the phone view. Mirrors the server's #112 Sync Squads
- * (`crates/server/src/show.rs`, `SyncSquads`): squads of 2-3 phones each get one big control, and a task
- * succeeds only when every member acts inside the squad's sync window. The server decides; phones only press.
- */
 import { HOLD_MS, PUMP_TAPS, SWITCH_COUNT } from "./gestures";
 import type { ControlKind, CoopSquad, CoopState, CoopTank, CoopWaiting, LobbyPlayer, LobbySnapshot, ShowRoomClientMessage } from "@rewind-rumble/protocol";
 
@@ -62,7 +57,7 @@ export function faceFor(seatId: string, players: readonly Pick<LobbyPlayer, "mem
 }
 
 export function squadsOf(state: CoopState): CoopSquad[] {
-  return state.squads ?? [];
+  return state.orders ?? [];
 }
 
 /**
@@ -77,11 +72,6 @@ export function faceState(squad: Pick<CoopSquad, "phase">, member: Pick<CoopSqua
 /** The squad this seat is in right now (a seat is in at most one). */
 export function mySquad(state: CoopState, seatId: string): CoopSquad | undefined {
   return squadsOf(state).find((q) => q.members.some((m) => m.seatId === seatId));
-}
-
-/** "Your squad: 🐸 Aunt Ann + 🦊 Grandpa Bob" — the phone's only line besides its control's label. */
-export function squadLine(squad: Pick<CoopSquad, "members">, players: readonly Pick<LobbyPlayer, "memberId">[]): string {
-  return `Your squad: ${squad.members.map((m) => `${faceFor(m.seatId, players)} ${m.name}`).join(" + ")}`;
 }
 
 /** This phone's one action for `squad`, scoped to the Mission Control visit and the attempt it was made in. */
@@ -107,7 +97,7 @@ export function pressKey(missionVisit: number, squad: Pick<CoopSquad, "id" | "at
  */
 export function canPress(squad: CoopSquad, seatId: string, missionVisit: number, sent: string | null): boolean {
   const me = squad.members.find((m) => m.seatId === seatId);
-  return !!me && !me.acted && squad.phase === "open" && sent !== pressKey(missionVisit, squad);
+  return !!me && unlocked(squad, me) && !me.acted && squad.phase === "open" && sent !== pressKey(missionVisit, squad);
 }
 
 /** How much of the sync window is left once someone acted (0-1), or `null` while nobody has. */
@@ -175,4 +165,25 @@ export function findPlayer(snapshot: LobbySnapshot, seatId: string | undefined):
 export function seatName(snapshot: LobbySnapshot, seatId: string | undefined, membersById?: Record<string, { name: string }>): string {
   if (!seatId) return "Anyone";
   return findPlayer(snapshot, seatId)?.name ?? membersById?.[seatId]?.name ?? "Someone";
+}
+
+type Part = CoopSquad["members"][number];
+
+export function unlocked(q: CoopSquad, part: Part) {
+  if (q.orderKind === "sequence") return q.members.find(m => !m.acted) === part;
+  return !!part.holder || q.members.every(m => !m.holder || m.acted);
+}
+
+export function orderCall(q: CoopSquad, seat?: string) {
+  if (q.holdingLost) return "HOLDING LOST — RE-HOLD!";
+  if (q.phase === "success") return "Done!";
+  if (q.phase === "sputter") return "Get ready to retry!";
+  const me = q.members.find(m => m.seatId === seat);
+  if (me?.holder) return (me.acted ? "Holding for " : "HOLD to unlock ") + q.members.filter(m => !m.holder && !m.acted).map(m => m.name).join(" & ") + "!";
+  if (q.orderKind === "all_hands") return "Ready — GO!";
+  const next = q.members.find(m => !m.acted && unlocked(q,m));
+  if (me && !me.acted && unlocked(q,me)) return "Your turn!";
+  if (!next) return "Done!";
+  const action = next.holder ? "hold" : CONTROL_CALL[next.control].toLowerCase().replace("!", "");
+  return (me ? "Waiting for " : "Cheer for ") + next.name + " to " + action + "…";
 }

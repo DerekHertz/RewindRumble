@@ -1,5 +1,5 @@
 /**
- * Sync Squads: the one big control on a squad member's phone, worked with touch or mouse (Pointer Events,
+ * Shared Orders: the one big control on a squad member's phone, worked with touch or mouse (Pointer Events,
  * no device motion) and the keyboard. Seven kinds: pull the lever, tap the button, spin the crank one full turn,
  * hold the pad for 2 s (the phone times the hold), and (DER-75) pump it 5 times, flip all 3 switches on, or slide
  * the igniter across. The gesture math lives in `gestures.ts`; these are thin shells that animate it and call
@@ -7,7 +7,7 @@
  * control (pump, switches, slider) live, to fire again. HTML/SVG only (D-17).
  */
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { ControlKind, SquadPhase } from "@rewind-rumble/protocol";
+import type { ControlKind, CoopSquad, SquadPhase } from "@rewind-rumble/protocol";
 import { useArcadeSfx } from "@rewind-rumble/design-system";
 import {
   allFlipped,
@@ -794,4 +794,37 @@ function Slider({ common, label, fire, live }: { common: Common; label: string; 
       <Label text={label} />
     </div>
   );
+}
+
+/** A safety interlock stays down only while this pointer or key is held. */
+export function SafetyPad({ live, holding, change }: { live: boolean; holding: boolean; change: (down: boolean) => void }) {
+  const down = useRef(false);
+  function set(value: boolean) {
+    if (down.current === value || (value && !live)) return;
+    down.current = value;
+    change(value);
+  }
+  return <div className="s26-control-fit">
+    <button type="button" className="s26-control s26-tap" data-testid="save2026-control" data-kind="hold" data-live={live || undefined}
+      aria-pressed={holding} disabled={!live}
+      onPointerDown={e => { if (e.isPrimary) { e.currentTarget.setPointerCapture(e.pointerId); set(true); } }}
+      onPointerUp={() => set(false)} onLostPointerCapture={() => set(false)} onPointerCancel={() => set(false)}
+      onBlur={() => set(false)} onContextMenu={e => e.preventDefault()}
+      onKeyDown={e => { if (e.key === " " || e.key === "Enter") set(true); }}
+      onKeyUp={e => { if (e.key === " " || e.key === "Enter") set(false); }}>
+      <span className="s26-control-label">{holding ? "HOLDING" : "HOLD"}</span>
+    </button>
+  </div>;
+}
+
+/** Mounted per attempt. Reconnects during a running window join immediately. */
+export function useSyncCountdown(order?: CoopSquad) {
+  const active = order?.orderKind === "all_hands" && order.phase === "open" && !order.members.some(m => m.acted);
+  const [count, setCount] = useState(3);
+  useEffect(() => {
+    if (!active || count === 0) return;
+    const timer = window.setTimeout(() => setCount(count - 1), 1000);
+    return () => window.clearTimeout(timer);
+  }, [active, count]);
+  return active ? count : 0;
 }

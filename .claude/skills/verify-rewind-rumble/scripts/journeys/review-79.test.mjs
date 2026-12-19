@@ -60,8 +60,8 @@ const squadAt = (id, attempt, phase, members, windowMs = 2_500) => ({ id, contro
 
 test("a phone-led attempt the server scored a sputter does not count; its retry's success does", () => {
   const ledger = newSquadLedger();
-  recordCoop(ledger, { missionVisit: 2, squads: [squadAt("q1", 1, "sputter", [["sam", true], ["bot"]])] });
-  recordCoop(ledger, { missionVisit: 2, squads: [squadAt("q1", 2, "success", [["sam", true], ["bot", true]])] });
+  recordCoop(ledger, { missionVisit: 2, orders: [squadAt("q1", 1, "sputter", [["sam", true], ["bot"]])] });
+  recordCoop(ledger, { missionVisit: 2, orders: [squadAt("q1", 2, "success", [["sam", true], ["bot", true]])] });
   assert.deepEqual(
     squadVerdicts([{ key: "2:q1:1" }, { key: "2:q1:2" }, { key: "2:q1:3" }], ledger.outcomes).map((v) => v.server),
     ["sputter", "success", "no result"],
@@ -70,15 +70,15 @@ test("a phone-led attempt the server scored a sputter does not count; its retry'
 
 test("the first beat the server showed for an attempt sticks; open frames record nothing", () => {
   const ledger = newSquadLedger();
-  recordCoop(ledger, { missionVisit: 1, squads: [squadAt("q1", 1, "open", [["a"]])] });
+  recordCoop(ledger, { missionVisit: 1, orders: [squadAt("q1", 1, "open", [["a"]])] });
   assert.equal(ledger.outcomes.size, 0);
-  recordCoop(ledger, { missionVisit: 1, squads: [squadAt("q1", 1, "success", [["a", true]], 3_500)] });
-  recordCoop(ledger, { missionVisit: 1, squads: [squadAt("q1", 1, "sputter", [["a", true]])] });
+  recordCoop(ledger, { missionVisit: 1, orders: [squadAt("q1", 1, "success", [["a", true]], 3_500)] });
+  recordCoop(ledger, { missionVisit: 1, orders: [squadAt("q1", 1, "sputter", [["a", true]])] });
   assert.deepEqual(ledger.outcomes.get("1:q1:1"), { phase: "success", control: "crank", members: ["a"], windowMs: 3_500 });
 });
 
 test("a bot waits for the journey's phone in its squad, then presses once for that attempt", () => {
-  const frame = (sam) => ({ phase: "act4_save_2026", step: "stage1_switchboard", coopState: { missionVisit: 3, tank: "filling", squads: [squadAt("q4", 2, "open", [["sam", sam], ["bot"]])] } });
+  const frame = (sam) => ({ phase: "act4_save_2026", step: "stage1_switchboard", coopState: { missionVisit: 3, tank: "filling", orders: [squadAt("q4", 2, "open", [["sam", sam], ["bot"]])] } });
   assert.equal(squadMoveFor(frame(false), "bot", ["sam"]), null, "the phone has not acted yet");
   const move = squadMoveFor(frame(true), "bot", ["sam"]);
   assert.equal(move.key, "3:q4:2");

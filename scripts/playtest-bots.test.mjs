@@ -17,7 +17,7 @@ test("#112: a bot presses only for its own squad, inside the sync window", () =>
   const coop = {
     missionVisit: 3,
     tank: "filling",
-    squads: [
+    orders: [
       { id: "s1", control: "crank", attempt: 1, phase: "open", windowMs: 2500, members: [{ seatId: "bot", name: "Bot", acted: false }, { seatId: "human", name: "Nana", acted: false }] },
       { id: "s2", control: "hold", attempt: 1, phase: "open", windowMs: 2500, members: [{ seatId: "other", name: "Max", acted: false }] },
     ],
@@ -276,5 +276,16 @@ test("bots never follow a redirect, even to another throwaway server or with --l
   } finally {
     await hop.close();
     await other.close();
+  }
+});
+
+test("a bot waits for the relay leader and safety holders", () => {
+  const members = [{seatId:"lead", holder:true, acted:false}, {seatId:"bot", acted:false}];
+  for (const orderKind of ["sequence", "hold_unlock"]) {
+    const coop = {missionVisit: 1, orders: [{id:"q", attempt:1, phase:"open", orderKind, members}]};
+    members[0].acted = false;
+    assert.equal(squadMove(coop,"bot"),null);
+    members[0].acted = true;
+    assert.equal(squadMove(coop,"bot").msg.value,true);
   }
 });

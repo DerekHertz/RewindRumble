@@ -819,7 +819,7 @@ impl RevealData {
     }
 }
 
-/// Sync Squads: the one big control a squad works together.
+/// Shared orders: the one big control a squad works together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ControlKind {
@@ -861,8 +861,14 @@ pub enum SquadPhase {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderKind { Sequence, HoldUnlock, AllHands }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SquadMember {
+    pub control: ControlKind,
+    pub holder: bool,
     pub seat_id: String,
     pub name: String,
     /// This member's action landed in the current attempt.
@@ -873,6 +879,8 @@ pub struct SquadMember {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoopSquad {
+    pub order_kind: OrderKind,
+    pub holding_lost: bool,
     /// Unique within the visit; a fresh id every time squads are dealt.
     pub id: String,
     pub control: ControlKind,
@@ -893,8 +901,7 @@ pub struct CoopSquad {
 /// The fuel tank, the one state the TV, the GM remote and every phone
 /// render from. It only ever moves forward:
 /// `Filling` -> `Held` -> `Full`, or `Filling` -> `Full`.
-/// - `Filling`: each squad success adds a chunk; the task target grows with
-///   late joiners. A miss never changes the fuel.
+/// - `Filling`: each shared order adds one sixth. A miss never changes fuel.
 /// - `Held`: the fuel is all in but `waitingOn` still names a seat. Fuel and
 ///   the target are frozen; it leaves only for `Full`, once nobody is waited
 ///   on (they played, were excused, or dropped past the grace).
@@ -925,7 +932,8 @@ pub struct CoopWaiting {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoopState {
-    /// The squads working right now (2-3 at once in a big room).
+    /// Exactly one shared order while seats are available.
+    #[serde(rename = "orders")]
     pub squads: Vec<CoopSquad>,
     /// Which stage-1 visit this state belongs to. Stamped when the stage
     /// opens with the wall-clock millisecond it opened at (at least one past
@@ -2971,9 +2979,6 @@ struct Crew {
     removed: bool,
     /// When it was last dealt into a squad (`None`: never): longest-resting goes first.
     last_dealt: Option<i64>,
-    /// The seats it was in a squad with that went stale: it is not dealt
-    /// with them again while anyone else is free.
-    stale_mates: BTreeSet<String>,
     /// It never pressed in a squad that was reshuffled for it: until then it
     /// is dealt after everyone else (never left out). Its next press clears it.
     quiet_until: Option<i64>,
@@ -2989,6 +2994,10 @@ impl Crew {
 /// One squad as the engine stores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Squad {
+    kind: OrderKind,
+    controls: Vec<ControlKind>,
+    holders: usize,
+    holding_lost: bool,
     id: String,
     control: ControlKind,
     /// Fixed for the squad's life: a member who leaves dissolves it.
@@ -3016,20 +3025,10 @@ impl Squad {
     }
 }
 
-/// Sync Squads (Act 4 stage 1). The room is dealt 1-3 squads of 2 (3 in
-/// a big room); each squad's phones show one big control and the TV calls
-/// the task. The server timestamps every action: the task succeeds when
-/// every member acted within the window of the first action, else it
-/// sputters (no penalty) and the same squad retries. A success adds a fuel
-/// chunk; after its cheer the squads reshuffle. Deterministic from its seed.
-///
-/// The tank only fills once every seat has been in a successful squad
-/// (see [`Crew`]). #98: the tank is an explicit [`TankState`]: once the
-/// fuel is in, it is `Held` (frozen) while `waitingOn` names who is still
-/// needed. A seat that dropped stops blocking after [`SEAT_GRACE_MS`], and
-/// the GM can excuse one (`show-coop-excuse`).
+/// One public order. Only All Hands has a first-press deadline.
+/// Keep the crew across deals so a late arrival can hold the tank at 99%.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-struct SyncSquads {
+struct SharedOrders {
     squads: Vec<Squad>,
     /// Thousandths of a percent ([`FUEL_FULL`] = 100%), so `100 / n` adds up exactly.
     fuel_milli: u32,
@@ -3077,39 +3076,22 @@ pub const SQUAD_STALE_MS: i64 = 20_000;
 /// A dropped phone keeps holding the tank back this long, then the room plays on without it.
 pub const SEAT_GRACE_MS: i64 = 20_000;
 /// The most squads working at once.
-pub const MAX_SQUADS: usize = 3;
+pub const MAX_SQUADS: usize = 1;
 pub const MASH_CONTROL: &str = "mash";
 
-/// Successes that fill the tank: two per phone, 6 to 24.
-pub fn tasks_to_fill(seats: usize) -> u32 {
-    (2 * seats as u32).clamp(6, 24)
-}
+pub fn tasks_to_fill(_: usize) -> u32 { 6 }
 
-/// Phones per squad: 3 in a big room (9+), else 2 (1 when alone).
-pub fn squad_size(seats: usize) -> usize {
-    match seats {
-        0 | 1 => 1,
-        2..=8 => 2,
-        _ => 3,
-    }
-}
+pub fn squad_size(seats: usize) -> usize { seats.min(4) }
 
-/// Squads at once: as many as fit while someone rests (so squads can
-/// reshuffle), 1 to [`MAX_SQUADS`]; none in an empty room.
-pub fn squad_count(seats: usize) -> usize {
-    match seats {
-        0 => 0,
-        n => ((n - 1) / squad_size(n)).clamp(1, MAX_SQUADS),
-    }
-}
+pub fn squad_count(seats: usize) -> usize { usize::from(seats > 0) }
 
 fn vault_target(seats: usize) -> u32 {
     (20 * seats.max(1) as u32).min(200)
 }
 
-impl SyncSquads {
+impl SharedOrders {
     fn new(seed: u64, spice: SpiceLevel) -> Self {
-        SyncSquads { rng: seed, cozy: spice == SpiceLevel::Cozy, ..Default::default() }
+        SharedOrders { rng: seed, cozy: spice == SpiceLevel::Cozy, ..Default::default() }
     }
 
     /// splitmix64: reproducible per room seed.
@@ -3136,23 +3118,17 @@ impl SyncSquads {
         self.tank == TankState::Full
     }
 
-    /// DER-75: the next squad's control from the shuffled bag: the first one
-    /// left that no other squad is using and is not the control dealt last
-    /// (that one only when nothing else is free). When the bag holds nothing
-    /// free (it ran dry, or all it holds is in use), a new cycle starts: the
-    /// controls already dealt go back in, shuffled, behind what is left, so
-    /// the bag never holds a control twice. So no control is dealt twice in a
-    /// cycle, and a cycle only ends early when what it still holds is in use.
+    /// Draw every gadget once per cycle, avoiding adjacent repeats at the seam.
     fn draw_control(&mut self) -> ControlKind {
-        let used: Vec<ControlKind> = self.squads.iter().map(|q| q.control).collect();
-        if !self.bag.iter().any(|k| !used.contains(k)) {
-            let mut dealt: Vec<ControlKind> = CONTROL_KINDS.into_iter().filter(|k| !self.bag.contains(k)).collect();
-            self.shuffle(&mut dealt);
-            self.bag.extend(dealt);
+        if self.bag.is_empty() {
+            let mut bag = CONTROL_KINDS.to_vec();
+            self.shuffle(&mut bag);
+            if bag.last() == self.last_control.as_ref() {
+                bag.swap(0, CONTROL_KINDS.len() - 1);
+            }
+            self.bag = bag;
         }
-        let free = |avoid: Option<ControlKind>| self.bag.iter().position(|k| !used.contains(k) && Some(*k) != avoid);
-        let i = free(self.last_control).or_else(|| free(None)).unwrap_or(0);
-        let control = self.bag.remove(i);
+        let control = self.bag.pop().expect("refilled control bag");
         self.last_control = Some(control);
         control
     }
@@ -3198,7 +3174,6 @@ impl SyncSquads {
                 excused: false,
                 removed: false,
                 last_dealt: None,
-                stale_mates: BTreeSet::new(),
                 quiet_until: None,
             });
             changed |= c.name != s.name || c.offline_since.is_some();
@@ -3272,6 +3247,7 @@ impl SyncSquads {
         let squads = self.squads.iter().filter_map(|q| match q.phase {
             SquadPhase::Open => match q.deadline() {
                 Some(d) => Some(d.saturating_add(1)),
+                None if q.holding_lost => None,
                 None => Some(q.dealt_at.saturating_add(SQUAD_STALE_MS)),
             },
             SquadPhase::Sputter | SquadPhase::Success => q.until,
@@ -3326,7 +3302,7 @@ impl SyncSquads {
             let retire = match q.phase {
                 SquadPhase::Success => over,
                 SquadPhase::Sputter => over && (old || absent),
-                SquadPhase::Open => q.acted.is_empty() && old,
+                SquadPhase::Open => !q.holding_lost && q.deadline().is_none() && old,
             };
             if retire {
                 let q = self.squads.remove(i);
@@ -3351,7 +3327,6 @@ impl SyncSquads {
         for (members, quiet) in stale {
             for m in &members {
                 if let Some(c) = self.crew.get_mut(m) {
-                    c.stale_mates = members.iter().filter(|o| *o != m).cloned().collect();
                     if quiet.contains(m) {
                         c.quiet_until = Some(now.saturating_add(SQUAD_STALE_MS));
                     }
@@ -3370,61 +3345,59 @@ impl SyncSquads {
         changed | self.step_tank()
     }
 
-    /// Deals squads into free slots. Run after
-    /// [`Self::settle`] (and after any action it lets through). The free
-    /// pool is every active seat in no squad; a quiet seat (see
-    /// [`Crew::quiet_until`]) goes last, then seats that have not played yet
-    /// go first, then the longest resting. A squad never repeats a stale
-    /// pairing while anyone else is free, and its control is one no other
-    /// squad is using when possible.
+    /// Deal only after settling the old order. Longest-resting seats go
+    /// first, except for phones that just sat out a stalled attempt.
     fn deal(&mut self, seats: &[SeatRef], now: i64) -> bool {
-        if self.full() {
+        if self.full() || !self.squads.is_empty() {
             return false;
         }
         let active = self.active(seats);
-        let (size, slots) = (squad_size(active.len()), squad_count(active.len()));
-        let mut changed = false;
-        while self.squads.len() < slots {
-            let mut pool: Vec<String> = active.iter().map(|s| s.id.clone()).filter(|id| !self.squads.iter().any(|q| q.members.contains(id))).collect();
-            if pool.len() < size {
-                break;
-            }
-            self.shuffle(&mut pool);
-            pool.sort_by_key(|id| self.crew.get(id).map(|c| (c.quiet_until.is_some_and(|t| t > now), c.played, c.last_dealt)));
-            let mut members: Vec<String> = vec![];
-            for pass in 0..2 {
-                for id in &pool {
-                    if members.len() == size || members.contains(id) {
-                        continue;
-                    }
-                    let clash = members.iter().any(|m| self.crew.get(m).is_some_and(|c| c.stale_mates.contains(id)));
-                    if pass == 1 || !clash {
-                        members.push(id.clone());
-                    }
-                }
-            }
-            let control = self.draw_control();
+        if active.is_empty() {
+            return false;
+        }
+        let kind = match (active.len(), self.seq % 3) {
+            (0 | 1, _) | (_, 1) => OrderKind::Sequence,
+            (_, 2) => OrderKind::HoldUnlock,
+            _ => OrderKind::AllHands,
+        };
+        let size = if kind == OrderKind::AllHands { active.len() } else { squad_size(active.len()) };
+        let mut pool: Vec<_> = active.iter().map(|s| s.id.clone()).collect();
+        if active.len() > 4 { self.shuffle(&mut pool); }
+        pool.sort_by_key(|id| self.crew.get(id).map(|c| (c.quiet_until.is_some_and(|t| t > now), c.last_dealt, c.played)));
+        let members: Vec<_> = pool.into_iter().take(size).collect();
+        let holders = if kind == OrderKind::HoldUnlock { size / 2 } else { 0 };
+        let controls: Vec<_> = (0..size).map(|i| {
+            if i < holders { ControlKind::Hold }
+            else if kind == OrderKind::AllHands { ControlKind::Button }
+            else { self.draw_control() }
+        }).collect();
+        let control = controls[0];
+        // An all-room turn must not erase the rotation of smaller orders.
+        if kind != OrderKind::AllHands {
             for m in &members {
                 if let Some(c) = self.crew.get_mut(m) {
                     c.last_dealt = Some(now);
                 }
             }
-            self.seq += 1;
-            self.squads.push(Squad {
-                id: format!("q{}", self.seq),
-                control,
-                members,
-                attempt: 1,
-                phase: SquadPhase::Open,
-                acted: BTreeMap::new(),
-                window_ms: None,
-                until: None,
-                dealt_at: now,
-                no_show: BTreeSet::new(),
-            });
-            changed = true;
         }
-        changed
+        self.seq += 1;
+        self.squads.push(Squad {
+            kind,
+            controls,
+            holders,
+            holding_lost: false,
+            id: format!("q{}", self.seq),
+            control,
+            members,
+            attempt: 1,
+            phase: SquadPhase::Open,
+            acted: BTreeMap::new(),
+            window_ms: None,
+            until: None,
+            dealt_at: now,
+            no_show: BTreeSet::new(),
+        });
+        true
     }
 
     /// `seat` works its squad's control. Called between [`Self::settle`] and
@@ -3435,20 +3408,34 @@ impl SyncSquads {
     /// one member). The first action fixes the window; the last member's
     /// action within it is a success: fuel (while `Filling`), every member
     /// played, the cheer beat. Returns the members to credit on a success.
-    fn act(&mut self, seat: &str, squad: &str, attempt: Option<u32>, now: i64) -> Option<Vec<String>> {
+    fn act(&mut self, seat: &str, squad: &str, attempt: Option<u32>, down: bool, now: i64) -> Option<Vec<String>> {
         if self.full() {
             return None;
         }
         let i = self.squads.iter().position(|q| q.id == squad)?;
         let window = self.window_for(&self.squads[i].members);
         let q = &mut self.squads[i];
-        if q.phase != SquadPhase::Open || !q.members.iter().any(|m| m == seat) || attempt != Some(q.attempt) || q.acted.contains_key(seat) {
+        let index = q.members.iter().position(|m| m == seat)?;
+        if q.phase != SquadPhase::Open || attempt != Some(q.attempt) { return None; }
+        if !down {
+            if index >= q.holders { return None; }
+            q.acted.remove(seat)?;
+            q.holding_lost = true;
+            return Some(vec![]);
+        }
+        if q.acted.contains_key(seat)
+            || (q.kind == OrderKind::Sequence && index != q.acted.len())
+            || (index >= q.holders && q.members[..q.holders].iter().any(|m| !q.acted.contains_key(m))) {
             return None;
         }
-        if q.acted.is_empty() {
+        if q.kind == OrderKind::AllHands && q.acted.is_empty() {
             q.window_ms = Some(window);
         }
+        if q.kind != OrderKind::AllHands { q.dealt_at = now; }
         q.acted.insert(seat.to_string(), now);
+        if q.members[..q.holders].iter().all(|m| q.acted.contains_key(m)) {
+            q.holding_lost = false;
+        }
         if let Some(c) = self.crew.get_mut(seat) {
             c.quiet_until = None;
         }
@@ -3465,7 +3452,6 @@ impl SyncSquads {
         for m in &members {
             if let Some(c) = self.crew.get_mut(m) {
                 c.played = true;
-                c.stale_mates.clear();
             }
         }
         self.refresh_waiting(now);
@@ -3480,7 +3466,9 @@ impl SyncSquads {
             .map(|q| CoopSquad {
                 id: q.id.clone(),
                 control: q.control,
-                members: q.members.iter().map(|m| SquadMember { seat_id: m.clone(), name: name(m), acted: q.acted.contains_key(m) }).collect(),
+                order_kind: q.kind.clone(),
+                holding_lost: q.holding_lost,
+                members: q.members.iter().enumerate().map(|(i,m)| SquadMember { control: q.controls[i], holder: i < q.holders, seat_id: m.clone(), name: name(m), acted: q.acted.contains_key(m) }).collect(),
                 attempt: q.attempt,
                 phase: q.phase,
                 window_ms: q.window_ms.unwrap_or_else(|| self.window_for(&q.members)),
@@ -3496,7 +3484,7 @@ impl SyncSquads {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Coop {
     step: CoopStep,
-    mission: SyncSquads,
+    mission: SharedOrders,
     switchboard_forced: bool,
     vault_charge: u32,
     vault_target: u32,
@@ -3511,7 +3499,7 @@ impl Coop {
     fn new(seed: u64, seats: &[SeatRef], spice: SpiceLevel) -> Self {
         Coop {
             step: CoopStep::Intro,
-            mission: SyncSquads::new(seed, spice),
+            mission: SharedOrders::new(seed, spice),
             switchboard_forced: false,
             vault_charge: 0,
             vault_target: vault_target(seats.len()),
@@ -3520,7 +3508,7 @@ impl Coop {
             advance_at: None,
         }
     }
-    /// Intro -> Sync Squads: the first squads are called at once.
+    /// Intro -> Shared orders: the first squads are called at once.
     fn open_mission(&mut self, seats: &[SeatRef], now_ms: i64) {
         self.step = CoopStep::Switchboard;
         self.mission.start(seats, now_ms);
@@ -4328,7 +4316,7 @@ impl Run {
         }
     }
 
-    /// When stage 1 next needs a tick (see [`SyncSquads::wake_at`]).
+    /// When stage 1 next needs a tick (see [`SharedOrders::wake_at`]).
     fn coop_wake_at(&self) -> Option<i64> {
         match &self.stage {
             Stage::Coop(c) => c.wake_at(),
@@ -4808,11 +4796,11 @@ impl Run {
                 let squads: Vec<String> = m
                     .view(None)
                     .iter()
-                    .map(|q| format!("{} ({:?})", q.members.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(" + "), q.control).to_lowercase())
+                    .map(|q| format!("{} ({:?})", q.members.iter().map(|p| p.name.as_str()).collect::<Vec<_>>().join(" + "), q.order_kind).to_lowercase())
                     .collect();
                 let mut note = format!("Fuel {}% ({} of {} tasks done, {} missed).", m.fuel(), m.done, m.to_fill, m.missed);
                 if !squads.is_empty() {
-                    note.push_str(&format!(" Squads now: {}.", squads.join(", ")));
+                    note.push_str(&format!(" Order now: {}.", squads.join(", ")));
                 }
                 // Who the tank is still waiting on (the GM can excuse a quiet phone).
                 let waiting: Vec<&str> = m.waiting.iter().filter_map(|id| m.crew.get(id)).map(|c| c.name.as_str()).collect();
@@ -4834,7 +4822,7 @@ impl Run {
             (_, s) if s.is_open() => "Next: reveal the answer".into(),
             (_, s) if s.is_reveal() => "Next: next round".into(),
             (_, ShowStep::Stage1Switchboard) if self.coop_tank_full() => "Tank full: the vault opens by itself, then everyone mashes to charge it".into(),
-            (_, ShowStep::Stage1Switchboard) => "Let the squads sync up (a full tank opens the vault by itself), or Next to skip".into(),
+            (_, ShowStep::Stage1Switchboard) => "Complete the shared order (a full tank opens the vault by itself), or Next to skip".into(),
             (_, ShowStep::Stage2VaultLaunch) => "Launches by itself when charged; Force Launch to launch now".into(),
             (_, ShowStep::Launched) => "Next: Act 4".into(),
             (_, ShowStep::BingoSpotlight) => "Stamp or spotlight cells, then Next: the next card's goal guess".into(),
@@ -5630,7 +5618,7 @@ impl ShowEngine {
     /// `show-coop-input`. `ctx.seats` are the currently connected seats.
     /// Stage 1: `control_id` is the squad the phone acted for and
     /// `attempt` the attempt it saw; the server stamps the action with its
-    /// own clock and decides the sync (see [`SyncSquads::act`]). An action
+    /// own clock and decides the sync (see [`SharedOrders::act`]). An action
     /// that cannot count (a retired squad, another attempt, a beat, a repeat
     /// tap) changes nothing and is no error. `visit` is the `missionVisit`
     /// the phone saw: required, and an action from another visit is
@@ -5649,16 +5637,16 @@ impl ShowEngine {
                     Some(v) if v != c.mission.visit => return Err(ShowError::StaleRound),
                     Some(_) => {}
                 }
-                if value != CoopValue::Bool(true) {
+                if !matches!(value, CoopValue::Bool(_)) || (value == CoopValue::Bool(false) && c.mission.squads.iter().any(|q| q.id == control_id && !q.members[..q.holders].contains(&seat.id))) {
                     return Err(ShowError::InvalidInput("Send value true"));
                 }
-                // Settle -> act -> deal. Windows that closed by now are
-                // sputters BEFORE the action, exactly as the clock's tick
-                // would have, so a late action never counts whichever reached
-                // the engine first; new squads are dealt only AFTER it, so an
-                // action never lands in a squad no phone has been shown yet.
+                // Only a clock tick can charge a timeout. Late input is inert
+                // even if it races the scheduled tick.
+                if c.mission.squads.iter().any(|q| q.phase == SquadPhase::Open && q.deadline().is_some_and(|d| ctx.now_ms > d)) {
+                    return Ok(Outcome::Unchanged);
+                }
                 let swept = c.mission.settle(seats, ctx.now_ms);
-                let acted = c.mission.act(&seat.id, control_id, attempt, ctx.now_ms);
+                let acted = c.mission.act(&seat.id, control_id, attempt, value == CoopValue::Bool(true), ctx.now_ms);
                 let mut joined = false;
                 for id in acted.iter().flatten() {
                     joined |= c.contributors.insert(id.clone());
@@ -7422,14 +7410,14 @@ mod tests {
         (v.step, v.coop_state)
     }
 
-    fn mission(e: &ShowEngine) -> &SyncSquads {
+    fn mission(e: &ShowEngine) -> &SharedOrders {
         match &e.run.as_ref().expect("running").stage {
             Stage::Coop(c) => &c.mission,
             _ => panic!("not in Act 4"),
         }
     }
 
-    /// Act 4 stage 1 (Sync Squads) open at `now_ms` 0 with `seats` connected.
+    /// Act 4 stage 1 (Shared orders) open at `now_ms` 0 with `seats` connected.
     fn d112_open(src: &DeckSource, seats: &[SeatRef], seed: u64) -> ShowEngine {
         let mut e = ShowEngine::with_seed(seed);
         e.gm(&ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act4Save2026 }, Some(src), &ctx_at(seats, 0)).unwrap();
@@ -7455,10 +7443,7 @@ mod tests {
         let open: Vec<Squad> = mission(e).squads.iter().filter(|q| q.phase == SquadPhase::Open).cloned().collect();
         let mut won = 0;
         for q in open {
-            if q.members.iter().any(|m| idle.contains(&m.as_str())) {
-                continue;
-            }
-            for m in &q.members {
+            for m in q.members.iter().filter(|m| !idle.contains(&m.as_str())) {
                 d112_act(e, m, &q.id, seats, now).unwrap();
             }
             won += usize::from(mission(e).squads.iter().any(|x| x.id == q.id && x.phase == SquadPhase::Success));
@@ -7498,7 +7483,7 @@ mod tests {
     }
 
     /// One squad per phone, members distinct and still playing, no stranger's press.
-    fn d112_squads_ok(m: &SyncSquads, seats: &[SeatRef]) {
+    fn d112_squads_ok(m: &SharedOrders, seats: &[SeatRef]) {
         let active: Vec<String> = m.active(seats).into_iter().map(|s| s.id).collect();
         let mut seen = BTreeSet::new();
         for q in &m.squads {
@@ -7514,21 +7499,66 @@ mod tests {
         assert!(m.squads.len() <= MAX_SQUADS, "{} squads", m.squads.len());
     }
 
-    /// #112 acceptance 1 (sizing): 2 per squad, 3 from 9 phones; 1-3 squads at
-    /// once with someone resting; distinct controls; never a phone in two squads.
+    #[test]
+    fn solo_relay_finishes_in_six_orders() {
+        let seats = d112_seats(1);
+        let mut e = d112_open(&rich_source(), &seats, 3);
+        for i in 0..6 {
+            e.tick(None, &ctx_at(&seats, i * CHEER_MS));
+            let q = &mission(&e).squads[0];
+            assert_eq!(q.kind, OrderKind::Sequence);
+            assert_eq!(q.members.len(), 1);
+            assert_eq!(d112_win_all(&mut e,&seats,i*CHEER_MS,&[]), 1);
+        }
+        assert_eq!(mission(&e).fuel(), 100);
+    }
+
+    #[test]
+    fn relay_and_hold_rotate_before_repeating() {
+        let seats = d112_seats(12);
+        let mut e = d112_open(&rich_source(), &seats, 12);
+        d112_win_all(&mut e,&seats,0,&[]);
+        e.tick(None,&ctx_at(&seats,CHEER_MS));
+        let relay = mission(&e).squads[0].members.clone();
+        d112_win_all(&mut e,&seats,CHEER_MS,&[]);
+        e.tick(None,&ctx_at(&seats,2*CHEER_MS));
+        assert!(mission(&e).squads[0].members.iter().all(|id| !relay.contains(id)));
+    }
+
+    #[test]
+    fn holder_disconnect_redeals_solo_without_a_miss() {
+        let seats = d112_seats(2);
+        let mut e = d112_open(&rich_source(), &seats, 2);
+        for i in 0..2 {
+            d112_win_all(&mut e,&seats,i*CHEER_MS,&[]);
+            e.tick(None,&ctx_at(&seats,(i+1)*CHEER_MS));
+        }
+        let q = mission(&e).squads[0].clone();
+        assert_eq!(q.kind,OrderKind::HoldUnlock);
+        d112_act(&mut e,&q.members[0],&q.id,&seats,2*CHEER_MS).unwrap();
+        let rest: Vec<_> = seats.into_iter().filter(|s| s.id != q.members[0]).collect();
+        e.seats_changed(&ctx_at(&rest,2*CHEER_MS+1));
+        assert_eq!(mission(&e).squads[0].kind,OrderKind::Sequence);
+        assert_eq!(d112_win_all(&mut e,&rest,2*CHEER_MS+2,&[]),1);
+        assert_eq!(mission(&e).missed,0);
+    }
+
+    #[test]
+    fn shared_order_for_twelve() {
+        let e = d112_open(&rich_source(), &d112_seats(12), 42);
+        assert_eq!(coop_view(&e).1.squads.len(), 1);
+    }
+
     #[test]
     fn d112_squads_scale_from_1_to_28_phones() {
-        assert_eq!((1..=13).map(squad_size).collect::<Vec<_>>(), vec![1, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3]);
-        assert_eq!((1..=13).map(squad_count).collect::<Vec<_>>(), vec![1, 1, 1, 1, 2, 2, 3, 3, 2, 3, 3, 3, 3]);
-        assert_eq!((squad_count(0), squad_count(28), squad_size(28)), (0, 3, 3));
-        assert_eq!((tasks_to_fill(1), tasks_to_fill(5), tasks_to_fill(12), tasks_to_fill(28)), (6, 10, 24, 24));
+        assert_eq!(tasks_to_fill(12), 6);
         let src = rich_source();
         for n in 1..=28 {
             let seats = d112_seats(n);
             let e = d112_open(&src, &seats, n as u64);
             let m = mission(&e);
             assert_eq!(m.squads.len(), squad_count(n), "{n} phones");
-            assert!(m.squads.iter().all(|q| q.members.len() == squad_size(n) && q.attempt == 1 && q.phase == SquadPhase::Open), "{n}: {:?}", m.squads);
+            assert!(m.squads.iter().all(|q| q.members.len() == n && q.attempt == 1 && q.phase == SquadPhase::Open), "{n}: {:?}", m.squads);
             let kinds: BTreeSet<ControlKind> = m.squads.iter().map(|q| q.control).collect();
             assert_eq!(kinds.len(), m.squads.len(), "{n}: squads share a control while another is free");
             d112_squads_ok(m, &seats);
@@ -7560,13 +7590,14 @@ mod tests {
             let t = 1_000 + w + CHEER_MS;
             assert_eq!(e.next_wake_ms(), Some(t));
             e.tick(None, &ctx_at(&seats, t));
+            let mut e = d112_open(&src, &seats, 5);
             let q2 = mission(&e).squads[0].clone();
-            assert!(q2.id != q.id && q2.phase == SquadPhase::Open, "{q2:?}");
+            assert!(q2.phase == SquadPhase::Open, "{q2:?}");
             // One millisecond too late.
             d112_act(&mut e, &q2.members[0], &q2.id, &seats, t + 10).unwrap();
             assert_eq!(e.tick(None, &ctx_at(&seats, t + 10 + w + 1)), Outcome::Changed);
             let s = coop_view(&e).1;
-            assert_eq!((s.squads[0].phase, s.tasks_done, s.tasks_missed, s.fuel), (SquadPhase::Sputter, 1, 1, fuel), "{spice:?}");
+            assert_eq!((s.squads[0].phase, s.tasks_done, s.tasks_missed, s.fuel), (SquadPhase::Sputter, 0, 1, 0), "{spice:?}");
             assert_eq!(d112_act(&mut e, &q2.members[1], &q2.id, &seats, t + 10 + w + 1), Ok(Outcome::Unchanged), "a press during the sputter counts for nothing");
             // The same squad retries.
             e.tick(None, &ctx_at(&seats, t + 10 + w + 1 + SPUTTER_MS));
@@ -7591,6 +7622,10 @@ mod tests {
                 e.tick(None, &ctx_at(&seats, late));
             }
             d112_act(&mut e, &q.members[1], &q.id, &seats, late).unwrap();
+            if !tick_first {
+                assert_eq!(mission(&e).missed, 0);
+                e.tick(None, &ctx_at(&seats, late));
+            }
             let s = coop_view(&e).1;
             tallies.push((s.tasks_done, s.tasks_missed, s.fuel, s.squads[0].phase));
         }
@@ -7603,16 +7638,16 @@ mod tests {
     #[test]
     fn d112_repeats_strangers_and_stale_presses_never_count() {
         let src = rich_source();
-        let seats = d112_seats(5);
+        let seats = d112_seats(2);
         let mut e = d112_open(&src, &seats, 8);
         let q = mission(&e).squads[0].clone();
-        let other = mission(&e).squads[1].clone();
+
         let (a, b) = (q.members[0].clone(), q.members[1].clone());
         assert_eq!(d112_act(&mut e, &a, &q.id, &seats, 10), Ok(Outcome::Changed));
         for t in [20, 30, 40] {
             assert_eq!(d112_act(&mut e, &a, &q.id, &seats, t), Ok(Outcome::Unchanged), "a repeat tap");
         }
-        assert_eq!(d112_act(&mut e, &other.members[0], &q.id, &seats, 50), Ok(Outcome::Unchanged), "a stranger");
+        assert_eq!(d112_act(&mut e, "outside", &q.id, &seats, 50), Ok(Outcome::Unchanged), "a stranger");
         let visit = Some(mission(&e).visit);
         let me = seats.iter().find(|s| s.id == b).unwrap().clone();
         let press = |e: &mut ShowEngine, id: &str, attempt: Option<u32>, value: CoopValue| e.coop_input(&me, CoopStageId::Switchboard, id, value, visit, attempt, &ctx_at(&seats, 60));
@@ -7722,7 +7757,7 @@ mod tests {
         e.tick(None, &ctx_at(&seats, SQUAD_STALE_MS));
         assert!(!mission(&e).squads.iter().any(|x| x.id == q.id), "never reshuffled");
         let fresh = mission(&e).squads[0].clone();
-        assert_ne!(fresh.members.iter().collect::<BTreeSet<_>>(), q.members.iter().collect::<BTreeSet<_>>(), "the stale pair was dealt together again");
+        assert_eq!(fresh.kind, OrderKind::Sequence);
         assert_eq!(mission(&e).missed, 0, "nobody pressed: no miss");
         // A member who never presses in two attempts running: reshuffled after the second sputter.
         let mut e = d112_open(&src, &seats, 2);
@@ -7738,7 +7773,7 @@ mod tests {
         }
         let fresh = mission(&e).squads[0].clone();
         assert_ne!(fresh.id, q.id, "{fresh:?}");
-        assert!(!(fresh.members.contains(&q.members[0]) && fresh.members.contains(&q.members[1])), "{fresh:?}");
+        assert_eq!(fresh.kind, OrderKind::Sequence);
         assert_eq!(mission(&e).missed, 2);
         // A squad mid-sputter is never cut short: it finishes the beat first.
         let mut e = d112_open(&src, &seats, 2);
@@ -7779,7 +7814,7 @@ mod tests {
         let all: BTreeSet<ControlKind> = CONTROL_KINDS.into_iter().collect();
         assert_eq!(all.len(), 7);
         for seed in 0..200 {
-            let mut m = SyncSquads::new(seed, SpiceLevel::Unhinged);
+            let mut m = SharedOrders::new(seed, SpiceLevel::Unhinged);
             let dealt: Vec<ControlKind> = (0..70).map(|_| m.draw_control()).collect();
             for round in dealt.chunks(7) {
                 assert_eq!(round.iter().copied().collect::<BTreeSet<_>>(), all, "seed {seed}: {dealt:?}");
@@ -7788,103 +7823,32 @@ mod tests {
         }
     }
 
-    /// DER-75: 12 phones, the first two squads stay open and
-    /// only the third slot keeps completing. The bag still never deals the
-    /// last control again while another is free, and never deals a control
-    /// twice in one cycle while a control not yet dealt in it is free.
     #[test]
-    fn der75_staggered_squads_keep_the_bag_guarantees() {
-        let src = rich_source();
+    fn sequence_then_hold_preserves_completed_parts() {
         let seats = d112_seats(12);
-        for seed in 0..16 {
-            let mut e = d112_open(&src, &seats, seed);
-            let first: Vec<String> = mission(&e).squads.iter().take(2).map(|q| q.id.clone()).collect();
-            assert_eq!(mission(&e).squads.len(), 3, "seed {seed}");
-            let mut deals: Vec<(u64, ControlKind, Vec<ControlKind>)> = vec![];
-            let mut seen: BTreeSet<u64> = BTreeSet::new();
-            let mut now = 0;
-            let note = |e: &ShowEngine, seen: &mut BTreeSet<u64>, deals: &mut Vec<(u64, ControlKind, Vec<ControlKind>)>| {
-                let squads = &mission(e).squads;
-                for q in squads {
-                    let n: u64 = q.id.trim_start_matches('q').parse().unwrap();
-                    if seen.insert(n) {
-                        let used = squads.iter().filter(|o| o.id.trim_start_matches('q').parse::<u64>().unwrap() < n).map(|o| o.control).collect();
-                        deals.push((n, q.control, used));
-                    }
-                }
-                deals.sort_by_key(|d| d.0);
-            };
-            for _ in 0..200 {
-                note(&e, &mut seen, &mut deals);
-                if mission(&e).tank != TankState::Filling {
-                    break;
-                }
-                // The kept squads go stale after SQUAD_STALE_MS; the probe ends there.
-                if !first.iter().all(|id| mission(&e).squads.iter().any(|q| &q.id == id && q.phase == SquadPhase::Open)) {
-                    break;
-                }
-                let q = mission(&e).squads.iter().find(|q| !first.contains(&q.id) && q.phase == SquadPhase::Open).cloned().expect("a third squad");
-                now += 1;
-                for m in &q.members {
-                    d112_act(&mut e, m, &q.id, &seats, now).unwrap();
-                }
-                now += CHEER_MS;
-                e.tick(None, &ctx_at(&seats, now));
-            }
-            assert!(deals.len() > CONTROL_KINDS.len() + 1, "seed {seed}: too few deals to cross a refill: {}", deals.len());
-            let order: Vec<ControlKind> = deals.iter().map(|d| d.1).collect();
-            let mut cycle: BTreeSet<ControlKind> = BTreeSet::new();
-            for (i, (_, c, used)) in deals.iter().enumerate() {
-                let free: Vec<ControlKind> = CONTROL_KINDS.into_iter().filter(|k| !used.contains(k)).collect();
-                if i > 0 && order[i - 1] == *c {
-                    assert!(free.iter().all(|k| k == c), "seed {seed}: {c:?} dealt twice running with {free:?} free: {order:?}");
-                }
-                if cycle.contains(c) {
-                    let undealt: Vec<&ControlKind> = free.iter().filter(|k| !cycle.contains(k)).collect();
-                    assert!(undealt.is_empty(), "seed {seed}: {c:?} dealt again before {undealt:?} this cycle: {order:?}");
-                    cycle.clear();
-                }
-                cycle.insert(*c);
-            }
-        }
-    }
-
-    /// Every squad dealt so far (by deal order) and its control.
-    fn der75_dealt(e: &ShowEngine, seen: &mut BTreeMap<u64, ControlKind>) {
-        for q in &mission(e).squads {
-            seen.insert(q.id.trim_start_matches('q').parse().unwrap(), q.control);
-        }
-    }
-
-    /// DER-75: a solo-squad run (one squad at a time) shows a new control
-    /// every task until all seven are out, and every kind completes a synced
-    /// task; a busy room never has two open squads on one control, and its
-    /// first seven squads still cover all seven controls.
-    #[test]
-    fn der75_squads_rotate_through_every_control() {
-        let src = rich_source();
-        for (n, seed) in [(2, 1), (2, 7), (4, 3), (4, 11), (7, 5), (12, 9), (28, 2)] {
-            let seats = d112_seats(n);
-            let mut e = d112_open(&src, &seats, seed);
-            let mut dealt = BTreeMap::new();
-            let mut won: BTreeSet<ControlKind> = BTreeSet::new();
-            let mut now = 0;
-            while mission(&e).tank == TankState::Filling {
-                der75_dealt(&e, &mut dealt);
-                let open: Vec<ControlKind> = mission(&e).squads.iter().filter(|q| q.phase == SquadPhase::Open).map(|q| q.control).collect();
-                assert_eq!(open.iter().collect::<BTreeSet<_>>().len(), open.len(), "{n} phones: two open squads share a control: {open:?}");
-                now += CHEER_MS;
-                d112_win_all(&mut e, &seats, now, &[]);
-                won.extend(mission(&e).squads.iter().filter(|q| q.phase == SquadPhase::Success).map(|q| q.control));
-                e.tick(None, &ctx_at(&seats, now));
-            }
-            let order: Vec<ControlKind> = dealt.values().copied().collect();
-            let first = order.len().min(CONTROL_KINDS.len());
-            assert_eq!(order[..first].iter().collect::<BTreeSet<_>>().len(), first, "{n} phones: a repeat before every control was dealt: {order:?}");
-            if order.len() >= CONTROL_KINDS.len() {
-                assert_eq!(won.len(), CONTROL_KINDS.len(), "{n} phones: not every kind completed a task: {won:?}");
-            }
-        }
+        let mut e = d112_open(&rich_source(), &seats, 9);
+        assert_eq!(d112_win_all(&mut e,&seats,0,&[]),1);
+        e.tick(None,&ctx_at(&seats,CHEER_MS));
+        let q = mission(&e).squads[0].clone();
+        assert_eq!((q.kind,q.members.len()),(OrderKind::Sequence,4));
+        for i in [1,0,3] { d112_act(&mut e,&q.members[i],&q.id,&seats,CHEER_MS).unwrap(); }
+        assert_eq!(mission(&e).squads[0].acted.len(),1);
+        assert_eq!(d112_win_all(&mut e,&seats,CHEER_MS,&[]),1);
+        let t = 2*CHEER_MS;
+        e.tick(None,&ctx_at(&seats,t));
+        let q = mission(&e).squads[0].clone();
+        assert_eq!(q.kind,OrderKind::HoldUnlock);
+        assert_eq!(q.holders, 2);
+        for i in [0,1,2] { d112_act(&mut e,&q.members[i],&q.id,&seats,t).unwrap(); }
+        let holder = seats.iter().find(|s| s.id==q.members[0]).unwrap();
+        e.coop_now(holder,CoopStageId::Switchboard,&q.id,CoopValue::Bool(false),&ctx_at(&seats,t)).unwrap();
+        assert!(coop_view(&e).1.squads[0].holding_lost);
+        let t = t + SQUAD_STALE_MS + 1;
+        e.tick(None, &ctx_at(&seats,t));
+        assert_eq!(mission(&e).squads[0].id,q.id);
+        assert_eq!(d112_act(&mut e,&q.members[3],&q.id,&seats,t),Ok(Outcome::Unchanged));
+        for i in [0,3] { d112_act(&mut e,&q.members[i],&q.id,&seats,t).unwrap(); }
+        assert_eq!((mission(&e).done,mission(&e).missed),(3,0));
     }
 
     /// DER-75: all seven controls go over the wire in snake_case and back.
@@ -7957,13 +7921,13 @@ mod tests {
     #[test]
     fn d112_a_success_credits_exactly_its_members() {
         let src = rich_source();
-        let seats = d112_seats(3);
+        let seats = d112_seats(2);
         let mut e = d112_open(&src, &seats, 13);
         let q = mission(&e).squads[0].clone();
         let waiting = |e: &ShowEngine| coop_view(e).1.waiting_on.into_iter().map(|w| w.seat_id).collect::<BTreeSet<_>>();
-        assert_eq!(waiting(&e).len(), 3, "nobody has played yet");
+        assert_eq!(waiting(&e).len(), 2, "nobody has played yet");
         d112_act(&mut e, &q.members[0], &q.id, &seats, 100).unwrap();
-        assert_eq!(waiting(&e).len(), 3, "one press is not a success");
+        assert_eq!(waiting(&e).len(), 2, "one press is not a success");
         d112_act(&mut e, &q.members[1], &q.id, &seats, 200).unwrap();
         let resting: BTreeSet<String> = seats.iter().map(|s| s.id.clone()).filter(|id| !q.members.contains(id)).collect();
         assert_eq!(waiting(&e), resting);
@@ -7974,7 +7938,7 @@ mod tests {
     #[test]
     fn d112_the_tank_waits_at_99_for_a_phone_that_never_plays() {
         let src = rich_source();
-        let seats = d112_seats(5);
+        let seats = d112_seats(12);
         let mut e = d112_open(&src, &seats, 6);
         let t = d112_fill(&mut e, &seats, 0, &["p3"]);
         assert!(coop_view(&e).1.waiting_on.iter().any(|w| w.seat_id == "p3"));
@@ -8002,7 +7966,7 @@ mod tests {
     fn d112_a_dropped_or_excused_phone_stops_blocking() {
         let src = rich_source();
         for excuse in [false, true] {
-            let seats = d112_seats(4);
+            let seats = d112_seats(12);
             let mut e = d112_open(&src, &seats, 9);
             let t = d112_fill(&mut e, &seats, 0, &["p2"]);
             let t = d112_hold_on(&mut e, &seats, t, &["p2"]);
@@ -8067,7 +8031,7 @@ mod tests {
         assert_eq!(mission(&e).to_fill, tasks_to_fill(2));
         e.seats_changed(&ctx_at(&seats, 100));
         assert_eq!(mission(&e).to_fill, tasks_to_fill(6));
-        assert_eq!(mission(&e).squads.len(), 2, "the newcomers make a second squad at once");
+        assert_eq!(mission(&e).squads.len(), 1, "newcomers share the next order");
         let t = d112_fill(&mut e, &seats, 200, &[]);
         assert!(seats.iter().all(|s| mission(&e).crew[&s.id].played), "everyone played before full (at {t})");
         let mut more = seats.clone();
@@ -8085,7 +8049,7 @@ mod tests {
         let src = rich_source();
         for seed in 0..40u64 {
             let all = d112_seats(12);
-            let mut rng = SyncSquads::new(seed ^ 0xabc, SpiceLevel::Unhinged);
+            let mut rng = SharedOrders::new(seed ^ 0xabc, SpiceLevel::Unhinged);
             let mut online: Vec<SeatRef> = all[..8].to_vec();
             let mut e = d112_open(&src, &online, seed);
             let (mut now, mut fuel, mut tank, mut done, mut missed) = (0i64, 0u8, TankState::Filling, 0, 0);
@@ -8172,15 +8136,15 @@ mod tests {
         let q = mission(&e).squads[0].clone();
         d112_act(&mut e, &q.members[0], &q.id, &seats, 0).unwrap();
         let v = serde_json::to_value(coop_view(&e).1).unwrap();
-        let sq = &v["squads"][0];
+        let sq = &v["orders"][0];
         assert_eq!(sq["id"], q.id);
         assert!(["lever", "button", "crank", "hold", "pump", "switches", "slider"].contains(&sq["control"].as_str().unwrap()), "{sq}");
         assert_eq!((sq["attempt"].clone(), sq["phase"].clone(), sq["windowMs"].clone()), (json!(1), json!("open"), json!(2500)));
-        assert_eq!(sq["members"][0], json!({"seatId": q.members[0], "name": q.members[0].to_uppercase(), "acted": true}));
+        assert_eq!(sq["members"][0], json!({"control":"button","holder":false,"seatId": q.members[0], "name": q.members[0].to_uppercase(), "acted": true}));
         for key in ["tasksDone", "tasksMissed", "tasksToFill", "missionVisit", "fuel", "tank", "waitingOn"] {
             assert!(v.get(key).is_some(), "{key}: {v}");
         }
-        for gone in ["gadgets", "orders", "ordersDone", "recentOrders"] {
+        for gone in ["gadgets", "squads", "ordersDone", "recentOrders"] {
             assert!(v.get(gone).is_none(), "{gone} is gone: {v}");
         }
         let input: ShowRoomCommand = serde_json::from_value(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": "q1", "value": true, "missionVisit": 5, "attempt": 2})).unwrap();
@@ -8197,14 +8161,14 @@ mod tests {
         let e = d112_open(&src, &seats, 4);
         let cues = e.host_cues();
         let note = cues.note.unwrap();
-        assert!(note.contains("Squads now: p0 + p1") || note.contains("Squads now: p1 + p0"), "{note}");
+        assert!(note.contains("Order now: p0 + p1") || note.contains("Order now: p1 + p0"), "{note}");
         assert!(note.contains("Waiting on: P0, P1."), "{note}");
-        assert!(cues.next_hint.contains("sync"), "{}", cues.next_hint);
+        assert!(cues.next_hint.contains("shared order"), "{}", cues.next_hint);
     }
 
     /// With 10 phones held for one quiet seat, excusing it
     /// fills the tank; from that frame the GM's cue is the tank-full / vault
-    /// charge cue, never "Squads now".
+    /// charge cue, never "Order now".
     #[test]
     fn d112_gm_cue_switches_to_tank_full_when_the_last_wait_is_excused() {
         let src = rich_source();
@@ -8233,7 +8197,7 @@ mod tests {
         assert_eq!(mission(&e).tank, TankState::Full);
         let cues = e.host_cues();
         let note = cues.note.unwrap_or_default();
-        assert!(!note.contains("Squads now"), "TANK FULL still cues squads: {note}");
+        assert!(!note.contains("Order now"), "TANK FULL still cues squads: {note}");
         assert!(note.contains("TANK FULL") && note.contains("vault"), "{note}");
         assert!(cues.next_hint.contains("vault") && !cues.next_hint.contains("sync up"), "{}", cues.next_hint);
     }

@@ -1,3 +1,4 @@
+import { useSyncCountdown } from "./Controls";
 import { useEffect, useRef } from "react";
 import type { CoopSquad, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
 import { StickerAvatar, useArcadeSfx } from "@rewind-rumble/design-system";
@@ -7,6 +8,7 @@ import {
   CONTROL_ICON,
   faceFor,
   faceState,
+  unlocked,
   findPlayer,
   fuelOf,
   INTRO_PICTURE,
@@ -58,7 +60,7 @@ function TvIntro() {
 }
 
 // ---------------------------------------------------------------------------
-// Stage 1: Sync Squads
+// Stage 1: Shared Orders
 // ---------------------------------------------------------------------------
 
 /** A quick fuel-up chime for every success (DER-74: no clapping) and a (throttled) recorded toot for a sputter; new counts only, never on mount. */
@@ -88,14 +90,14 @@ function TvSquads({ state, snapshot, membersById }: { state: CoopState; snapshot
   const done = state.tasksDone;
   const missed = state.tasksMissed;
   useSquadSfx(done, missed);
-  const squads = squadsOf(state);
+  const orders = squadsOf(state);
   // Every tank cue comes from the server's tank state: the target only while filling, the gold hold only
   // while held, TANK FULL only once full. #95: until full, the TV names who the tank is still waiting on.
   const tank = tankOf(state);
   const waiting = tank === "full" ? "" : waitingLine(state, TV_WAITING_NAMES);
   return (
     <div className="s26-card s26-mission" data-testid="save2026-tv-switchboard" data-advancing={state.advancing || undefined}>
-      <StageHead title="Sync Squads" stage="Stage 1 of 2" />
+      <StageHead title="Shared Orders" stage="Stage 1 of 2" />
       <div className="s26-mission-body">
         <FuelTank fuel={fuel} full={tank === "full"} />
         <div className="s26-mission-side">
@@ -117,12 +119,12 @@ function TvSquads({ state, snapshot, membersById }: { state: CoopState; snapshot
             <p className="s26-advancing" data-testid="save2026-advancing" role="status">
               TANK FULL! To the launch pad…
             </p>
-          ) : squads.length === 0 ? (
-            <p className="s26-lede s26-standby">Squads incoming… find your face!</p>
+          ) : orders.length === 0 ? (
+            <p className="s26-lede s26-standby">Order incoming… find your face!</p>
           ) : (
-            <ul className="s26-squads" aria-label="Squads" data-count={squads.length}>
-              {squads.map((q) => (
-                <SquadCard key={q.id} squad={q} snapshot={snapshot} name={(id) => seatName(snapshot, id, membersById)} />
+            <ul className="s26-squads" aria-label="Shared order" data-count={orders.length}>
+              {orders.map((q) => (
+                <SquadCard key={q.id + ":" + q.attempt} squad={q} snapshot={snapshot} name={(id) => seatName(snapshot, id, membersById)} />
               ))}
             </ul>
           )}
@@ -134,6 +136,7 @@ function TvSquads({ state, snapshot, membersById }: { state: CoopState; snapshot
 
 /** One squad's task: the control's icon, the big call (or its sputter / cheer beat) and its members' faces. */
 function SquadCard({ squad, snapshot, name }: { squad: CoopSquad; snapshot: LobbySnapshot; name: (id: string) => string }) {
+  const countdown = useSyncCountdown(squad);
   const left = squad.phase === "open" ? windowFraction(squad) : null;
   return (
     <li className="s26-squad" data-testid={`save2026-squad-${squad.id}`} data-phase={squad.phase} data-control={squad.control}>
@@ -150,19 +153,23 @@ function SquadCard({ squad, snapshot, name }: { squad: CoopSquad; snapshot: Lobb
             NAILED IT! <small>+fuel</small>
           </>
         ) : (
-          CONTROL_CALL[squad.control]
+          squad.holdingLost ? "HOLDING LOST — RE-HOLD!" :
+          squad.orderKind === "sequence" ? "Sequence Relay" :
+          squad.orderKind === "hold_unlock" ? "Hold & Unlock" : "All-Hands Sync · " + (countdown || "GO!")
         )}
       </p>
-      <ul className="s26-faces">
-        {squad.members.map((m) => {
+      <ul className="s26-faces" data-parts={squad.members.length} data-crowd={squad.members.length > 12 || undefined} data-sync={squad.orderKind === "all_hands" || undefined}>
+        {squad.members.map((m, i) => {
           const p = findPlayer(snapshot, m.seatId);
           return (
-            <li key={m.seatId} className="s26-face" data-face={m.seatId} data-acted={m.acted || undefined} data-state={faceState(squad, m)}>
+            <li key={m.seatId} className="s26-face" data-face={m.seatId} data-acted={m.acted || undefined} data-state={!m.acted && !unlocked(squad,m) ? "wait" : faceState(squad, m)}>
               <StickerAvatar name={name(m.seatId)} imageUrl={p?.avatar.selfieUrl} color={p?.avatar.bodyColor} hat={p?.avatar.hat} size={44} />
               <span className="s26-face-tag" aria-hidden>
                 {faceFor(m.seatId, snapshot.players)}
               </span>
-              <span className="s26-face-name">{name(m.seatId)}</span>
+              <span className="s26-face-name">{squad.orderKind === "sequence" && (i+1) + ". "}{m.name}</span>
+              <strong>{m.holder ? "HOLD" : squad.orderKind === "all_hands" ? "TAP!" : CONTROL_CALL[m.control]}</strong>
+              <small>{squad.phase === "success" ? "Done!" : squad.phase !== "open" ? "Waiting" : m.acted ? m.holder ? "Holding" : "Done!" : !countdown && unlocked(squad,m) ? "Your turn!" : "Waiting"}</small>
             </li>
           );
         })}

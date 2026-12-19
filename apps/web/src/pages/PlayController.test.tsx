@@ -300,7 +300,7 @@ describe("quietStaleError (D-30/#112: a late squad press after the GM reopened M
     phase: "act4_save_2026",
     step,
     coopState: {
-      squads: [],
+      orders: [],
       fuel: 0,
       fuelTarget: 100,
       tasksDone: 0,

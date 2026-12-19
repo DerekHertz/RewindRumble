@@ -288,9 +288,11 @@ export function missionKey(show) {
  */
 export function squadMove(coop, seatId) {
   if (!coop || coop.switchboardCleared || coop.advancing || coop.tank === "full") return null;
-  const squad = (coop.squads ?? []).find((q) => q.members?.some((m) => m.seatId === seatId));
+  const squad = (coop.orders ?? []).find((q) => q.members?.some((m) => m.seatId === seatId));
   const me = squad?.members.find((m) => m.seatId === seatId);
   if (!squad || !me || me.acted || squad.phase !== "open") return null;
+  if (squad.orderKind === "sequence" && squad.members.find(m => !m.acted) !== me) return null;
+  if (squad.orderKind === "hold_unlock" && !me.holder && squad.members.some(m => m.holder && !m.acted)) return null;
   const missionVisit = coop.missionVisit;
   return {
     key: `${missionVisit}:${squad.id}:${squad.attempt}`,
@@ -720,7 +722,7 @@ export function selfTest(out = console.log) {
     phase: "act4_save_2026",
     step: "stage1_switchboard",
     version: 1,
-    coopState: { missionVisit: visit, switchboardCleared: false, advancing: false, tank: "filling", squads, ...extra },
+    coopState: { missionVisit: visit, switchboardCleared: false, advancing: false, tank: "filling", orders: squads, ...extra },
   });
   const squad = (id, attempt, phase, members) => ({ id, control: "lever", attempt, phase, windowMs: 2500, members: members.map(([seatId, acted = false]) => ({ seatId, name: seatId, acted })) });
 

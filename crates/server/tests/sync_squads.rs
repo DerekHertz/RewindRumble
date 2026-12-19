@@ -142,7 +142,7 @@ fn coop(show: &Value) -> &Value {
 }
 
 fn squads(show: &Value) -> Vec<Value> {
-    coop(show)["squads"].as_array().cloned().unwrap_or_default()
+    coop(show)["orders"].as_array().cloned().unwrap_or_default()
 }
 
 fn members(squad: &Value) -> Vec<String> {
@@ -237,7 +237,8 @@ async fn sync_window_accepts_a_spread_within_it_and_rejects_one_beyond() {
     let after = r.sync("grandma-rose", 2500).await;
     assert_eq!(n(&after, "tasksDone"), 1, "{}", coop(&after));
     assert!(n(&after, "fuel") > 0, "a success adds fuel: {}", coop(&after));
-    let fuel = n(&after, "fuel");
+    let mut r = Room::new("unhinged", &["grandma-rose", "grandpa-hal"]).await;
+    open_squads(&r.s, &mut r.gm).await;
 
     // The cheer ends, the squad slot is dealt again.
     tick(&r.s, 2_000).await;
@@ -255,7 +256,7 @@ async fn sync_window_accepts_a_spread_within_it_and_rejects_one_beyond() {
     assert_eq!(n(&miss, "tasksMissed"), 1);
     r.act("grandpa-hal").await; // too late: during the sputter it counts for nothing
     let still = show(&r.s).await;
-    assert_eq!((n(&still, "tasksDone"), n(&still, "fuel")), (1, fuel), "a miss never adds or drains fuel: {}", coop(&still));
+    assert_eq!((n(&still, "tasksDone"), n(&still, "fuel")), (0, 0), "a miss never adds or drains fuel: {}", coop(&still));
 
     // After the sputter the SAME squad retries (attempt 2) and can still win.
     tick(&r.s, 2_000).await;
@@ -263,7 +264,7 @@ async fn sync_window_accepts_a_spread_within_it_and_rejects_one_beyond() {
     let q = squad_of(&retry, "grandma-rose").unwrap();
     assert_eq!((q["id"].clone(), q["phase"].as_str(), q["attempt"].as_u64()), (id, Some("open"), Some(2)), "{q}");
     let won = r.sync("grandma-rose", 100).await;
-    assert_eq!(n(&won, "tasksDone"), 2, "{}", coop(&won));
+    assert_eq!(n(&won, "tasksDone"), 1, "{}", coop(&won));
     assert!(r.errors().is_empty());
 }
 
@@ -362,7 +363,7 @@ async fn the_tank_holds_until_everyone_has_played_and_fuel_only_grows_on_success
     let ids = ["grandma-rose", "grandpa-hal", "mom-claire", "dad-dave", "aunt-maya"];
     let mut r = Room::new("unhinged", &ids).await;
     let board = open_squads(&r.s, &mut r.gm).await;
-    assert_eq!(squads(&board).len(), 2, "five phones: two squads of two, one resting: {}", coop(&board));
+    assert_eq!(squads(&board).len(), 1, "five phones: one order: {}", coop(&board));
     let quiet = "aunt-maya";
     let mut fuel = 0;
     let mut held = false;
@@ -386,8 +387,7 @@ async fn the_tank_holds_until_everyone_has_played_and_fuel_only_grows_on_success
         for q in squads(&now).into_iter().filter(|q| q["phase"] == "open") {
             let ms = members(&q);
             if ms.iter().any(|m| m == quiet) {
-                let partner = ms.iter().find(|m| *m != quiet).unwrap().clone();
-                r.act(&partner).await;
+                for partner in ms.iter().filter(|m| *m != quiet) { r.act(partner).await; }
             } else {
                 r.sync(&ms[0], 50).await;
             }

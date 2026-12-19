@@ -33,12 +33,12 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
     ],
   },
   act4_save_2026: {
-    title: "Act 3 — Save 2026 (Sync Squads)",
+    title: "Act 3 — Save 2026 (Shared Orders)",
     steps: [
-      ["Find your squad on TV", "Check which teammates share your control."],
+      ["Find your part on TV", "Follow the numbered steps or hold to unlock teammates."],
       ['Count down "3-2-1!"', "Shout it out loud across the room."],
       // Every control kind (lever, button, crank, pump, switches, slider, hold).
-      ["Act TOGETHER!", "Pull, tap, spin, pump, flip, slide or hold at once to fuel the rocket!"],
+      ["Act TOGETHER!", "Wait for your turn. On All-Hands Sync, tap together on GO!"],
     ],
   },
   act3_hot_seat: {
@@ -71,7 +71,7 @@ function introShow(phase: HowToPlayPhase): ActShow {
           phase,
           step: "intro",
           coopState: {
-            squads: [],
+            orders: [],
             missionVisit: 0,
             fuel: 0,
             fuelTarget: 100,

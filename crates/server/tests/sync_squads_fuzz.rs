@@ -116,7 +116,7 @@ fn inbox(bot: &mut Bot, errors: &mut Vec<String>) {
 }
 
 fn squads(show: &Value) -> Vec<Value> {
-    show["coopState"]["squads"].as_array().cloned().unwrap_or_default()
+    show["coopState"]["orders"].as_array().cloned().unwrap_or_default()
 }
 
 fn member_ids(q: &Value) -> Vec<String> {
