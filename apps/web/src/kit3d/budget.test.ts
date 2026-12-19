@@ -18,11 +18,11 @@ import { shockwaveTris } from "../components/lobby/YeetShockwave";
 
 /** Codex's repro: `RR_LAN_APP_BASE_URL` with four 52-character labels, plus `/play` (228 characters). */
 const LONG_JOIN = `http://${["a", "b", "c", "d"].map((ch) => ch.repeat(52)).join(".")}.test/play`;
-/** D-32 rr-verify lobby 20261219-093202-v8z6, two phones, short join URL, snap and yeet. */
-// D-32 v2 adds a second storey and outlined toys. Reserve 16k triangles
-// and twelve draws over the v1 sample until the next hardware baseline.
-const TV_LOBBY_LIVE = 48_950 + 16_000;
-const TV_LOBBY_CALLS = 44 + 12;
+/** D-32 v3, 4649503, RTX 3060 Ti, rr-verify lobby 20261219-115059-8mmp.
+ * Measured peaks across the QR snap, Act 1 swap and return to the plaza.
+ */
+const TV_LOBBY_LIVE = 49_078;
+const TV_LOBBY_CALLS = 46;
 const tris = (g: THREE.BufferGeometry) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
 
 /**
