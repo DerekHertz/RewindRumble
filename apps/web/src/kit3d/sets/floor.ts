@@ -661,9 +661,6 @@ export function paintFloor(canvas: HTMLCanvasElement, spec: FloorSpec, state: Fl
       if (m.pad) padMarker(ctx, m, m.pad, i, state.reveal);
       else marker(ctx, m, i, m.key === "text" ? "pad" : spec.look, state.reveal);
     });
-  ctx.strokeStyle = INK;
-  ctx.lineWidth = 10;
-  ctx.strokeRect(0, 0, PX, PY);
   return canvas;
 }
 

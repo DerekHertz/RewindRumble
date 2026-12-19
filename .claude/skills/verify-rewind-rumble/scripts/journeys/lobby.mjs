@@ -411,12 +411,39 @@ export default async function lobby(s) {
 
     const alicePos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, alice.member.id);
     const dist = (a, b) => (a && b ? Math.hypot(a[0] - b[0], a[2] - b[2]) : Infinity);
+    // Aim at the lower-right plaza lane, away from the drum, stairs and turntable.
+    const towardLane = (p) => p ? [1.8 - p[0], 5.0 - p[2]] : [0, -1];
+    // A running jump coasts after release. Measure uninterrupted flat ground along each unit direction.
+    const safeRunway = (from, [dx, dz]) => {
+      if (!from) return 0;
+      for (let distance = 0.25; distance <= 6; distance += 0.25) {
+        const x = from[0] + dx * distance;
+        const z = from[2] + dz * distance;
+        if (
+          Math.hypot(x + 1.7, z - 2.8) > 6.6 || // plaza rim
+          Math.hypot(x - 0.35, z - 1.95) <= 1.5 || // drum
+          Math.hypot(x + 2.9, z - 8.1) <= 2.2 || // turntable
+          Math.hypot(x + 0.35, z + 3.55) <= 1.6 || // cannon
+          Math.hypot(x - 0.95, z + 3.15) <= 1.6 || // button
+          Math.hypot(x - 4.05, z + 4.05) <= 2 || // jump pad
+          (x < 0.9 && z < 4.5 && z > -4.6) // veranda and stairs
+        ) return distance - 0.25;
+      }
+      return 6;
+    };
+    const rankDirections = (directions, [dx, dz]) => {
+      const score = ([x, z]) => x * dx + z * dz;
+      return Object.keys(directions).sort((a, b) => score(directions[b]) - score(directions[a]));
+    };
+    // The pad's screen axes run diagonally in world (x, z).
+    const arrows = { up: [-1, -1], down: [1, 1], left: [-1, 1], right: [1, -1] };
     /** Chibi drift over `ms`, sampled after the stop has had `settle` ms to bleed off the run speed. */
     const drift = async (settle = 450, ms = 700) => {
       await sleep(settle);
-      const a = await alicePos();
+      const driftFrom = await alicePos();
       await sleep(ms);
-      return dist(a, await alicePos());
+      const driftTo = await alicePos();
+      return { d: dist(driftFrom, driftTo), driftFrom, driftTo };
     };
 
     await proof.step("the Simple | Full pill: exactly two radios, `Buttons:` outside it, arrow keys switch, dark focus ring", async () => {
@@ -442,25 +469,23 @@ export default async function lobby(s) {
       const ring = await phone2.getByTestId("play-move-ring").boundingBox();
       const cx = ring.x + ring.width / 2;
       const cy = ring.y + ring.height / 2;
-      // Steer toward the deck centre so the short run never walks off the island.
-      const p = await alicePos();
-      const toCentre = p ? [-p[0], -p[2]] : [0, 0];
-      const sx = 0.7071 * toCentre[0] - 0.7071 * toCentre[1];
-      const sy = -0.7071 * toCentre[0] - 0.7071 * toCentre[1];
-      const l = Math.hypot(sx, sy) || 1;
       const pre = await alicePos();
+      const [dx, dz] = towardLane(pre);
+      const sx = dx - dz;
+      const sy = -dx - dz;
+      const l = Math.hypot(sx, sy);
       await phone2.mouse.move(cx, cy);
       await phone2.mouse.down();
-      await phone2.mouse.move(cx + (sx / l) * ring.width * 0.4, cy - (sy / l) * ring.height * 0.4, { steps: 4 });
+      await phone2.mouse.move(cx + (l ? sx / l : 1) * ring.width * 0.4, cy - (l ? sy / l : 0) * ring.height * 0.4, { steps: 4 });
       await sleep(250);
       const start = await alicePos();
       // The finger is still on the ring when the controller flips (a second finger taps Simple).
       await phone2.evaluate(() => document.querySelector('[data-mode-option="simple"]').click());
       await phone2.locator('[data-testid="play-controller"][data-mode="simple"]').waitFor();
-      const d = await drift();
+      const { d, driftFrom, driftTo } = await drift();
       await phone2.mouse.up();
       proof.check("TV: the ring drag was steering the chibi before the switch", dist(pre, start) > 0.2, { ranBeforeSwitch: +dist(pre, start).toFixed(2) });
-      proof.check("TV: after the mid-drag switch the chibi stands still while the old finger is still down", d < 0.2, { driftOver700ms: +d.toFixed(3) });
+      proof.check("TV: after the mid-drag switch the chibi stands still while the old finger is still down", d < 0.2, { driftFrom, driftTo, driftOver700ms: +d.toFixed(3) });
       await phone2.getByRole("radio", { name: "Full" }).click();
       await phone2.getByTestId("play-move-ring").waitFor();
     });
@@ -475,34 +500,26 @@ export default async function lobby(s) {
       const font = await up.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
       const upBox = await up.boundingBox();
       proof.check("phone 2: pad targets ≥ 64 px with ≥ 20 px labels", upBox.width >= 64 && upBox.height >= 64 && font >= 20, { w: upBox.width, h: upBox.height, font });
-      const pos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, alice.member.id);
-      const before = await pos();
-      // Hold the arrow aimed best at the open back-right deck (1.5, −1) so the sofa or coffee table can't block it.
-      // Arrows in world (x, z): up (−1, −1), down (1, 1), left (−1, 1), right (1, −1).
-      const arrows = { up: [-1, -1], down: [1, 1], left: [-1, 1], right: [1, -1] };
-      const to = before ? [1.5 - before[0], -1 - before[2]] : [1, -1];
-      const score = ([x, z]) => x * to[0] + z * to[1];
-      // Best two arrows: if the chibi is wedged against the sofa/table the first can be blocked by furniture.
-      const ranked = Object.keys(arrows).sort((p, q) => score(arrows[q]) - score(arrows[p])).slice(0, 2);
+      const before = await alicePos();
+      const ranked = rankDirections(arrows, towardLane(before)).slice(0, 2);
       let arrow, after, moved = 0;
       const tried = [];
       for (arrow of ranked) {
-        const from = await pos();
+        const from = await alicePos();
         const box = await phone2.getByRole("button", { name: `Walk ${arrow}` }).boundingBox();
         await phone2.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
         await phone2.mouse.down();
-        await sleep(700);
+        // Stop short of the drum if the preceding drag already reached the lane.
+        await sleep(Math.hypot(...towardLane(from)) < 1 ? 250 : 700);
         await phone2.mouse.up();
         await sleep(600);
-        after = await pos();
+        after = await alicePos();
         moved = from && after ? Math.hypot(after[0] - from[0], after[2] - from[2]) : 0;
         tried.push({ arrow, moved: +moved.toFixed(2) });
         if (moved > 0.5) break;
       }
       proof.check("TV: holding an arrow on the pad walks the chibi", moved > 0.5, { tried, before: before?.map((v) => +v.toFixed(2)), after: after?.map((v) => +v.toFixed(2)) });
       // Interruptions that never deliver a pointerup: the window blurs, then the tab is hidden.
-      const down = phone2.getByRole("button", { name: "Walk down" });
-      const dbox = await down.boundingBox();
       for (const [what, interrupt] of [
         ["window blur", () => phone2.evaluate(() => window.dispatchEvent(new Event("blur")))],
         [
@@ -515,14 +532,16 @@ export default async function lobby(s) {
             }),
         ],
       ]) {
+        const [direction] = rankDirections(arrows, towardLane(await alicePos()));
+        const dbox = await phone2.getByRole("button", { name: `Walk ${direction}` }).boundingBox();
         await phone2.mouse.move(dbox.x + dbox.width / 2, dbox.y + dbox.height / 2);
         await phone2.mouse.down();
         await sleep(250);
         await interrupt();
-        const d = await drift();
+        const { d, driftFrom, driftTo } = await drift();
         const lit = await phone2.locator(".rr-pad-btn.is-held").count();
         await phone2.mouse.up();
-        proof.check(`TV: ${what} mid-hold releases steering: the chibi stops while the finger is still down`, d < 0.2 && lit === 0, { driftOver700ms: +d.toFixed(3), heldArrowsLit: lit });
+        proof.check(`TV: ${what} mid-hold releases steering: the chibi stops while the finger is still down`, d < 0.2 && lit === 0, { driftFrom, driftTo, driftOver700ms: +d.toFixed(3), heldArrowsLit: lit });
       }
       await phone2.getByRole("button", { name: "📢 HONK!" }).click();
       await tv.locator(".rr-tv-toast", { hasText: "honked" }).waitFor();
@@ -535,32 +554,29 @@ export default async function lobby(s) {
     });
 
     await proof.step("phone 2 keyboard: a WASD pair walks the chibi, Space jumps, releasing the keys stops it", async () => {
-      const pos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, alice.member.id);
-      const before = await pos();
-      // W = away from the camera (world −x −z), D = screen-right (+x −z). Take the key pair aimed best at the open
-      // front deck (0.5, 4.5), clear of the sofa, the table and the jump pad.
+      const before = await alicePos();
       const pairs = { "KeyW+KeyD": [0, -1], "KeyS+KeyA": [0, 1], "KeyW+KeyA": [-1, 0], "KeyS+KeyD": [1, 0] };
-      const to = before ? [0.5 - before[0], 4.5 - before[2]] : [0, 1];
-      const score = ([x, z]) => x * to[0] + z * to[1];
-      const keys = Object.keys(pairs).sort((p, q) => score(pairs[q]) - score(pairs[p]))[0].split("+");
+      const ranked = Object.entries(pairs).map(([pair, dir]) => ({ pair, runway: safeRunway(before, dir) }));
+      ranked.sort((a, b) => b.runway - a.runway);
+      const keys = ranked[0].pair.split("+");
       // Nothing interactive focused (the Full pill was just clicked): Space is the controller's jump.
       await phone2.evaluate(() => document.activeElement?.blur());
       for (const k of keys) await phone2.keyboard.down(k);
       await sleep(250);
       await phone2.keyboard.press("Space");
+      for (const k of keys) await phone2.keyboard.up(k);
       let peak = before?.[1] ?? 0;
       for (let i = 0; i < 10; i++) {
-        peak = Math.max(peak, (await pos())?.[1] ?? 0);
+        peak = Math.max(peak, (await alicePos())?.[1] ?? 0);
         await sleep(40);
       }
-      for (const k of keys) await phone2.keyboard.up(k);
-      const after = await pos();
+      const after = await alicePos();
       const moved = before && after ? Math.hypot(after[0] - before[0], after[2] - before[2]) : 0;
       proof.check("TV: holding a WASD pair on the phone walks the chibi", moved > 0.5, { keys, moved: +moved.toFixed(2), before: before?.map((v) => +v.toFixed(2)), after: after?.map((v) => +v.toFixed(2)) });
       proof.check("TV: Space on the phone makes the chibi jump", peak - (before?.[1] ?? 0) > 0.6, { rise: +(peak - (before?.[1] ?? 0)).toFixed(2) });
-      await sleep(400);
-      const d = await drift();
-      proof.check("TV: after the keys come up the chibi stands still", d < 0.2, { driftOver700ms: +d.toFixed(3) });
+      await sleep(500);
+      const { d, driftFrom, driftTo } = await drift();
+      proof.check("TV: after the keys come up the chibi stands still", d < 0.2, { driftFrom, driftTo, driftOver700ms: +d.toFixed(3) });
     });
 
     await proof.step("phone 2 keyboard focus: Space presses a focused button, and an auto-repeat after blur never re-steers", async () => {

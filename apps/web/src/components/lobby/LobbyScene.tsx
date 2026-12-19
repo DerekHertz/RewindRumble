@@ -7,7 +7,8 @@ import { blastOf, chibiBlastVelocity, FALL_SUPPORT_Y, morphState, propBlastVeloc
 import { useOnce, useStable } from "../../lib/useOnce";
 import { CloudLedge, SkyClouds } from "../../kit3d/Clouds";
 import { FxCard, type FxKind } from "../../kit3d/Fx";
-import { DECK_TOP, deckLayout, deckScaleFor, Island, JUMP_PAD, type DeckLayout } from "../../kit3d/Island";
+import { DECK_TOP, deckLayout, deckScaleFor, JUMP_PAD, type DeckLayout } from "../../kit3d/Island";
+import { galaColumn, actDecorColliders, actDiscs, insideActPlatform } from "../../kit3d/actStageColliders";
 import { islandColliders } from "../../kit3d/islandColliders";
 import { clipRect, markerPlan } from "../../kit3d/sets/pads";
 import { rn } from "../../kit3d/sets/choreo";
@@ -30,6 +31,7 @@ import { ChibiCrowd } from "./ChibiCrowd";
 import { SHADOW_CAPACITY, writeContactShadows } from "./contactShadows";
 import { crowdCapacity } from "./crowdSlots";
 import { CHIBI_RADIUS, LobbyChibi, type AvatarRegistry, type AvatarRuntime, type FallFx, type FallSample, type StageRuntime } from "./LobbyChibi";
+import { ActStagePlatform } from "../../kit3d/ActStagePlatform";
 import { LobbyIsland } from "../../kit3d/LobbyIsland";
 import { lobbyIslandColliders, insidePlaza, SLOPE_FRICTION } from "../../kit3d/lobbyIslandColliders";
 import { LobbyPlayground, toyBlocks, type Playground } from "./LobbyPlayground";
@@ -57,7 +59,6 @@ import { YEET_HANG_MS, YEET_WINDUP_MS, YeetWindup, type YeetHold } from "./yeetW
 import { CameraShake, SHAKE_MS, SHOCKWAVE_SECONDS, YeetShockwave } from "./YeetShockwave";
 import { impactAllowed, useLobbyStill } from "./motion";
 
-const ORIGIN = new THREE.Vector3();
 const MAX_FX = 6;
 /** At most one POOF! sound in this window, so a mass yeet doesn't machine-gun pops. */
 const POOF_SFX_GAP_MS = 180;
@@ -140,6 +141,31 @@ function IslandBody({ def, deck }: { def: SetDef; deck: DeckLayout }) {
         <CuboidCollider key={i} {...c} />
       ))}
     </RigidBody>
+  );
+}
+
+function ActStageBody({ def, deck }: { def: SetDef; deck: DeckLayout }) {
+  // Keep IslandBody's posts and ledge grip. Only its first cuboid (the
+  // rectangular ground) is replaced by the inscribed floor discs.
+  const posts = useMemo(() => {
+    const [x, z] = galaColumn(deck);
+    const baseColliders = deck.baseColliders.slice(1).map((box, i) =>
+      def.id === "finale_awards" && i === 1 ? ([x, box[1], z, box[3], box[4], box[5]] as const) : box,
+    );
+    return { ...deck, baseColliders };
+  }, [deck, def.id]);
+  return (
+    <>
+      <IslandBody def={def} deck={posts} />
+      <RigidBody type="fixed" colliders={false}>
+        {actDecorColliders(def.id, deck).map((box, i) => (
+          <CuboidCollider key={"decor" + i} {...box} friction={0.8} />
+        ))}
+        {actDiscs(def.id, deck).map(({ x, z, r }, i) => (
+          <CylinderCollider key={i} args={[1.2, r]} position={[x, DECK_TOP - 1.2, z]} friction={0.8} />
+        ))}
+      </RigidBody>
+    </>
   );
 }
 
@@ -428,7 +454,9 @@ function World({
         occupied,
         ...(stageRef.current.def.id === "lobby" ? { center: [1.72, 2.14] as const } : {}),
         clear: (x, z, m) =>
-          (stageRef.current.def.id !== "lobby" || (insidePlaza(dk, x, z, Math.max(m, radius)) && x > 0.92 && z > 0.98)) && clearOf(fp, x, z, m),
+          (stageRef.current.def.id === "lobby"
+            ? insidePlaza(dk, x, z, Math.max(m, radius)) && x > 0.92 && z > 0.98
+            : insideActPlatform(stageRef.current.def.id, dk, x, z, Math.max(m, radius))) && clearOf(fp, x, z, m),
         bounds: dk.bounds,
       });
       reservedDrops.current.push({ x: spot.x, y: spot.y, z: spot.z, r: radius + SPAWN_MARGIN, at: now });
@@ -786,23 +814,19 @@ function World({
   return (
     <>
       <group name="platform-slot">
-        {def.id === "lobby" && (
-          <>
-            <SkyWorld center={CAMERA_TARGET} />
-            <LobbyPlayground play={play} />
-            <directionalLight
-              castShadow
-              position={[6, 14, 8]}
-              shadow-mapSize={[1024, 1024]}
-              shadow-camera-left={-18}
-              shadow-camera-right={18}
-              shadow-camera-bottom={-18}
-              shadow-camera-top={18}
-              shadow-normalBias={0.025}
-            />
-          </>
-        )}
-        {def.id === "lobby" ? <LobbyIsland deck={deck} /> : <Island position={ORIGIN} room={false} deck={deck} />}
+        <SkyWorld center={CAMERA_TARGET} />
+        {def.id === "lobby" && <LobbyPlayground play={play} />}
+        <directionalLight
+          castShadow
+          position={[6, 14, 8]}
+          shadow-mapSize={[1024, 1024]}
+          shadow-camera-left={-18}
+          shadow-camera-right={18}
+          shadow-camera-bottom={-18}
+          shadow-camera-top={18}
+          shadow-normalBias={0.025}
+        />
+        {def.id === "lobby" ? <LobbyIsland deck={deck} /> : <ActStagePlatform setId={def.id} deck={deck} />}
       </group>
       {/* A stable parent for the swappable set: R3F leaves keyed root-level siblings in the scene on unmount. */}
       <group name="stage-slot">
@@ -822,7 +846,7 @@ function World({
         )}
       </group>
       <CloudLedge position={[def.ledge.x, def.ledge.top, def.ledge.z]} hx={def.ledge.hx} hz={def.ledge.hz} pulse={cloudPulse} />
-      {def.id === "lobby" ? <LobbyIslandBody key={deck.scale} def={def} deck={deck} /> : <IslandBody key={deck.scale} def={def} deck={deck} />}
+      {def.id === "lobby" ? <LobbyIslandBody key={deck.scale} def={def} deck={deck} /> : <ActStageBody key={def.id + deck.scale} def={def} deck={deck} />}
       <group visible={!qrTucked}>
         <QrSlab url={joinUrl} snapped={slabSnapped} chaos={SLAB_POSE} onProgress={onProgress} still={still} quake={hold === "windup"} />
       </group>
