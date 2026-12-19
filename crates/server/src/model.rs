@@ -347,6 +347,8 @@ pub struct GmStudioOverview {
     pub media: Vec<SubmissionItem>,
     pub prompts: Vec<PromptSubmission>,
     pub chat_stats: Option<ChatStatsSummary>,
+    #[serde(default)]
+    pub imported_hot_seat_rounds: usize,
     pub survey_questions: Vec<SurveyQuestion>,
     pub survey_answers: Vec<SurveyAnswer>,
 }

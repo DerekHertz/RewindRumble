@@ -4593,7 +4593,7 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
                 let mut world = new_world(base);
                 if t == 0 {
                     if !rt.block_on(survey_cap_control(&new_world(base))) {
-                        self_fail.lock().unwrap().push("DER-183: unanswered scenarios displaced a playable poll or the seventh poll survived".into());
+                        self_fail.lock().unwrap().push("DER-183: survey lineup violated the local or combined cap".into());
                     }
                     for e in rt.block_on(self_check(&world)) {
                         self_fail.lock().unwrap().push(e);
@@ -5424,7 +5424,27 @@ async fn survey_cap_control(world: &World) -> bool {
         }).collect();
     }
     let polls: Vec<_> = act3_layout(world).await.into_iter().filter(|(k, _)| *k == RoundKind::Wyr).map(|(_, title)| title).collect();
-    polls == (6..12).map(|i| format!("Cap poll {i}")).collect::<Vec<_>>()
+    if polls != (6..12).map(|i| format!("Cap poll {i}")).collect::<Vec<_>>() {
+        return false;
+    }
+    // Eight bank rounds and two imported live polls leave five local slots.
+    {
+        let mut store = world.state.store.lock().await;
+        let sample = store.feud.survey_says[0].clone();
+        store.feud.who_wrote_that.clear();
+        store.feud.survey_says = (0..8).map(|i| rewind_rumble_server::feud::SurveySaysRound {
+            id: format!("ss-{i}"), prompt: format!("Survey {i}"), ..sample.clone()
+        }).collect();
+        for i in 0..2 {
+            store.survey_questions.insert(0, SurveyQuestion {
+                id: format!("forms-ml-{i}"), kind: SurveyQuestionKind::MostLikely,
+                prompt: format!("Imported poll {i}"), choices: vec![], allow_custom_answer: false,
+            });
+        }
+    }
+    let layout = act3_layout(world).await;
+    let count = |kind| layout.iter().filter(|(k, _)| *k == kind).count();
+    (count(RoundKind::SurveySays), count(RoundKind::MostLikely), count(RoundKind::Wyr)) == (8, 2, 5)
 }
 
 /// The explorer's Hot Seat deck, round by round (via `show-jump-round`).

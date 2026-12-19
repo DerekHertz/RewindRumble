@@ -2219,6 +2219,24 @@ fn whose_answer(q: &SurveyQuestion, answers: &[&SurveyAnswer], members: &[(Strin
     })
 }
 
+// Who Wrote That fills missing decoys from the roster, so only the
+// author and one other member must be available.
+fn playable_authors<'a>(bank: &'a crate::feud::FeudBank, members: &'a [(String, String)])
+    -> impl Iterator<Item = (&'a crate::feud::WhoWroteThatRound, &'a str)> {
+    bank.who_wrote_that.iter().filter_map(|q| {
+        let (_, author) = members.iter().find(|(id, _)| *id == q.author_member_id)?;
+        members.iter().any(|(id, _)| *id != q.author_member_id).then_some((q, author.as_str()))
+    })
+}
+
+fn playable_surveys(bank: &crate::feud::FeudBank) -> impl Iterator<Item = &crate::feud::SurveySaysRound> {
+    bank.survey_says.iter().filter(|q| q.answers.len() >= 2 && q.answers.iter().any(|a| a.count > 0))
+}
+
+pub(crate) fn playable_imported_feud_rounds(feud: &crate::feud::FeudBank, members: &[(String, String)]) -> usize {
+    (playable_authors(feud, members).count() + playable_surveys(feud).count()).min(MAX_FEUD_HOT_SEAT_ROUNDS)
+}
+
 impl ShowDeck {
     /// `run` numbers the round ids; `nonce` (secret) seeds every shuffle.
     pub fn build(src: &DeckSource, run: u64, nonce: u64) -> Self {
@@ -2517,10 +2535,9 @@ impl ShowDeck {
         // D-27: imported Family Feud rounds, interleaved with the survey deck.
         let name_of_member = |id: &str| members.iter().find(|(m, _)| m == id).map(|(_, n)| n.clone());
         let mut who_wrote: Vec<ChoiceRound> = Vec::new();
-        for q in &src.feud.who_wrote_that {
-            let Some(author) = name_of_member(&q.author_member_id) else { continue };
+        for (q, author) in playable_authors(&src.feud, &members) {
             let seed = mix(nonce, &format!("wwt:{}", q.id));
-            let mut picks: Vec<ChoiceLabel> = vec![(author.clone(), Some(q.author_member_id.clone()))];
+            let mut picks: Vec<ChoiceLabel> = vec![(author.to_owned(), Some(q.author_member_id.clone()))];
             for d in q.decoy_member_ids.iter().filter(|d| **d != q.author_member_id) {
                 if let Some(n) = name_of_member(d) {
                     picks.push((n, Some(d.clone())));
@@ -2536,9 +2553,6 @@ impl ShowDeck {
             );
             picks.extend(rest);
             picks.truncate(1 + crate::feud::MAX_DECOYS);
-            if picks.len() < 2 {
-                continue;
-            }
             let choices = make_choices(shuffled(picks, seed.rotate_left(23)));
             let Some(correct) = choice_id_where(&choices, |c| c.member_id.as_deref() == Some(q.author_member_id.as_str())) else { continue };
             who_wrote.push(ChoiceRound {
@@ -2557,13 +2571,10 @@ impl ShowDeck {
             });
         }
         let mut survey_says: Vec<ChoiceRound> = Vec::new();
-        for q in &src.feud.survey_says {
+        for q in playable_surveys(&src.feud) {
             let mut ranked: Vec<&crate::feud::SurveySaysAnswer> = q.answers.iter().collect();
             ranked.sort_by(|a, b| b.count.cmp(&a.count));
             ranked.truncate(SURVEY_SAYS_CHOICES);
-            if ranked.len() < 2 || ranked[0].count == 0 {
-                continue;
-            }
             let top_label = clean_text(&ranked[0].label, 140);
             let mut items: Vec<(ChoiceLabel, u32)> = ranked.iter().map(|a| ((clean_text(&a.label, 140), None), a.count)).collect();
             // Fewer than 4 clusters: pad with 0-vote decoys so the board always has 4 buttons.
@@ -10020,6 +10031,60 @@ something  ".into();
         assert_eq!((j.phase, j.revealed_answer, j.clues_left), (JeopardyPhase::Board, None, 8));
         assert!(j.categories[0].clues[0].solved && j.categories[0].clues[0].winner_team.is_none());
         assert!(gm(&mut e, jpick(0, 0), &src, &seats).is_err(), "a done square stays shut");
+    }
+
+    #[test]
+    fn der183_import_count_matches_deck_for_invalid_and_excess_imports() {
+        let mut src = DeckSource { members: members(), feud: imports(2, 4), ..Default::default() };
+        src.feud.who_wrote_that[0].author_member_id = "departed".into();
+        src.feud.survey_says[0].answers.truncate(1);
+        for answer in &mut src.feud.survey_says[1].answers {
+            answer.count = 0;
+        }
+        let check = |src: &DeckSource, want| {
+            let deck = ShowDeck::build(src, 1, 9);
+            let played = deck.hot_seat.iter().filter(|r| matches!(r.kind, RoundKind::WhoWroteThat | RoundKind::SurveySays)).count();
+            assert_eq!(played, want);
+            assert_eq!(playable_imported_feud_rounds(&src.feud, &src.members), played);
+        };
+        check(&src, 3);
+        src.members.truncate(1);
+        check(&src, 2);
+        src.feud = imports(0, 10);
+        check(&src, 8);
+    }
+
+    #[tokio::test]
+    async fn der183_overview_matches_combined_budget() {
+        let mut src = DeckSource {
+            members: (0..10).map(|i| (format!("m{i}"), format!("Player {i}"))).collect(),
+            survey_questions: wyr_polls(6),
+            feud: imports(0, 8),
+            ..Default::default()
+        };
+        for q in &mut src.survey_questions {
+            q.choices.truncate(2);
+        }
+        for id in ["forms-ml-1", "forms-ml-2"] {
+            src.survey_questions.push(SurveyQuestion { id: id.into(), kind: SurveyQuestionKind::MostLikely, prompt: id.into(), choices: vec![], allow_custom_answer: false });
+            src.survey_answers.extend([ml_answer(id, "m0", "m1"), ml_answer(id, "m1", "m2")]);
+        }
+        let deck = ShowDeck::build(&src, 1, 9);
+        let count = |kind| deck.hot_seat.iter().filter(|r| r.kind == kind).count();
+        let imported = count(RoundKind::SurveySays);
+        assert_eq!(playable_imported_feud_rounds(&src.feud, &src.members), imported);
+        assert_eq!((count(RoundKind::Wyr), imported, count(RoundKind::FamilyFeud)), (5, 8, 2));
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(crate::Config::new(dir.path().join("local"))).unwrap();
+        let mut store = state.store.lock().await;
+        store.members = src.members.iter().map(|(id, name)| serde_json::from_value(json!({
+            "id":id, "name":name, "bodyColor":"lavender", "hat":"party", "createdAt":""
+        })).unwrap()).collect();
+        store.feud = src.feud;
+        store.survey_questions = src.survey_questions;
+        store.survey_answers = src.survey_answers;
+        let overview = crate::gm::build_overview(&state, &store);
+        assert_eq!(json!(overview)["importedHotSeatRounds"], imported);
     }
 
     #[test]

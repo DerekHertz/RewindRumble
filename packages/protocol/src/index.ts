@@ -269,6 +269,8 @@ export interface GmStudioOverview {
   media: SubmissionItem[];
   prompts: PromptSubmission[];
   chatStats: ChatStatsSummary | null;
+  /** Playable Who Wrote That and Survey Says rounds reserved in Hot Seat. */
+  importedHotSeatRounds?: number;
   surveyQuestions: SurveyQuestion[];
   /** Every player's survey answers (GM port only) */
   surveyAnswers: SurveyAnswer[];

@@ -223,13 +223,14 @@ describe("DER-183: tonight's lineup", () => {
 });
 
 describe("DER-181: SurveyPanel Clear all", () => {
-  const mount = async (surveyQuestions: SurveyQuestion[], surveyAnswers: SurveyAnswer[] = [], { blindBoxMode = false } = {}) => {
-    let overview = { members: [], surveyQuestions, surveyAnswers, blindBoxMode } as unknown as GmStudioOverview;
+  const mount = async (surveyQuestions: SurveyQuestion[], surveyAnswers: SurveyAnswer[] = [], { blindBoxMode = false, importedHotSeatRounds = 0, ids = [] as string[] } = {}) => {
+    let overview = { importedHotSeatRounds, members: ids.map((id) => ({ id, name: id, avatar: { bodyColor: "lavender" } })), surveyQuestions, surveyAnswers, blindBoxMode } as unknown as GmStudioOverview;
     const saved: { questions: SurveyQuestion[] }[] = [];
     /** What the next save waits on; a throw fails it. */
     const net = { gate: async () => {} };
     const api = {
       gm: {
+        memberSelfieUrl: () => undefined,
         saveSurveyQuestions: async (req: { questions: SurveyQuestion[] }) => {
           saved.push(req);
           await net.gate();
@@ -242,6 +243,30 @@ describe("DER-181: SurveyPanel Clear all", () => {
     await s.settle();
     return { s, saved, net, questions: () => overview.surveyQuestions };
   };
+
+  const ids = Array.from({ length: 10 }, (_, i) => String(i));
+  const polls = Array.from({ length: 6 }, (_, i) => ({ ...QUESTION, id: `w${i}` }));
+  const boards = (prefix: string) => [1, 2].map((i) => ({ ...QUESTION, id: prefix + i, kind: "most-likely" as const, choices: [] }));
+  const votes = (qs: SurveyQuestion[]) => qs.flatMap(({ id }) => ids.slice(0, 2).map((memberId) =>
+    ({ ...ANSWER, questionId: id, memberId, targetMemberId: memberId, selectedChoice: null })));
+  const play = "▶ Plays tonight";
+  const over = "Over 15-round cap — won't play";
+  it("reserves both imported boards before allocating the five remaining classic slots", async () => {
+    const ml = boards("forms-ml-");
+    const qs = [...polls, ...ml];
+    expect(classifySurvey(qs, votes(ml), ids).slice(0, 6)).toEqual(Array(6).fill(play));
+    expect(classifySurvey(qs, votes(ml), ids, 8).slice(0, 6)).toEqual([...Array(5).fill(play), over]);
+    const { s } = await mount(qs, votes(ml), { ids, importedHotSeatRounds: 8 });
+    expect(s.text()).toContain("5 of 6 will play");
+  });
+  it("does not charge local boards twice", () => {
+    const ml = boards("local-");
+    expect(classifySurvey([...ml, ...polls.slice(0, 4)], votes(ml), ids, 8)).toEqual(Array(6).fill(play));
+  });
+  it("allocates classic slots to imported live polls in draft order", () => {
+    const qs = [...boards("forms-ml-"), ...polls];
+    expect(classifySurvey(qs, [], ids, 8)).toEqual([...Array(2).fill("CSV import · separate cap"), ...Array(5).fill(play), over]);
+  });
 
   it("counts only the first six questions in a long draft", async () => {
     const { s } = await mount(Array.from({ length: 7 }, (_, i) => ({ ...QUESTION, id: `q${i}` })));

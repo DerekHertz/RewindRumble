@@ -182,7 +182,7 @@ async fn put_spice(State(state): State<AppState>, ApiJson(req): ApiJson<SpiceSet
     Ok(Json(spice_status(&store, swap)))
 }
 
-fn build_overview(state: &AppState, store: &Store) -> GmStudioOverview {
+pub(crate) fn build_overview(state: &AppState, store: &Store) -> GmStudioOverview {
     GmStudioOverview {
         event_title: store.settings.event_title.clone(),
         year: store.settings.year,
@@ -195,6 +195,10 @@ fn build_overview(state: &AppState, store: &Store) -> GmStudioOverview {
         media: store.media.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
         prompts: store.prompts.clone(),
         chat_stats: store.chat_stats.clone(),
+        imported_hot_seat_rounds: crate::show::playable_imported_feud_rounds(
+            &store.feud,
+            &store.members.iter().map(|m| (m.id.clone(), m.name.clone())).collect::<Vec<_>>(),
+        ),
         survey_questions: store.survey_questions.clone(),
         survey_answers: store.survey_answers.clone(),
     }

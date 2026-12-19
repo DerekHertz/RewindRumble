@@ -27,11 +27,12 @@ const PLAYS = "▶ Plays tonight";
 const IMPORT = "CSV import · separate cap";
 
 /** Apply the show's local and shared board limits in draft order. */
-export function classifySurvey(questions: SurveyQuestionInput[], answers: SurveyAnswer[], memberIds: string[]) {
+export function classifySurvey(questions: SurveyQuestionInput[], answers: SurveyAnswer[], memberIds: string[], importedHotSeatRounds = 0) {
   const roster = new Set(memberIds);
   let boards = 0;
   let local = 0;
-  return questions.map((q) => {
+  const classic: number[] = [];
+  const labels: string[] = questions.map((q, index) => {
     const votes = answers.filter((a) => a.questionId === q.id);
     const imported = q.id?.startsWith("forms-ml-");
     const targets = new Set(votes.map((v) => v.targetMemberId).filter((id) => id && roster.has(id)));
@@ -47,10 +48,19 @@ export function classifySurvey(questions: SurveyQuestionInput[], answers: Survey
     if (board && boards >= 2) return "Over 2-board cap — won't play";
     if (!imported && local >= SHOW_QUESTIONS) return "Over cap — won't play";
     if (board) boards++;
+    else classic.push(index);
     if (imported) return IMPORT;
     local++;
     return PLAYS;
   });
+
+  // The server reserves the bank and all kept boards first, even when a
+  // board occurs later in the draft. Imported live polls share the rest.
+  const classicBudget = Math.max(0, 15 - Math.min(8, Math.max(0, importedHotSeatRounds)) - boards);
+  for (const index of classic.slice(classicBudget)) {
+    labels[index] = "Over 15-round cap — won't play";
+  }
+  return labels;
 }
 
 /** D-27: the two starter decks are the Cozy and Unhinged prompt banks (`content/survey-presets.json`). */
@@ -104,7 +114,7 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
   const [draft, setDraft] = useState<SurveyQuestionInput[]>(() => toDraft(questions));
   // Forms Most Likely To imports have their own pool in ShowDeck.
   const local = draft.filter((q) => !q.id?.startsWith("forms-ml-"));
-  const plan = classifySurvey(draft, answers, overview.members.map((m) => m.id));
+  const plan = classifySurvey(draft, answers, overview.members.map((m) => m.id), overview.importedHotSeatRounds ?? 0);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

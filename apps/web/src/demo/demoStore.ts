@@ -308,6 +308,7 @@ export class DemoStore {
       myMedia: this.state.media.filter((m) => m.memberId === member.id),
       myPrompts: this.state.prompts.filter((p) => p.memberId === member.id),
       familyChoices: this.state.members.map((m) => ({ id: m.id, name: m.name })),
+      importedHotSeatRounds: 0,
       surveyQuestions: this.state.surveyQuestions,
       mySurveyAnswers: this.state.surveyAnswers.filter((a) => a.memberId === member.id),
       myFeudBoards: this.feud.mine(member.id),
