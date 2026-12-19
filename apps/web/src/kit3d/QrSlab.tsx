@@ -2,9 +2,9 @@
  * The QR Moon (D-23 v2, every-qrcode.com's Terrain look): in 3D the join QR is a chunky floating mini moon, a
  * puffy buttery dome (hills sculpted from the code's smoothed ink, three finder crater bowls) over a craggy
  * twilight-plum underbelly, with ONE golden Moon Tree, a little '26 flag, moon rocks and floating stars on top.
- * No square and no modules are visible: you can't tell it's a QR code until it snaps.
+ * Faceted observatories stand on the exact dark rectangles of the code.
  *
- * Snap (0.45s): one dual-pose morph mesh. Every vertex carries its moon pose (`aMoon`, `aMoonNormal`, `aTone`)
+ * Snap (0.45s): dual-pose dome and module meshes. Every vertex carries its moon pose (`aMoon`, `aMoonNormal`, `aTone`)
  * and its exact flat-sheet pose (`position`, `uv` into the canonical QR face); a ShaderMaterial blends them
  * per vertex on the GPU (`unfoldAt`: rim and underbelly first, dome centre last), so the moon unfolds into the
  * flat camera-facing QR sheet while the module pattern fades in. The rounded cream card scales in behind it,
@@ -24,6 +24,7 @@ import { INK } from "./look";
 import { hullGeometry, makeOutlineMaterial, makeToonMaterial, merge, outlineUniform, paint, part } from "./toon";
 import { toTexture } from "./paintings";
 import {
+  walledBlocks,
   cachedLinkDna,
   cardScale,
   cityMatrix,
@@ -279,12 +280,111 @@ const MORPH_HEAD = /* glsl */ `
     return x < 0.5 ? 4.0 * x * x * x : 1.0 - pow(-2.0 * x + 2.0, 3.0) / 2.0;
   }
   float unfold() {
-    return easeInOutCubic(clamp((uT - aDelay * ${UNFOLD_STAGGER.toFixed(4)}) / ${(1 - UNFOLD_STAGGER).toFixed(4)}, 0.0, 1.0));
+    float t = min(uT / ${FACE_SWAP_AT.toFixed(4)}, 1.0);
+    return easeInOutCubic(clamp((t - aDelay * ${UNFOLD_STAGGER.toFixed(4)}) / ${(1 - UNFOLD_STAGGER).toFixed(4)}, 0.0, 1.0));
   }
 `;
 
 /** Shared light: upper-right-front, matching the toon kit (`toon.ts`). */
 const LIGHT = new THREE.Vector3(0.55, 1, 0.25).normalize();
+
+export function buildModules(city: QrCity) {
+  const geometry = moduleGeometry(city);
+  const material = moduleMaterial();
+  return { geometry, material, dispose() {
+    geometry.dispose();
+    material.dispose();
+  } };
+}
+
+/** Roofs first, then skirts. Dense codes keep faceted ridges even when there isn't room
+ * for four walls per rectangle. Reserve walls for the observatories and beacons first. */
+export function moduleGeometry(city: QrCity): THREE.BufferGeometry {
+  const flat: number[] = [], moon: number[] = [], tones: number[] = [], delays: number[] = [];
+  const unit = QR_SHEET / city.moon.sheet;
+  const walls = walledBlocks(city.blocks);
+  type Point = { target: THREE.Vector3; perch: THREE.Vector3; delay: number };
+  const skirts: Array<() => void> = [];
+  function quad(a: Point, b: Point, c: Point, d: Point, hex: string) {
+    const color = new THREE.Color(hex);
+    for (const p of [a, b, c, a, c, d]) {
+      flat.push(...p.target.toArray());
+      moon.push(...p.perch.toArray());
+      delays.push(p.delay);
+      tones.push(...color.toArray());
+    }
+  }
+  for (const block of city.blocks) {
+    const { row, col, rows, cols, kind } = block;
+    const tower = walls.has(block);
+    const core = kind === "finder" && rows === 3 && cols === 3;
+    const beacon = kind === "alignment";
+    const seed = (row * 17 + col * 31 + row * col) % 11;
+    const height = core ? 0.76 : kind === "finder" ? 0.38 : beacon ? 0.29 : 0.12 + seed * 0.018;
+    const jewel = row > 6 ? "#522749" : col > 6 ? "#2B3463" : "#45285A";
+    const tone = core ? jewel : beacon ? (rows * cols === 1 ? "#FFCB62" : "#B9ABDB")
+      : kind === "finder" || seed < 5 ? "#362B52" : "#32396A";
+    function corner(i: number, j: number, top: boolean): Point {
+      const u = col + i * cols - city.size / 2;
+      const v = row + j * rows - city.size / 2;
+      const inset = top ? (core ? 0.33 : kind === "finder" ? 0.04 : 0.12) : 0;
+      const [x, z] = squareToDisc(2 * (u + (1 - 2 * i) * inset) / city.moon.sheet,
+        2 * (v + (1 - 2 * j) * inset) / city.moon.sheet);
+      const lift = !top ? -0.08 : tower ? height : i === j ? height * 0.55 : 0;
+      return {
+        target: new THREE.Vector3(unit * u, FLAT_Y + (top ? 0.05 : 0.01), unit * v),
+        perch: moonPoint(x, z, moonSample(city.moon, x, z).height, lift),
+        delay: 1 - Math.min(1, Math.hypot(x, z)),
+      };
+    }
+    const roof = [corner(0, 0, true), corner(0, 1, true), corner(1, 1, true), corner(1, 0, true)] as const;
+    quad(...roof, tone);
+    if (tower) skirts.push(() => {
+      const base = [corner(0, 0, false), corner(0, 1, false), corner(1, 1, false), corner(1, 0, false)];
+      for (let i = 0; i < 4; i++) {
+        const j = (i + 1) % 4;
+        quad(roof[i]!, base[i]!, base[j]!, roof[j]!, beacon ? "#45285A" : tone);
+      }
+    });
+  }
+  for (const draw of skirts) draw();
+  const geometry = new THREE.BufferGeometry();
+  const pose = new THREE.Float32BufferAttribute(moon, 3);
+  geometry.setAttribute("position", pose);
+  geometry.computeVertexNormals();
+  geometry.setAttribute("aMoonNormal", geometry.getAttribute("normal"));
+  geometry.deleteAttribute("normal");
+  geometry.setAttribute("aMoon", pose);
+  geometry.setAttribute("position", new THREE.Float32BufferAttribute(flat, 3));
+  geometry.setAttribute("aTone", new THREE.Float32BufferAttribute(tones, 3));
+  geometry.setAttribute("aDelay", new THREE.Float32BufferAttribute(delays, 1));
+  return geometry;
+}
+
+function moduleMaterial(): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
+    uniforms: { uT: { value: 0 }, uInk: { value: new THREE.Color(INK) }, uLight: { value: LIGHT } },
+    vertexShader: /* glsl */ `
+      ${MORPH_HEAD}
+      attribute vec3 aTone;
+      uniform vec3 uInk, uLight;
+      varying vec3 vColor;
+      void main() {
+        float k = unfold();
+        float d = dot(mat3(modelMatrix) * aMoonNormal, uLight);
+        float band = d > 0.78 ? 1.45 : d > 0.15 ? 1.0 : 0.58;
+        vColor = mix(aTone * band, uInk, smoothstep(0.38, 0.95, k));
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(mix(aMoon, position, k), 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      varying vec3 vColor;
+      void main() {
+        gl_FragColor = vec4(vColor, 1.0);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
 
 /**
  * The moon's morph material: positions and normals blend moon → flat per vertex; colour blends the cel-shaded
@@ -660,6 +760,7 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
     if (!city) return null;
     const diorama = moonDioramaGeometry(city);
     return {
+      modules: buildModules(city),
       moon: moonMorphGeometry(city.moon, MOON_GRID, MOON_SEGMENTS),
       hull: moonMorphGeometry(city.moon, HULL_GRID, HULL_SEGMENTS),
       diorama,
@@ -699,6 +800,7 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
   );
   useEffect(
     () => () => {
+      built?.modules.dispose();
       for (const g of built ? [built.moon, built.hull, built.diorama, built.dioramaHull] : []) g.dispose();
     },
     [built],
@@ -706,6 +808,7 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
   useEffect(() => () => Object.values(mats).forEach((m) => m.dispose()), [mats]);
 
   const group = useRef<THREE.Group>(null);
+  const modules = useRef<THREE.Mesh>(null);
   const moonMesh = useRef<THREE.Mesh>(null);
   const moonInk = useRef<THREE.Mesh>(null);
   const card = useRef<THREE.Mesh>(null);
@@ -775,6 +878,8 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
 
     // The moon unfolds on the GPU; once it is flat the canonical sharp-square face takes over.
     const flatFace = t >= FACE_SWAP_AT;
+    if (built) built.modules.material.uniforms.uT!.value = t;
+    if (modules.current) modules.current.visible = !flatFace;
     mats.moon.uniforms.uT!.value = t;
     mats.moonInk.uniforms.uT!.value = t;
     if (moonMesh.current) moonMesh.current.visible = !flatFace;
@@ -835,6 +940,7 @@ export function QrSlab({ url, snapped, chaos, onProgress, still = false, quake =
       <mesh ref={frameDecorInk} geometry={frameDecorHull} material={mats.inkThin} position={[...FRAME_DECOR_PIVOT]} visible={false} frustumCulled={false} />
       {built && (
         <>
+          <mesh ref={modules} geometry={built.modules.geometry} material={built.modules.material} frustumCulled={false} />
           <mesh ref={moonMesh} geometry={built.moon} material={mats.moon} frustumCulled={false} />
           <mesh ref={moonInk} geometry={built.hull} material={mats.moonInk} frustumCulled={false} />
           <mesh ref={dioramaMesh} geometry={built.diorama} material={mats.toon} frustumCulled={false} />

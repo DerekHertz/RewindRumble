@@ -7,8 +7,7 @@
  *   format / version / data. The three finders become the moon's crater bowls; alignment squares mini craters.
  * - **The moon** (every-qrcode's Terrain idea, `planMoon`): the flat QR sheet (code plus quiet zone) is mapped
  *   onto a unit disc (`squareToDisc`: edges land on the rim, the square corners tuck in) and raised into a
- *   puffy dome whose rolling hills are the smoothed density of dark data modules (`hillField`). Smoothed, not
- *   per module: in 3D it reads as a little moon, not a barcode, and only unfolds into the code on the snap.
+ *   puffy dome whose rolling hills are the smoothed density of dark data modules (`hillField`). The module layer follows this relief.
  * - **Link DNA** (`createDNAContext`): SHA-256 seed channels of the link. They swell the dome toward the link's
  *   summit, jitter the craggy underbelly and place the Moon Tree, the '26 flag, moon rocks and stars.
  *
@@ -664,7 +663,9 @@ export const UNFOLD_STAGGER = 0.25;
  * shader in `QrSlab.tsx` computes exactly this per vertex.
  */
 export function unfoldAt(t: number, delay: number): number {
-  return easeInOutCubic(clamp01((t - delay * UNFOLD_STAGGER) / (1 - UNFOLD_STAGGER)));
+  // Finish the last few percent before handing off to the canonical face.
+  const landed = t + (1 - t) * smoothstep(0.72, FACE_SWAP_AT, t);
+  return easeInOutCubic(clamp01((landed - delay * UNFOLD_STAGGER) / (1 - UNFOLD_STAGGER)));
 }
 
 /** The cream QR card behind the unfolding moon: hidden (scale 0) until 35% of the morph, full by 80%. */
@@ -732,4 +733,11 @@ export function frameDecorScale(t: number): number {
   // easeOutBack: a little cartoon overshoot as they spring onto the rim.
   const c = 1.9;
   return x <= 0 ? 0 : 1 + (c + 1) * (x - 1) ** 3 + c * (x - 1) ** 2;
+}
+
+/** Two roof triangles per rectangle, eight more for a tapered pedestal. */
+export function walledBlocks(blocks: Block[]): Set<Block> {
+  const rank = { finder: 4, alignment: 3, timing: 2, data: 1 };
+  const room = Math.max(0, Math.floor((2600 - blocks.length * 2) / 8));
+  return new Set([...blocks].sort((a, b) => rank[b.kind] - rank[a.kind] || b.rows * b.cols - a.rows * a.cols).slice(0, room));
 }

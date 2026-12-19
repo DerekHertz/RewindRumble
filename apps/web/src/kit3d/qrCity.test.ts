@@ -4,6 +4,7 @@ import type * as THREE from "three";
 import { createQRRoleMap, QR_ROLE_CODES } from "@every-qrcode/core";
 import { isFinderModule, QR_QUIET_ZONE, type QrMatrix } from "../lib/lobbyMath";
 import {
+  QR_SHEET,
   alignmentCenters,
   alignmentOrigins,
   cardScale,
@@ -37,6 +38,7 @@ import {
   type Block,
 } from "./qrCity";
 import {
+  moduleGeometry,
   cardGeometry,
   HULL_GRID,
   HULL_SEGMENTS,
@@ -542,7 +544,30 @@ describe("snap timing", () => {
     expect(SNAP_SECONDS).toBe(0.45);
     expect(FACE_SWAP_AT).toBeLessThan(1);
     expect(unfoldAt(FACE_SWAP_AT, 1)).toBeGreaterThan(0.95);
+    expect(unfoldAt(FACE_SWAP_AT, 1)).toBe(1);
     expect(cardScale(FACE_SWAP_AT)).toBe(1);
     expect(decorScale(FACE_SWAP_AT)).toBe(0);
   });
+});
+it("lands every observatory roof on its exact quiet-zone-offset rectangle", async () => {
+  for (const url of [LONG_JOIN, JOIN]) {
+    const city = planCity(cityMatrix(url), await linkDna(url));
+    const geometry = moduleGeometry(city);
+    const p = geometry.getAttribute("position");
+    const unit = QR_SHEET / city.moon.sheet;
+    let i = 0;
+    for (const b of city.blocks) {
+      for (const [x, z] of [[0, 0], [0, 1], [1, 1], [0, 0], [1, 1], [1, 0]] as const) {
+        expect(p.getX(i)).toBeCloseTo((b.col + x * b.cols - city.size / 2) * unit, 5);
+        expect(p.getZ(i)).toBeCloseTo((b.row + z * b.rows - city.size / 2) * unit, 5);
+        expect(p.getY(i++)).toBeCloseTo(0.456, 5);
+      }
+    }
+    for (const name of ["aMoon", "aMoonNormal", "aTone", "aDelay"]) {
+      const attr = geometry.getAttribute(name);
+      expect(attr.count).toBe(p.count);
+      expect(attr.array.every(Number.isFinite)).toBe(true);
+    }
+    geometry.dispose();
+  }
 });
