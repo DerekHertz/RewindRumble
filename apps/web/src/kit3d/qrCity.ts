@@ -520,25 +520,30 @@ export interface QrCity {
 export const MIN_BOULDERS = 5;
 export const MAX_BOULDERS = 7;
 
-/** Samples per side of the landmark search grid. */
-const SEARCH = 41;
+/** Flat summit terraces stand in slab units above the sampled dome. */
+export function moduleTerrace(moon: MoonPlan, b: Block) {
+  const [x, z] = moduleDisc(b.row + (b.rows - 1) / 2, b.col + (b.cols - 1) / 2, moon.n, moon.sheet);
+  const rho = Math.hypot(x, z);
+  const seed = (b.row * 17 + b.col * 31 + b.row * b.col) % 11;
+  const core = b.kind === "finder" && b.rows === 3 && b.cols === 3;
+  const lift = core ? 1.15 : b.kind === "finder" ? 0.26 + seed * 0.018
+    : 0.16 + seed * 0.015 + (1.56 + seed * 0.043) * (1 - smoothstep(0, 0.85, rho));
+  const sample = moonSample(moon, x, z);
+  return { x, z, rho, seed, core, lift, ground: sample.height, crater: sample.crater };
+}
 
-/** The highest disc point (on the `SEARCH` grid) that `ok` accepts; ties go to the earlier grid point. */
-function highest(plan: MoonPlan, ok: (x: number, z: number, s: MoonSample) => boolean): readonly [number, number] {
-  let best: readonly [number, number] = [0, 0];
-  let top = -Infinity;
-  for (let i = 0; i < SEARCH; i++) {
-    for (let j = 0; j < SEARCH; j++) {
-      const x = (j / (SEARCH - 1)) * 2 - 1;
-      const z = (i / (SEARCH - 1)) * 2 - 1;
-      const s = moonSample(plan, x, z);
-      if (s.height > top + 1e-9 && ok(x, z, s)) {
-        top = s.height;
-        best = [x, z];
-      }
-    }
-  }
-  return best;
+/** The mapped rectangle bulges where it crosses either axis. Include that extremum
+ * as well as the corners so the bounds contain both the skirt and inset roof. */
+function footprint(moon: MoonPlan, b: Block) {
+  const bounds = (start: number, span: number) => {
+    const lo = (2 * start - moon.n) / moon.sheet;
+    const hi = (2 * (start + span) - moon.n) / moon.sheet;
+    return [lo, hi, Math.max(lo, Math.min(0, hi))];
+  };
+  const xs = bounds(b.col, b.cols), zs = bounds(b.row, b.rows);
+  const points = xs.flatMap(x => zs.map(z => squareToDisc(x, z)));
+  const u = points.map(p => p[0]), v = points.map(p => p[1]);
+  return { left: Math.min(...u), right: Math.max(...u), back: Math.min(...v), front: Math.max(...v) };
 }
 
 /** Disc distance between a point and a decor piece. */
@@ -613,21 +618,33 @@ export function planCity(m: QrMatrix, dna: CityDna): QrCity {
   const blocks = planBlocks(m, roles);
   const moon = planMoon(m, roles, dna);
   const on = (x: number, z: number, lift: number, scale: number, spin: number): Decor => ({ x, z, ground: moonSample(moon, x, z).height, lift, scale, spin });
-  const [tx, tz] = highest(moon, (x, z, s) => Math.hypot(x, z) <= 0.5 && s.crater === 0);
-  const tree = on(tx, tz, 0, 1 + d[0]! * 0.15, (d[1]! - 0.5) * 0.8);
-  const [fx, fz] = highest(moon, (x, z, s) => Math.hypot(x, z) <= 0.66 && s.crater === 0 && apart(x, z, tree) >= 0.4);
-  const flag = on(fx, fz, 0, 0.95 + d[2]! * 0.1, 0);
-  // Boulders: evenly spread round the flanks from a DNA angle, nudged round until clear of the landmarks and craters.
+  const terraces = blocks.map(b => moduleTerrace(moon, b))
+    .filter(t => !t.core && t.crater === 0 && t.rho <= 0.66)
+    .sort((a, b) => (b.ground - a.ground) * MOON_RADIUS + b.lift - a.lift);
+  const summit = terraces.find(t => t.rho <= 0.5)!;
+  const tree = on(summit.x, summit.z, summit.lift, 1 + d[0]! * 0.15, (d[1]! - 0.5) * 0.8);
+  const ridge = terraces.find(t => apart(t.x, t.z, tree) >= 0.4)!;
+  const flag = on(ridge.x, ridge.z, ridge.lift, 0.95 + d[2]! * 0.1, 0);
+  // The offset pebble reaches 0.566 slab units from the rock origin at any spin.
+  const footprints = blocks.map(b => footprint(moon, b));
   const count = MIN_BOULDERS + Math.floor(d[3]! * (MAX_BOULDERS - MIN_BOULDERS + 1));
   const rocks: Decor[] = [];
   for (let k = 0; k < count; k++) {
-    const rho = 0.46 + d[6 + k]! * 0.32;
+    const rho = 0.895 + d[6 + k]! * 0.024;
     let a = d[4]! * Math.PI * 2 + (k / count) * Math.PI * 2;
-    for (let tries = 0; tries < 14; tries++, a += 0.3) {
+    for (let tries = 0; tries < 64; tries++, a += 0.1) {
       const x = Math.cos(a) * rho;
       const z = Math.sin(a) * rho;
       if (apart(x, z, tree) < 0.3 || apart(x, z, flag) < 0.25 || moonSample(moon, x, z).crater > 0 || rocks.some((r) => apart(x, z, r) < 0.22)) continue;
-      rocks.push(on(x, z, 0, 1.0 + d[40 + k]! * 0.6, d[48 + k]! * Math.PI * 2));
+      let clearance = 1 - rho;
+      for (const f of footprints) {
+        const dx = Math.max(0, f.left - x, x - f.right);
+        const dz = Math.max(0, f.back - z, z - f.front);
+        clearance = Math.min(clearance, Math.hypot(dx, dz));
+      }
+      const scale = Math.min(0.42 + d[40 + k]! * 0.2, clearance * MOON_RADIUS / 0.60);
+      if (scale < 0.16) continue;
+      rocks.push(on(x, z, 0, scale, d[48 + k]! * Math.PI * 2));
       break;
     }
   }
@@ -735,9 +752,14 @@ export function frameDecorScale(t: number): number {
   return x <= 0 ? 0 : 1 + (c + 1) * (x - 1) ** 3 + c * (x - 1) ** 2;
 }
 
-/** Two roof triangles per rectangle, eight more for a tapered pedestal. */
-export function walledBlocks(blocks: Block[]): Set<Block> {
-  const rank = { finder: 4, alignment: 3, timing: 2, data: 1 };
-  const room = Math.max(0, Math.floor((2600 - blocks.length * 2) / 8));
-  return new Set([...blocks].sort((a, b) => rank[b.kind] - rank[a.kind] || b.rows * b.cols - a.rows * a.cols).slice(0, room));
+/** Reserve four finial faces per finder, then wall the landmarks and tallest ridges first. */
+export function walledBlocks(city: QrCity): Set<Block> {
+  const room = Math.max(0, Math.floor((2600 - 12 - city.blocks.length * 2) / 8));
+  const ranked = city.blocks.map(block => {
+    const t = moduleTerrace(city.moon, block);
+    const landmark = apart(t.x, t.z, city.tree) === 0 || apart(t.x, t.z, city.flag) === 0;
+    const priority = landmark ? 5 : block.kind === "finder" ? 4 : block.kind === "alignment" ? 3 : t.lift;
+    return { block, priority };
+  });
+  return new Set(ranked.sort((a, b) => b.priority - a.priority).slice(0, room).map(r => r.block));
 }

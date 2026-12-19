@@ -24,6 +24,7 @@ import { INK } from "./look";
 import { hullGeometry, makeOutlineMaterial, makeToonMaterial, merge, outlineUniform, paint, part } from "./toon";
 import { toTexture } from "./paintings";
 import {
+  moduleTerrace,
   walledBlocks,
   cachedLinkDna,
   cardScale,
@@ -302,12 +303,12 @@ export function buildModules(city: QrCity) {
 export function moduleGeometry(city: QrCity): THREE.BufferGeometry {
   const flat: number[] = [], moon: number[] = [], tones: number[] = [], delays: number[] = [];
   const unit = QR_SHEET / city.moon.sheet;
-  const walls = walledBlocks(city.blocks);
+  const walls = walledBlocks(city);
   type Point = { target: THREE.Vector3; perch: THREE.Vector3; delay: number };
   const skirts: Array<() => void> = [];
-  function quad(a: Point, b: Point, c: Point, d: Point, hex: string) {
+  function emit(hex: string, ...points: Point[]) {
     const color = new THREE.Color(hex);
-    for (const p of [a, b, c, a, c, d]) {
+    for (const p of points) {
       flat.push(...p.target.toArray());
       moon.push(...p.perch.toArray());
       delays.push(p.delay);
@@ -317,33 +318,42 @@ export function moduleGeometry(city: QrCity): THREE.BufferGeometry {
   for (const block of city.blocks) {
     const { row, col, rows, cols, kind } = block;
     const tower = walls.has(block);
-    const core = kind === "finder" && rows === 3 && cols === 3;
+    const { core, seed, lift: height, ground, rho } = moduleTerrace(city.moon, block);
     const beacon = kind === "alignment";
-    const seed = (row * 17 + col * 31 + row * col) % 11;
-    const height = core ? 0.76 : kind === "finder" ? 0.38 : beacon ? 0.29 : 0.12 + seed * 0.018;
-    const jewel = row > 6 ? "#522749" : col > 6 ? "#2B3463" : "#45285A";
-    const tone = core ? jewel : beacon ? (rows * cols === 1 ? "#FFCB62" : "#B9ABDB")
-      : kind === "finder" || seed < 5 ? "#362B52" : "#32396A";
+    const jewel = row > 6 ? "#6B365C" : col > 6 ? "#364982" : "#5B3573";
+    const tone = core ? jewel : kind === "finder" ? "#362B52"
+      : ["#4C3A74", "#3B427A", "#633F75"][seed % 3]!;
+    const cap = core ? jewel : beacon ? (rows * cols === 1 ? "#FFCB62" : "#B9ABDB")
+      : kind === "finder" ? "#56416F" : seed === 0 ? "#EBBB72" : ["#9275C2", "#737FC2", "#B576A9"][seed % 3]!;
     function corner(i: number, j: number, top: boolean): Point {
       const u = col + i * cols - city.size / 2;
       const v = row + j * rows - city.size / 2;
       const inset = top ? (core ? 0.33 : kind === "finder" ? 0.04 : 0.12) : 0;
       const [x, z] = squareToDisc(2 * (u + (1 - 2 * i) * inset) / city.moon.sheet,
         2 * (v + (1 - 2 * j) * inset) / city.moon.sheet);
-      const lift = !top ? -0.08 : tower ? height : i === j ? height * 0.55 : 0;
+      const lift = !top ? -0.08 : tower || i === j ? height : 0;
       return {
         target: new THREE.Vector3(unit * u, FLAT_Y + (top ? 0.05 : 0.01), unit * v),
-        perch: moonPoint(x, z, moonSample(city.moon, x, z).height, lift),
-        delay: 1 - Math.min(1, Math.hypot(x, z)),
+        perch: moonPoint(x, z, top && tower && (core || kind !== "finder") ? ground : moonSample(city.moon, x, z).height, lift),
+        delay: core ? 1 - rho : 1 - Math.min(1, Math.hypot(x, z)),
       };
     }
     const roof = [corner(0, 0, true), corner(0, 1, true), corner(1, 1, true), corner(1, 0, true)] as const;
-    quad(...roof, tone);
+    const [a, b, c, d] = roof;
+    emit(cap, a, b, c, a, c, d);
+    if (core) skirts.push(() => {
+      // A small gold pyramid shrinks to one point inside the flat 3x3 core.
+      const center = a.perch.clone().lerp(c.perch, 0.5);
+      const target = a.target.clone().lerp(c.target, 0.5);
+      const tip = { target, perch: center.clone().addScaledVector(UP_Y, 0.33), delay: a.delay };
+      const rim = roof.map(p => ({ target, perch: center.clone().lerp(p.perch, 0.46), delay: a.delay }));
+      for (let i = 0; i < 4; i++) emit("#FFD56D", rim[i]!, rim[(i + 1) % 4]!, tip);
+    });
     if (tower) skirts.push(() => {
       const base = [corner(0, 0, false), corner(0, 1, false), corner(1, 1, false), corner(1, 0, false)];
       for (let i = 0; i < 4; i++) {
         const j = (i + 1) % 4;
-        quad(roof[i]!, base[i]!, base[j]!, roof[j]!, beacon ? "#45285A" : tone);
+        emit(tone, roof[i]!, base[i]!, base[j]!, roof[i]!, base[j]!, roof[j]!);
       }
     });
   }
@@ -374,7 +384,7 @@ function moduleMaterial(): THREE.ShaderMaterial {
         float k = unfold();
         float d = dot(mat3(modelMatrix) * aMoonNormal, uLight);
         float band = d > 0.78 ? 1.45 : d > 0.15 ? 1.0 : 0.58;
-        vColor = mix(aTone * band, uInk, smoothstep(0.38, 0.95, k));
+        vColor = mix(aTone * band, uInk, smoothstep(0.45, ${FACE_SWAP_AT.toFixed(4)}, uT));
         gl_Position = projectionMatrix * modelViewMatrix * vec4(mix(aMoon, position, k), 1.0);
       }`,
     fragmentShader: /* glsl */ `

@@ -84,6 +84,7 @@ describe("/tv triangle budget (≤ 75k for the whole scene)", () => {
   it("the 228-character join URL: the whole /tv scene with the moon stays ≤ 75k", async () => {
     const short = await moonTris("http://192.168.1.20:5173/play?room=RR26");
     const long = await moonTris(LONG_JOIN);
+    console.info("Module triangles (short, 228-char)", short.modules, long.modules);
     // Include the module layer in the link-dependent growth.
     expect(Math.abs(long.total - short.total)).toBeLessThan(1_500);
     // The live scene minus its (short-link) moon, plus the longest link's moon.
