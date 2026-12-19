@@ -707,9 +707,9 @@ export default async function feud(s) {
       const chipList = await strip.locator("button[data-jump-round]").evaluateAll((bs) => bs.map((b) => ({ kind: b.dataset.kind, title: (b.title ?? "").trim() })));
       const order = chipList.map((c) => c.kind);
       act3Order = order;
-      // The classics are checked BY NAME. The deck's classics are the survey questions that aren't
-      // forms imports (a Wild Scenario plays only as a "whose answer is this?" round), kept in their order, up to the
-      // 15-round cap the imports leave; DER-110 then plays the Would You Rather ones before the Most Likely To ones.
+      // DER-183: local boards count toward the six local survey rounds. Imports and all boards
+      // reserve space under the combined 15-round cap. Check the remaining classics by name
+      // in deck order within each phase (Would You Rather before Most Likely To).
       const CLASSIC_KINDS = ["wyr", "most_likely", "read_the_room", "spot_the_minority", "scenario"];
       const deckQs = readDataJson(s, "survey-questions.json") ?? [];
       const classicQs = deckQs.filter((q) => !/^forms-/.test(q.id ?? "") && q.kind !== "scenario");
@@ -721,13 +721,15 @@ export default async function feud(s) {
       const deckPrompts = new Set(deckQs.map((q) => q.prompt.trim()));
       const boardTitles = new Set(chipList.filter((c) => c.kind === "family_feud" && deckPrompts.has(c.title)).map((c) => c.title));
       const room = Math.max(0, 15 - Math.min(8, (bank?.whoWroteThat ?? []).length + (bank?.surveySays ?? []).length) - boardTitles.size);
-      const capped = classicPrompts.filter((t) => !boardTitles.has(t)).slice(0, room);
+      const localBoards = [...boardTitles].filter((t) => classicPrompts.includes(t)).length;
+      const localCap = Math.max(0, 6 - localBoards);
+      const capped = classicPrompts.filter((t) => !boardTitles.has(t)).slice(0, Math.min(localCap, room));
       const expectedClassics = [...capped.filter((t) => !isMostLikely.has(t)), ...capped.filter((t) => isMostLikely.has(t))];
       const classicTitles = chipList.filter((c) => CLASSIC_KINDS.includes(c.kind)).map((c) => c.title);
       proof.check(
-        "GM (PR #161): the strip plays the deck's classic rounds by name, in deck order, as many as the 15-round cap leaves after the imports",
+        "GM (PR #161, DER-183): the strip shows classics by name in phase order within the 6-local and 15-round combined caps",
         expectedClassics.length > 0 && JSON.stringify(classicTitles) === JSON.stringify(expectedClassics),
-        { classicTitles, expectedClassics, room, boards: [...boardTitles] },
+        { classicTitles, expectedClassics, localCap, room, boards: [...boardTitles] },
       );
       const n = (k) => order.filter((x) => x === k).length;
       const imported = { ww: (bank?.whoWroteThat ?? []).length, ss: (bank?.surveySays ?? []).length };
