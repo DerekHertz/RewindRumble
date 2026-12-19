@@ -7,7 +7,7 @@ import { blastOf, chibiBlastVelocity, FALL_SUPPORT_Y, morphState, propBlastVeloc
 import { useOnce, useStable } from "../../lib/useOnce";
 import { CloudLedge, SkyClouds } from "../../kit3d/Clouds";
 import { FxCard, type FxKind } from "../../kit3d/Fx";
-import { DECK_TOP, deckLayout, deckScaleFor, Island, JUMP_PAD, type DeckLayout } from "../../kit3d/Island";
+import { DECK_TOP, deckLayout, deckScaleFor, JUMP_PAD, type DeckLayout } from "../../kit3d/Island";
 import { islandColliders } from "../../kit3d/islandColliders";
 import { clipRect, markerPlan } from "../../kit3d/sets/pads";
 import { rn } from "../../kit3d/sets/choreo";
@@ -30,6 +30,7 @@ import { ChibiCrowd } from "./ChibiCrowd";
 import { SHADOW_CAPACITY, writeContactShadows } from "./contactShadows";
 import { crowdCapacity } from "./crowdSlots";
 import { CHIBI_RADIUS, LobbyChibi, type AvatarRegistry, type AvatarRuntime, type FallFx, type FallSample, type StageRuntime } from "./LobbyChibi";
+import { ActStagePlatform } from "../../kit3d/ActStagePlatform";
 import { LobbyIsland } from "../../kit3d/LobbyIsland";
 import { lobbyIslandColliders, insidePlaza, SLOPE_FRICTION } from "../../kit3d/lobbyIslandColliders";
 import { LobbyPlayground, toyBlocks, type Playground } from "./LobbyPlayground";
@@ -57,7 +58,6 @@ import { YEET_HANG_MS, YEET_WINDUP_MS, YeetWindup, type YeetHold } from "./yeetW
 import { CameraShake, SHAKE_MS, SHOCKWAVE_SECONDS, YeetShockwave } from "./YeetShockwave";
 import { impactAllowed, useLobbyStill } from "./motion";
 
-const ORIGIN = new THREE.Vector3();
 const MAX_FX = 6;
 /** At most one POOF! sound in this window, so a mass yeet doesn't machine-gun pops. */
 const POOF_SFX_GAP_MS = 180;
@@ -786,23 +786,19 @@ function World({
   return (
     <>
       <group name="platform-slot">
-        {def.id === "lobby" && (
-          <>
-            <SkyWorld center={CAMERA_TARGET} />
-            <LobbyPlayground play={play} />
-            <directionalLight
-              castShadow
-              position={[6, 14, 8]}
-              shadow-mapSize={[1024, 1024]}
-              shadow-camera-left={-18}
-              shadow-camera-right={18}
-              shadow-camera-bottom={-18}
-              shadow-camera-top={18}
-              shadow-normalBias={0.025}
-            />
-          </>
-        )}
-        {def.id === "lobby" ? <LobbyIsland deck={deck} /> : <Island position={ORIGIN} room={false} deck={deck} />}
+        <SkyWorld center={CAMERA_TARGET} />
+        {def.id === "lobby" && <LobbyPlayground play={play} />}
+        <directionalLight
+          castShadow
+          position={[6, 14, 8]}
+          shadow-mapSize={[1024, 1024]}
+          shadow-camera-left={-18}
+          shadow-camera-right={18}
+          shadow-camera-bottom={-18}
+          shadow-camera-top={18}
+          shadow-normalBias={0.025}
+        />
+        {def.id === "lobby" ? <LobbyIsland deck={deck} /> : <ActStagePlatform setId={def.id} deck={deck} />}
       </group>
       {/* A stable parent for the swappable set: R3F leaves keyed root-level siblings in the scene on unmount. */}
       <group name="stage-slot">
