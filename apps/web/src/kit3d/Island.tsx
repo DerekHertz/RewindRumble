@@ -310,17 +310,29 @@ export function buildLobbyRoom(): RoomBuild {
       ),
     );
   }
-  const leather = "#904734";
+  // Chair-local axes match the couch: +X faces the plaza, +Z faces the camera.
+  const BX = -4.6,
+    BZ = -3.1;
   const chair = (g: THREE.BufferGeometry, c: string, x: number, y: number, z: number, tilt = 0) =>
-    outlined.push(part(g, c, [-4.6 + z, y0 + y, -3.1 - x], [0, Math.PI / 2, -tilt]));
-  chair(rbox(1.66, 0.72, 1.48, 0.18), leather, 0, 0.41, 0);
-  chair(rbox(1.38, 0.33, 1.27, 0.14), "#BC6944", 0, 0.77, 0.12);
-  chair(rbox(1.75, 1.55, 0.47, 0.18), leather, 0, 1.17, -0.62, -0.18);
-  for (const x of [-0.44, 0, 0.44]) for (const y of [1.13, 1.58]) chair(rbox(0.46, 0.49, 0.25, 0.12), "#AC5A3C", x, y, -0.4 - (y - 1) * 0.18, -0.18);
-  for (const x of [-0.77, 0.77]) chair(new THREE.CylinderGeometry(0.216, 0.216, 1.49, 14), leather, x, 0.92, 0, Math.PI / 2);
-  chair(rbox(1.28, 0.16, 0.8, 0.075), "#B36243", 0, 0.13, 1.25, 0.12);
-  chair(box(0.09, 0.43, 0.08), "#F0AC52", 0.99, 0.52, 0.18, 0.7);
-  chair(new THREE.SphereGeometry(0.121, 9, 5), INK, 0.99, 0.69, 0.32);
+    outlined.push(part(g, c, [BX + x, y0 + y, BZ + z], [0, 0, tilt]));
+  const leather = "#8E4734";
+  chair(rbox(1.56, 0.6, 1.62, 0.16), leather, 0, 0.36, 0);
+  chair(rbox(1.34, 0.32, 1.2, 0.14), "#C26E48", 0.12, 0.78, 0);
+  for (const side of [-1, 1]) {
+    for (const x of [-0.57, 0.57]) chair(box(0.18, 0.18, 0.18), "#3E2736", x, 0.09, 0.61 * side);
+    chair(rbox(1.62, 0.92, 0.36, 0.16), leather, -0.02, 0.64, 0.78 * side);
+    chair(rbox(1.46, 0.22, 0.38, 0.1), "#AD5B3E", 0.02, 1.1, 0.78 * side);
+    chair(new THREE.SphereGeometry(0.059, 8, 5), "#5E2C22", -0.354, 1.82, 0.27 * side);
+    chair(box(0.62, 0.08, 0.08), "#412B3B", 0.85, 0.35, 0.4 * side, 0.38);
+  }
+  chair(rbox(0.5, 1.56, 1.54, 0.2), leather, -0.64, 1.22, 0, 0.2);
+  chair(rbox(0.38, 0.64, 1.2, 0.15), "#B86442", -0.42, 1.18, 0, 0.2);
+  chair(rbox(0.42, 0.56, 1.24, 0.16), "#C7734C", -0.56, 1.8, 0, 0.2);
+  chair(rbox(0.84, 0.24, 1.18, 0.1), "#C26E48", 1.16, 0.5, 0, -0.14);
+  chair(box(0.08, 0.08, 0.84), "#412B3B", 0.86, 0.34, 0);
+  chair(box(0.1, 0.44, 0.08), "#E8A64A", 0.24, 0.6, 0.99, -0.58);
+  chair(new THREE.SphereGeometry(0.11, 8, 5), "#432B3A", 0.38, 0.78, 0.99);
+
   // --- Coffee table.
   const tx = TABLE_X;
   const tz = TABLE_Z;

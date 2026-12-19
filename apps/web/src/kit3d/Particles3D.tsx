@@ -33,6 +33,14 @@ export function Particles3D({ play }: { play: { spawn: Burst } }) {
   );
   const tmp = useMemo(() => new THREE.Object3D(), []);
   const shape = useMemo(star, []);
+  const material = useMemo(() => new THREE.MeshBasicMaterial(), []);
+  useEffect(
+    () => () => {
+      shape.dispose();
+      material.dispose();
+    },
+    [shape, material],
+  );
   useEffect(() => {
     let next = 0;
     play.spawn = (kind, x, y, z) => {
@@ -51,9 +59,8 @@ export function Particles3D({ play }: { play: { spawn: Burst } }) {
     };
     return () => {
       play.spawn = () => {};
-      shape.dispose();
     };
-  }, [play, pool, shape]);
+  }, [play, pool]);
   useFrame((_, dt) => {
     const m = mesh.current;
     if (!m) return;
@@ -73,9 +80,5 @@ export function Particles3D({ play }: { play: { spawn: Burst } }) {
     m.instanceMatrix.needsUpdate = true;
     if (m.instanceColor) m.instanceColor.needsUpdate = true;
   });
-  return (
-    <instancedMesh ref={mesh} args={[shape, undefined, capacity]} frustumCulled={false}>
-      <meshBasicMaterial />
-    </instancedMesh>
-  );
+  return <instancedMesh ref={mesh} args={[shape, material, capacity]} frustumCulled={false} />;
 }

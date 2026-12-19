@@ -31,21 +31,21 @@ const BALL_R = 0.68;
 
 /** The set, in body-index order (the `aBody` tag of each prop's vertices). */
 export const LOOSE_PROPS: readonly LooseProp[] = [
-  { name: "coral cushion", at: [-2.2, 5.4], y: 0.22, collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] }, mass: 0.25, restitution: 0.35, friction: 0.7 },
+  { name: "coral cushion", at: [-3.6, 5.1], y: 0.22, collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] }, mass: 0.25, restitution: 0.35, friction: 0.7 },
   {
     name: "sunbeam cushion",
-    at: [3.6, 6.2],
+    at: [4.1, 5.0],
     y: 0.22,
     collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] },
     mass: 0.25,
     restitution: 0.35,
     friction: 0.7,
   },
-  { name: "mint cushion", at: [4.58, 4.45], y: 0.22, collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] }, mass: 0.25, restitution: 0.35, friction: 0.7 },
-  { name: "beach ball", at: [-0.2, 5.8], y: BALL_R, collider: { kind: "ball", radius: BALL_R }, mass: 0.14, restitution: 0.78, friction: 0.5 },
+  { name: "mint cushion", at: [-0.1, 7.6], y: 0.22, collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] }, mass: 0.25, restitution: 0.35, friction: 0.7 },
+  { name: "beach ball", at: [0.6, 4.3], y: BALL_R, collider: { kind: "ball", radius: BALL_R }, mass: 0.14, restitution: 0.78, friction: 0.5 },
   // Front-right of the open deck: nearer the camera than the first arrivals, so nobody stands in front of it.
   { name: "party die", at: [4.15, 2.75], y: 0.42, collider: { kind: "cuboid", half: [0.42, 0.42, 0.42] }, mass: 0.35, restitution: 0.25, friction: 0.6 },
-  { name: "gift box", at: [-4.5, 5.7], y: 0.38, collider: { kind: "cuboid", half: [0.44, 0.38, 0.44] }, mass: 0.3, restitution: 0.3, friction: 0.7 },
+  { name: "gift box", at: [-5.6, 5.6], y: 0.38, collider: { kind: "cuboid", half: [0.44, 0.38, 0.44] }, mass: 0.3, restitution: 0.3, friction: 0.7 },
   // Sits on the coffee table: the first chibi to bump the table knocks it flying.
   {
     name: "popcorn tub",
@@ -65,7 +65,7 @@ export const LOOSE_PROPS: readonly LooseProp[] = [
     [0, 2],
   ].map(([column = 0, row = 0], i): LooseProp => ({
     name: "gold cup " + i,
-    at: [2.6 + column * 0.56, 4.6],
+    at: [2.5 + column * 0.56, 6.4],
     y: 0.3 + row * 0.6,
     collider: { kind: "cylinder", radius: 0.27, halfHeight: 0.3 },
     mass: 0.09,

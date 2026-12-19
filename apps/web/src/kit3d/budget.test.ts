@@ -1,4 +1,5 @@
-import { buildPlaza } from "./LobbyIsland";
+import { skyArt } from "./SkyWorld";
+import { buildPlaza, disposeLobbyResources } from "./LobbyIsland";
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { buildIsland, DECK_TIERS, deckLayout } from "./Island";
@@ -144,11 +145,19 @@ describe("D-22 act sets (≤ 75k tris with 28 players)", () => {
   }
 });
 
-
 it("builds the circular plaza and airborne decorations within the D-32 scene allocation", () => {
   const art = buildPlaza(deckLayout(1));
   const total = tris(art.body) + tris(art.hull) + tris(art.air) + tris(art.airInk);
   console.info("D-32 plaza triangles", total);
   expect(total).toBeLessThan(40000);
   for (const g of Object.values(art)) g.dispose();
+});
+
+it("disposes every plaza and sky geometry and material when the lobby unmounts", () => {
+  for (const bundle of [buildPlaza(deckLayout(1)), skyArt()]) {
+    const disposed = new Set();
+    for (const resource of Object.values(bundle)) resource.addEventListener("dispose", () => disposed.add(resource));
+    disposeLobbyResources(bundle);
+    expect(disposed.size).toBe(Object.values(bundle).length);
+  }
 });

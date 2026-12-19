@@ -126,7 +126,7 @@ export function LooseProps({
       if (knocked.current && now - knocked.current >= 10000) {
         const occupied = Array.from(registry.values()).some((a) => {
           const p = a.body()?.translation();
-          return p && Math.abs(p.x - 2.6) < 1.32 && Math.abs(p.z - 4.6) < 0.77;
+          return p && Math.abs(p.x - 2.5) < 1.32 && Math.abs(p.z - 6.4) < 0.77;
         });
         if (restack(moved, now - knocked.current, occupied)) {
           for (let i = 7; i < 13; i++) {
@@ -139,8 +139,8 @@ export function LooseProps({
             b.setAngvel({ x: 0, y: 0, z: 0 }, true);
           }
           knocked.current = 0;
-          fallFx.poof(new THREE.Vector3(2.6, 1, 4.6));
-          play.spawn("sparkle", 2.6, 1, 4.6);
+          fallFx.poof(new THREE.Vector3(2.5, 1, 6.4));
+          play.spawn("sparkle", 2.5, 1, 6.4);
         }
       }
     }

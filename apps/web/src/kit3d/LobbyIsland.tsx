@@ -3,7 +3,7 @@ import * as T from "three";
 import { useFrame } from "@react-three/fiber";
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
 import { buildLobbyRoom, DECK_TOP as F, type DeckLayout } from "./Island";
-import { RISE, DRUM, plazaRadius } from "./lobbyIslandColliders";
+import { RISE, DRUM, PLAZA_CENTER, PIER_RADIUS, plazaRadius } from "./lobbyIslandColliders";
 import { makeOutlineMaterial, makeToonMaterial, part, hullGeometry, merge } from "./toon";
 import { paintBunting, paintCircularPlaza, toTexture } from "./paintings";
 import { INK, CREAM } from "./look";
@@ -25,7 +25,8 @@ function cable(points: V[], radius: number) {
 }
 
 export function buildPlaza(deck: DeckLayout) {
-  const [dx, dz] = deck.room,
+  const [cx, cz] = PLAZA_CENTER,
+    [dx, dz] = deck.room,
     R = plazaRadius(deck),
     upper = F + RISE;
   const pieces: T.BufferGeometry[] = [],
@@ -35,6 +36,7 @@ export function buildPlaza(deck: DeckLayout) {
     flags: T.BufferGeometry[] = [];
   function add(g: T.BufferGeometry, c: string, p: V, r: V = [0, 0, 0], outline = true, lit = 1) {
     const geo = part(g, c, p, r, lit);
+    g.dispose();
     pieces.push(geo);
     if (outline) ink.push(geo);
   }
@@ -69,27 +71,18 @@ export function buildPlaza(deck: DeckLayout) {
     }
   }
   function ledge(x: number, z: number, r: number) {
-    add(drum(r, 0.48, r * 0.95), stone, [x, F - 0.256, z]);
-    add(drum(r * 0.95, 0.045), honey, [x, F - 0.04, z]);
-    add(drum(r * 0.98, 0.08), gold, [x, F - 0.43, z], undefined, false);
+    add(drum(r, 0.48, r * 0.95, 16), stone, [x, F - 0.256, z]);
+    add(drum(r * 0.95, 0.045, r * 0.95, 16), honey, [x, F - 0.04, z]);
+    add(drum(r * 0.98, 0.08, r * 0.98, 16), gold, [x, F - 0.43, z], undefined, false);
   }
-  ledge(-0.8, 1.9, R);
-  spire(-0.8, 1.9, R, 4.92);
-  ledge(3.14, 4.32, 2.64);
-  ledge(-0.25, -3.95, 1.62);
-  ledge(-4.5, 5.7, 1.25);
-  for (const [x, z, r] of [
-    [3.14, 4.32, 2.64],
-    [-0.25, -3.95, 1.62],
-    [-4.5, 5.7, 1.25],
-  ] as const)
-    add(drum(r * 0.95, 1.58, r * 0.43, 9), sand, [x, -1.03, z]);
-  ledge(4.05, -4.05, 1.9);
-  spire(4.05, -4.05, 1.9, 2.56);
-  lantern(5.64, -1.49, -4.05);
+  ledge(cx, cz, R);
+  spire(cx, cz, R, 4.92);
+  ledge(4.05, -4.05, PIER_RADIUS);
+  spire(4.05, -4.05, PIER_RADIUS, 2.56);
+  lantern(5.44, -1.49, -4.05);
   for (let i = 0; i < 5; i++) {
     const a = -0.33 + i * 0.64;
-    lantern(-0.8 + R * Math.cos(a), -1.62, 1.9 + R * Math.sin(a));
+    lantern(cx + R * Math.cos(a), -1.62, cz + R * Math.sin(a));
   }
   for (const [x, y, z] of [
     [-4.5, -4.34, 4.7],
@@ -97,11 +90,11 @@ export function buildPlaza(deck: DeckLayout) {
   ] as const)
     floating.push(part(new T.OctahedronGeometry(0.68).scale(0.78, 1.26, 0.85), plum, [x, y, z], [0.26, 0.48, 0.16]));
   // Scalloped stone pockets and trailing foliage.
-  for (const a of [0.08, 0.69, 1.04, 1.59, 1.95, 2.28, 3.47, 4.52]) {
-    const x = -0.8 + R * Math.cos(a),
-      z = 1.9 + R * Math.sin(a);
+  for (const a of [0.52, 1.38, 2.24, 3.45]) {
+    const x = cx + R * Math.cos(a),
+      z = cz + R * Math.sin(a);
     add(drum(0.85, 0.48, 0.57, 9), stone, [x, -0.04, z]);
-    for (let i = -2; i <= 2; i++) {
+    for (let i = -1; i <= 1; i++) {
       const u = x + 0.28 * i * Math.sin(a),
         v = z - 0.28 * i * Math.cos(a);
       add(new T.IcosahedronGeometry(0.29), i % 2 ? "#4F9C66" : "#7EB846", [u, 0.31, v]);
@@ -126,18 +119,18 @@ export function buildPlaza(deck: DeckLayout) {
     }
   }
   // Chamfered veranda carried on arched supports.
-  const vx = dx - 3.74,
-    vz = dz + 0.28;
+  const vx = dx - 3.75,
+    vz = dz + 0.15;
   const shape = new T.Shape();
   const corners = [
-    [-3, -4.15],
-    [-2.22, -4.95],
-    [2.22, -4.95],
-    [3, -4.15],
-    [3, 4.15],
-    [2.22, 4.95],
-    [-2.22, 4.95],
-    [-3, 4.15],
+    [-2.75, -3.98],
+    [-2.22, -4.4],
+    [2.22, -4.4],
+    [2.75, -3.98],
+    [2.75, 3.98],
+    [2.22, 4.4],
+    [-2.22, 4.4],
+    [-2.75, 3.98],
   ] as const;
   corners.forEach(([x, z], i) => (i ? shape.lineTo(x, z) : shape.moveTo(x, z)));
   shape.closePath();
@@ -148,8 +141,8 @@ export function buildPlaza(deck: DeckLayout) {
     [-Math.PI / 2, 0, 0],
   );
   for (let i = 0; i < 17; i++) {
-    const w = 6 - Math.max(0, Math.abs(i - 8) - 6) * 0.78;
-    add(box(w, 0.09, 0.574), i % 2 ? honey : "#EAAF68", [vx, upper - 0.045, vz + (i - 8) * 0.578], undefined, false);
+    const w = 5.5 - Math.max(0, Math.abs(i - 8) - 7) * 0.6;
+    add(box(w, 0.09, 0.512), i % 2 ? honey : "#EAAF68", [vx, upper - 0.045, vz + (i - 8) * 0.516], undefined, false);
   }
   for (const side of [-1, 1]) {
     const x = vx + side * 2.57;
@@ -174,7 +167,7 @@ export function buildPlaza(deck: DeckLayout) {
     }
   }
   for (let i = 0; i < 6; i++) {
-    const x = dx - 0.47 + i * 0.5,
+    const x = dx - 0.75 + i * 0.5,
       y = upper - i * 0.225;
     add(box(0.52, 0.24, 2.48), i % 2 ? honey : "#EAB068", [x, y - 0.12, dz - 0.78]);
     add(box(0.06, 0.075, 2.48), gold, [x + 0.24, y - 0.05, dz - 0.78], undefined, false);
@@ -200,9 +193,9 @@ export function buildPlaza(deck: DeckLayout) {
   add(drum(0.39, 0.12), oak, [lamp[0], upper + 0.06, lamp[2]]);
   add(drum(0.33, 0.64, 0.57), "#FFE195", [lamp[0], upper + 2, lamp[2]], undefined, true, 1.32);
   const post: V[] = [
-    [dx - 6.34, upper + 3.95, dz + 4.28],
-    [dx - 6.34, upper + 4.38, dz - 3.96],
-    [dx - 1.54, upper + 3.96, dz - 4.1],
+    [dx - 6.34, upper + 3.95, dz + 3.91],
+    [dx - 6.34, upper + 4.38, dz - 3.72],
+    [dx - 1.54, upper + 3.96, dz - 3.78],
   ];
   for (const [x, y, z] of post) {
     add(box(0.24, y - upper, 0.24), oak, [x, (upper + y) / 2, z]);
@@ -255,9 +248,8 @@ export function buildPlaza(deck: DeckLayout) {
   }
   for (let i = 0; i < 9; i++) add(box(1.9, 0.22, 0.323), i % 2 ? honey : "#F0AD63", [4.48, F - 0.118, -3.34 + i * 0.325]);
   for (const [x, z] of [
-    [-5.2, 6.9],
-    [1.1, -4.7],
-    [5.34, 4.88],
+    [-6.4, 6.2],
+    [1.6, -4.6],
   ] as const) {
     const colors = [TOY_RAMPS.coral[500], TOY_RAMPS.mint[500], TOY_RAMPS.sunbeam[500]];
     for (let i = 0; i < 3; i++) {
@@ -271,60 +263,76 @@ export function buildPlaza(deck: DeckLayout) {
   const air = merge(floating),
     halos = new T.BufferGeometry();
   halos.setAttribute("position", new T.Float32BufferAttribute(lights, 3));
-  return {
+  const shell = merge(ink);
+  const smooth = hullGeometry(shell);
+  const surfaces = [smooth.toNonIndexed(), room.hull.translate(dx, RISE, dz).toNonIndexed()];
+  const result = {
+    floor: new T.CircleGeometry(R * 0.963, 16),
+    shadow: new T.CircleGeometry(R, 16),
     body: merge(pieces),
-    hull: merge([hullGeometry(merge(ink)).toNonIndexed(), room.hull.translate(dx, RISE, dz).toNonIndexed()]),
+    hull: merge(surfaces),
     air,
     airInk: hullGeometry(air),
     halos,
     flags: merge(flags),
     lines: room.creases.translate(dx, RISE, dz),
   };
+  for (const g of [...pieces, ...flags, ...floating, ...surfaces, shell, smooth, room.hull]) g.dispose();
+  return result;
+}
+
+export function disposeLobbyResources(resources: Record<string, { dispose(): void }>) {
+  for (const resource of Object.values(resources)) resource.dispose();
 }
 
 export function LobbyIsland({ deck }: { deck: DeckLayout }) {
   const art = useMemo(() => buildPlaza(deck), [deck]);
-  const mats = useMemo(
-    () => ({ toon: makeToonMaterial(), ink: makeOutlineMaterial(2.35), floor: toTexture(paintCircularPlaza()), flags: toTexture(paintBunting()) }),
-    [],
-  );
+  const mats = useMemo(() => {
+    const floor = toTexture(paintCircularPlaza()),
+      flags = toTexture(paintBunting());
+    return {
+      floor,
+      flags,
+      toon: makeToonMaterial(),
+      ink: makeOutlineMaterial(2.35),
+      lines: new T.LineBasicMaterial({ color: INK, transparent: true, opacity: 0.48 }),
+      bunting: new T.MeshBasicMaterial({ map: flags, side: T.DoubleSide, alphaTest: 0.5 }),
+      plaza: new T.MeshBasicMaterial({ map: floor }),
+      shadow: new T.ShadowMaterial({ transparent: true, depthWrite: false, color: "#281C44", opacity: 0.2 }),
+      glow: new T.ShaderMaterial({
+        transparent: true,
+        depthWrite: false,
+        blending: T.AdditiveBlending,
+        vertexShader: `void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_PointSize=20.;}`,
+        fragmentShader: `void main(){gl_FragColor=vec4(1.,.74,.35,.4*max(0.,1.-2.*length(gl_PointCoord-.5)));}`,
+      }),
+    };
+  }, []);
   const floating = useRef<T.Group>(null);
   useFrame(({ clock }) => {
     if (floating.current) floating.current.position.y = 0.105 * Math.sin(clock.elapsedTime * 1.6);
   });
-  useEffect(() => () => Object.values(art).forEach((g) => g.dispose()), [art]);
-  useEffect(() => () => Object.values(mats).forEach((m) => m.dispose()), [mats]);
+  useEffect(() => () => disposeLobbyResources(art), [art]);
+  useEffect(() => () => disposeLobbyResources(mats), [mats]);
   return (
     <>
       <mesh castShadow geometry={art.body} material={mats.toon} />
       <mesh geometry={art.hull} material={mats.ink} />
-      <lineSegments geometry={art.lines}>
-        <lineBasicMaterial color={INK} transparent opacity={0.48} />
-      </lineSegments>
+      <lineSegments geometry={art.lines} material={mats.lines} />
       <group ref={floating}>
         <mesh geometry={art.air} material={mats.toon} />
         <mesh geometry={art.airInk} material={mats.ink} />
       </group>
-      <mesh geometry={art.flags}>
-        <meshBasicMaterial map={mats.flags} side={T.DoubleSide} alphaTest={0.5} />
-      </mesh>
-      <mesh position={[-0.8, F + 0.002, 1.9]} rotation={[-Math.PI / 2, 0, 0]}>
-        <circleGeometry args={[plazaRadius(deck) * 0.963, 12]} />
-        <meshBasicMaterial map={mats.floor} />
-      </mesh>
-      <mesh receiveShadow position={[-0.8, F + 0.006, 1.9]} rotation={[-Math.PI / 2, 0, 0]}>
-        <circleGeometry args={[plazaRadius(deck), 12]} />
-        <shadowMaterial transparent depthWrite={false} color="#281C44" opacity={0.2} />
-      </mesh>
-      <points geometry={art.halos}>
-        <shaderMaterial
-          transparent
-          depthWrite={false}
-          blending={T.AdditiveBlending}
-          vertexShader={`void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_PointSize=20.;}`}
-          fragmentShader={`void main(){gl_FragColor=vec4(1.,.74,.35,.4*max(0.,1.-2.*length(gl_PointCoord-.5)));}`}
-        />
-      </points>
+      <mesh geometry={art.flags} material={mats.bunting} />
+      <mesh geometry={art.floor} material={mats.plaza} position={[PLAZA_CENTER[0], F + 0.002, PLAZA_CENTER[1]]} rotation={[-Math.PI / 2, 0, 0]} />
+      <mesh
+        receiveShadow
+        geometry={art.shadow}
+        material={mats.shadow}
+        position={[PLAZA_CENTER[0], F + 0.006, PLAZA_CENTER[1]]}
+        rotation={[-Math.PI / 2, 0, 0]}
+      />
+      <points geometry={art.halos} material={mats.glow} />
     </>
   );
 }

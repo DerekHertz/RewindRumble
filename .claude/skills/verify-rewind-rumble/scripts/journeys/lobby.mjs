@@ -292,7 +292,7 @@ export default async function lobby(s) {
 
     await proof.step("all thirteen loose props rest on the deck at load; the party die sits front-right in view", async () => {
       const props = await tv.evaluate(() => window.__rrLobby?.props ?? []);
-      const onDeck = props.filter((p) => p && p[1] > 0 && p[1] < 4.2 && p[0] > -6.3 && p[0] < 5.3 && p[2] > -5.3 && p[2] < 7.3);
+      const onDeck = props.filter((p) => p && p[1] > 0 && p[1] < 4.2 && p[0] > -6.3 && p[0] < 5.3 && p[2] > -5.3 && p[2] < 8.5);
       proof.check("TV: 13 prop bodies, all resting on the deck", props.length === 13 && onDeck.length === 13, props.map((p) => p?.map((v) => +v.toFixed(2))));
       const die = props[4];
       proof.check("TV: the party die rests front-right of the open deck (≈ 4.15, 2.75), not behind the crowd", !!die && die[0] > 3 && die[2] > 1.8, die?.map((v) => +v.toFixed(2)));

@@ -1,5 +1,5 @@
-import { DRUM, RISE } from "../../kit3d/lobbyIslandColliders";
-import { landing, orbit, trigger, type Playground } from "./LobbyPlayground";
+import { CANNON, DRUM, RISE } from "../../kit3d/lobbyIslandColliders";
+import { lobbySpawn, landing, orbit, trigger, type Playground } from "./LobbyPlayground";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Html } from "@react-three/drei";
@@ -199,7 +199,7 @@ export function LobbyChibi({
     el.style.visibility = covers ? "hidden" : "";
   });
   // Spawn once: a later re-order of the player list must not teleport anyone.
-  const [spawn] = useState(() => spawnPoint(index).toArray());
+  const [spawn] = useState(() => (stage.play ? lobbySpawn(spawnPoint(index)) : spawnPoint(index)).toArray());
   // Stable identity matters: react-three-rapier re-syncs the body to its last rendered pose whenever a
   // RigidBody option changes, which would undo a POOF! respawn teleport on the next re-render.
   const memberId = player.memberId;
@@ -460,7 +460,7 @@ export function LobbyChibi({
           runtime.bubble("🎉 BOOM!");
           play.sound("pop");
           play.sound("boing");
-          play.spawn("confetti", 0.15, 1.8, -3.7);
+          play.spawn("confetti", CANNON.x + 0.45, 1.8, CANNON.z + 0.4);
         }
       }
     }

@@ -4,7 +4,7 @@ import { useFrame } from "@react-three/fiber";
 import { fromRef, CAMERA_QUAT } from "./stage";
 import { hullGeometry, makeOutlineMaterial, makeToonMaterial, merge, part, sceneTimeUniform } from "./toon";
 
-function skyArt() {
+export function skyArt() {
   const stars = [],
     lines = [];
   for (let i = 0; i < 165; i++) {
@@ -30,6 +30,37 @@ function skyArt() {
     ...[-0.35, 0.23].map((x) => part(new THREE.ConeGeometry(0.4, x + 0.9, 7), "#418A70", [x, 0.45, 0])),
   ]);
   return {
+    dome: new THREE.SphereGeometry(104, 32, 20),
+    mote: new THREE.OctahedronGeometry(0.026),
+    dust: new THREE.MeshBasicMaterial({ color: "#FFE490" }),
+    line: new THREE.LineBasicMaterial({ color: "#FFEAD1", transparent: true, opacity: 0.25, depthWrite: false }),
+    gradient: new THREE.ShaderMaterial({
+      side: THREE.BackSide,
+      depthWrite: false,
+      vertexShader: `
+ varying float h;
+ void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);h=gl_Position.y/gl_Position.w*.5+.5;}
+ `,
+      fragmentShader: `
+ varying float h;
+ void main(){vec3 dusk=mix(vec3(155.,107.,124.),vec3(88.,72.,126.),smoothstep(0.,.23,h));
+ dusk=mix(dusk,vec3(47.,49.,98.),smoothstep(.22,.63,h));
+ gl_FragColor=vec4(mix(dusk,vec3(24.,26.,56.),smoothstep(.63,1.,h))/255.,1.);}
+ `,
+    }),
+    twinkle: new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: { time: sceneTimeUniform },
+      vertexShader: `
+ uniform float time;varying float a;
+ void main(){a=.62+.35*sin(position.x*8.+time*2.);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_PointSize=2.+4.*a;}
+ `,
+      fragmentShader: `
+ varying float a;
+ void main(){vec2 d=abs(gl_PointCoord-.5);gl_FragColor=vec4(1.,.92,.78,a*max(0.,1.-2.*(max(d.x,d.y)+3.*min(d.x,d.y))));}
+ `,
+    }),
     rock,
     hull: hullGeometry(rock),
     ink: makeOutlineMaterial(1.6),
@@ -59,41 +90,9 @@ export function SkyWorld({ center }: { center: readonly [number, number, number]
   return (
     <>
       <group position={[...center]}>
-        <mesh renderOrder={-100} quaternion={CAMERA_QUAT}>
-          <sphereGeometry args={[104, 32, 20]} />
-          <shaderMaterial
-            side={THREE.BackSide}
-            depthWrite={false}
-            vertexShader={`
- varying float h;
- void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);h=gl_Position.y/gl_Position.w*.5+.5;}
- `}
-            fragmentShader={`
- varying float h;
- void main(){vec3 dusk=mix(vec3(155.,107.,124.),vec3(88.,72.,126.),smoothstep(0.,.23,h));
- dusk=mix(dusk,vec3(47.,49.,98.),smoothstep(.22,.63,h));
- gl_FragColor=vec4(mix(dusk,vec3(24.,26.,56.),smoothstep(.63,1.,h))/255.,1.);}
- `}
-          />
-        </mesh>
-        <points geometry={art.stars}>
-          <shaderMaterial
-            transparent
-            depthWrite={false}
-            uniforms={{ time: sceneTimeUniform }}
-            vertexShader={`
- uniform float time;varying float a;
- void main(){a=.62+.35*sin(position.x*8.+time*2.);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_PointSize=2.+4.*a;}
- `}
-            fragmentShader={`
- varying float a;
- void main(){vec2 d=abs(gl_PointCoord-.5);gl_FragColor=vec4(1.,.92,.78,a*max(0.,1.-2.*(max(d.x,d.y)+3.*min(d.x,d.y))));}
- `}
-          />
-        </points>
-        <lineSegments geometry={art.lines}>
-          <lineBasicMaterial color="#FFEAD1" transparent opacity={0.25} depthWrite={false} />
-        </lineSegments>
+        <mesh renderOrder={-100} quaternion={CAMERA_QUAT} geometry={art.dome} material={art.gradient} />
+        <points geometry={art.stars} material={art.twinkle} />
+        <lineSegments geometry={art.lines} material={art.line} />
         <group ref={islands}>
           {[
             [779, 244],
@@ -109,10 +108,7 @@ export function SkyWorld({ center }: { center: readonly [number, number, number]
           })}
         </group>
       </group>
-      <instancedMesh ref={dust} args={[undefined, undefined, 64]} frustumCulled={false}>
-        <octahedronGeometry args={[0.026]} />
-        <meshBasicMaterial color="#FFE490" />
-      </instancedMesh>
+      <instancedMesh ref={dust} args={[art.mote, art.dust, 64]} frustumCulled={false} />
     </>
   );
 }
