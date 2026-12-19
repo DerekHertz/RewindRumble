@@ -57,9 +57,9 @@ describe("DER-77 GM pacing around Personal Jeopardy", () => {
     expect(jeopardyOf(open)?.phase).toBe("board");
     expect(paceButtons(open)[0]).toMatchObject({ id: "reveal", label: "🏁 END JEOPARDY", msg: { type: "show-reveal", expectVersion: 7 } });
     const done = jeopardyRevealShow(jeopardyView({ phase: "done" }));
-    expect(paceButtons(asShow({ ...done, totalRounds: 11 }))[0]).toMatchObject({ id: "next", label: "🏁 FINISH ACT 3 →", msg: { type: "show-next", expectVersion: 7 } });
+    expect(paceButtons(asShow({ ...done, totalRounds: 11 }))[0]).toMatchObject({ id: "next", label: "🏁 FINISH ACT 4 →", msg: { type: "show-next", expectVersion: 7 } });
     const counting = { ...done, totalRounds: 11, advanceTimer: { totalMs: 7000, remainingMs: 4000, paused: false } };
-    expect(paceButtons(asShow(counting))[0].label).toBe("🏁 FINISH ACT 3 NOW →");
+    expect(paceButtons(asShow(counting))[0].label).toBe("🏁 FINISH ACT 4 NOW →");
     expect(jeopardyOf(asShow(feudVoteShow(feudView())))).toBeNull();
   });
 });

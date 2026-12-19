@@ -4592,6 +4592,9 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
                 let mut rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
                 let mut world = new_world(base);
                 if t == 0 {
+                    if !rt.block_on(survey_cap_control(&new_world(base))) {
+                        self_fail.lock().unwrap().push("DER-183: unanswered scenarios displaced a playable poll or the seventh poll survived".into());
+                    }
                     for e in rt.block_on(self_check(&world)) {
                         self_fail.lock().unwrap().push(e);
                     }
@@ -5407,7 +5410,24 @@ async fn sentence_seat_check(world: &World) -> Vec<String> {
     fails
 }
 
-/// DER-79: the explorer deck's Act 3, round by round (via `show-jump-round`).
+/// DER-183: only playable local questions occupy the six survey slots.
+async fn survey_cap_control(world: &World) -> bool {
+    use rewind_rumble_server::model::{SurveyQuestion, SurveyQuestionKind};
+    {
+        let mut store = world.state.store.lock().await;
+        store.survey_questions = (0..13).map(|i| SurveyQuestion {
+            id: format!("cap-{i}"),
+            kind: if i < 6 { SurveyQuestionKind::Scenario } else { SurveyQuestionKind::Wyr },
+            prompt: format!("Cap poll {i}"),
+            choices: vec!["A".into(), "B".into()],
+            allow_custom_answer: false,
+        }).collect();
+    }
+    let polls: Vec<_> = act3_layout(world).await.into_iter().filter(|(k, _)| *k == RoundKind::Wyr).map(|(_, title)| title).collect();
+    polls == (6..12).map(|i| format!("Cap poll {i}")).collect::<Vec<_>>()
+}
+
+/// The explorer's Hot Seat deck, round by round (via `show-jump-round`).
 async fn act3_layout(world: &World) -> Vec<(RoundKind, String)> {
     let state = &world.state;
     let mut r = fresh(world).await;

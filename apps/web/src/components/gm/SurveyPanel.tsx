@@ -23,6 +23,35 @@ import { FeudBoardsPanel } from "./FeudBoardsPanel";
 import { SentenceStartersPanel } from "./SentenceStartersPanel";
 
 const SHOW_QUESTIONS = 6;
+const PLAYS = "▶ Plays tonight";
+const IMPORT = "CSV import · separate cap";
+
+/** Apply the show's local and shared board limits in draft order. */
+export function classifySurvey(questions: SurveyQuestionInput[], answers: SurveyAnswer[], memberIds: string[]) {
+  const roster = new Set(memberIds);
+  let boards = 0;
+  let local = 0;
+  return questions.map((q) => {
+    const votes = answers.filter((a) => a.questionId === q.id);
+    const imported = q.id?.startsWith("forms-ml-");
+    const targets = new Set(votes.map((v) => v.targetMemberId).filter((id) => id && roster.has(id)));
+    const board = q.kind === "most-likely" && targets.size >= 2;
+    // A verdict needs a decoy. A live Most Likely vote also needs two members.
+    let playable = q.kind === "most-likely" ? roster.size >= 2 : q.choices.length >= 2;
+    if (q.kind === "scenario") {
+      const written = roster.size >= 2 && votes.some((a) => roster.has(a.memberId) && a.customAnswer?.trim());
+      const picked = playable && votes.some((a) => a.selectedChoice != null && a.selectedChoice >= 0 && a.selectedChoice < q.choices.length);
+      playable = written || picked;
+    }
+    if (!playable) return "Needs answers to play";
+    if (board && boards >= 2) return "Over 2-board cap — won't play";
+    if (!imported && local >= SHOW_QUESTIONS) return "Over cap — won't play";
+    if (board) boards++;
+    if (imported) return IMPORT;
+    local++;
+    return PLAYS;
+  });
+}
 
 /** D-27: the two starter decks are the Cozy and Unhinged prompt banks (`content/survey-presets.json`). */
 export const STARTER_DECKS: Record<SurveyPresetId, { spice: SpiceLevel; label: string; emoji: string; blurb: string }> = {
@@ -75,7 +104,7 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
   const [draft, setDraft] = useState<SurveyQuestionInput[]>(() => toDraft(questions));
   // Forms Most Likely To imports have their own pool in ShowDeck.
   const local = draft.filter((q) => !q.id?.startsWith("forms-ml-"));
-  const tonight = new Set(local.slice(0, SHOW_QUESTIONS));
+  const plan = classifySurvey(draft, answers, overview.members.map((m) => m.id));
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -292,7 +321,7 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
           their page loads. Answers to deleted questions (or picks that no longer fit) are removed.
         </p>
         <ToyBadge variant="sky">
-          Plays up to {SHOW_QUESTIONS} local questions ({tonight.size} of {local.length} will play)
+          Plays up to {SHOW_QUESTIONS} local questions ({plan.filter((label) => label === PLAYS).length} of {local.length} will play)
         </ToyBadge>
         <ol className="rr-survey-editor">
           {draft.map((q, i) => (
@@ -300,7 +329,7 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
               key={q.id ?? `new-${i}`}
               n={i + 1}
               count={draft.length}
-              plays={q.id?.startsWith("forms-ml-") ? null : tonight.has(q)}
+              playLabel={plan[i]}
               q={q}
               onChange={(fn) => editAt(i, fn)}
               onMove={(delta) =>
@@ -453,7 +482,7 @@ function AnswerRow({ a, q, nameOf }: { a: SurveyAnswer; q: SurveyQuestion; nameO
 }
 
 function QuestionEditor({
-  plays,
+  playLabel,
   n,
   count,
   q,
@@ -461,7 +490,7 @@ function QuestionEditor({
   onMove,
   onDelete,
 }: {
-  plays: boolean | null;
+  playLabel: string;
   n: number;
   count: number;
   q: SurveyQuestionInput;
@@ -471,9 +500,7 @@ function QuestionEditor({
 }) {
   return (
     <li className="rr-survey-edit" data-kind={q.kind} role="group" aria-label={`Question ${n}`}>
-      <ToyBadge variant={plays ? "mint" : "neutral"}>
-        {plays === null ? "CSV import · separate cap" : plays ? "▶ Plays tonight" : "Over cap — won't play"}
-      </ToyBadge>
+      <ToyBadge variant={playLabel === PLAYS ? "mint" : "neutral"}>{playLabel}</ToyBadge>
       <div className="rr-row rr-wrap">
         <span className="rr-survey-num">#{n}</span>
         <select

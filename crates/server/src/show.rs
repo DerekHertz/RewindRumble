@@ -2421,14 +2421,7 @@ impl ShowDeck {
         // Act 3: Hot Seat (the Unhinged Survey deck).
         let hot_from = |qs: &[SurveyQuestion]| -> Vec<ChoiceRound> {
             let mut out = Vec::new();
-            let mut local = 0;
             for q in qs {
-                if !q.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX) {
-                    local += 1;
-                    if local > MAX_SHOW_SURVEY_ROUNDS {
-                        continue;
-                    }
-                }
                 let answers: Vec<&SurveyAnswer> = src.survey_answers.iter().filter(|a| a.question_id == q.id).collect();
                 // DER-109: a question the family answered before the show is
                 // never asked again: it plays as a results round.
@@ -2502,6 +2495,23 @@ impl ShowDeck {
                     respondents: None,
                 });
             }
+            // Count only playable rounds. Leave all CSV boards in the pool
+            // until offered_ml is recorded below, even when both slots are taken.
+            let (mut local, mut boards) = (0, 0);
+            out.retain(|round| {
+                let imported = round.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX);
+                if !imported && local >= MAX_SHOW_SURVEY_ROUNDS {
+                    return false;
+                }
+                if round.kind == RoundKind::FamilyFeud {
+                    if boards >= MAX_MOST_LIKELY_FEUD_BOARDS {
+                        return imported;
+                    }
+                    boards += 1;
+                }
+                local += usize::from(!imported);
+                true
+            });
             out
         };
         // D-27: imported Family Feud rounds, interleaved with the survey deck.
@@ -10010,6 +10020,32 @@ something  ".into();
         assert_eq!((j.phase, j.revealed_answer, j.clues_left), (JeopardyPhase::Board, None, 8));
         assert!(j.categories[0].clues[0].solved && j.categories[0].clues[0].winner_team.is_none());
         assert!(gm(&mut e, jpick(0, 0), &src, &seats).is_err(), "a done square stays shut");
+    }
+
+    #[test]
+    fn der183_only_playable_questions_use_slots() {
+        let mut src = DeckSource {
+            members: (0..10).map(|i| (format!("m{i}"), format!("Player {i}"))).collect(),
+            survey_questions: crate::survey::preset(SurveyPresetId::Unhinged),
+            ..Default::default()
+        };
+        let deck = ShowDeck::build(&src, 1, 9);
+        assert_eq!(deck.hot_seat.len(), 6 + 1);
+        let scenario = src.survey_questions.iter().find(|q| q.kind == SurveyQuestionKind::Scenario).unwrap().clone();
+        src.survey_questions = vec![scenario; 6];
+        src.survey_questions.extend(wyr_polls(1));
+        let deck = ShowDeck::build(&src, 1, 9);
+        assert_eq!(deck.hot_seat.len(), 2);
+        assert_eq!(deck.hot_seat[0].title, src.survey_questions[6].prompt);
+        src.survey_questions.clear();
+        for id in ["a", "b", "c"] {
+            src.survey_questions.push(SurveyQuestion { id: id.into(), kind: SurveyQuestionKind::MostLikely, prompt: id.into(), choices: vec![], allow_custom_answer: false });
+            src.survey_answers.extend([ml_answer(id, "m0", "m1"), ml_answer(id, "m1", "m2")]);
+        }
+        src.survey_questions.extend(wyr_polls(4));
+        let deck = ShowDeck::build(&src, 1, 9);
+        assert_eq!(deck.hot_seat.iter().filter(|r| r.kind == RoundKind::FamilyFeud).count(), 2);
+        assert_eq!(deck.hot_seat.iter().filter(|r| r.kind == RoundKind::Wyr).count(), 4);
     }
 
     #[test]

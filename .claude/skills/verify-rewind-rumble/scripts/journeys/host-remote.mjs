@@ -17,7 +17,7 @@ const HOST_SEAT = { id: "grandma-rose", name: "Nana" };
 const BOT_SEATS = ["grandpa-hal", "mom-claire", "cousin-sam"];
 /** Answer keys that only the laptop's /gm may ever receive. */
 /** The longest label the host bar's pacing button can carry (paceButtons in GmRemote.tsx). */
-const LONGEST_PACE_LABEL = "🏁 FINISH ACT 3 NOW →";
+const LONGEST_PACE_LABEL = "🏁 FINISH ACT 4 NOW →";
 const SECRET_KEYS = ["show-host-cues", "feudBoard", "jeopardyBoard", "sentenceBoard", "liveAnswers", "correctChoiceId"];
 
 const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;

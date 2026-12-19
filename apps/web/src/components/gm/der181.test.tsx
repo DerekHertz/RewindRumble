@@ -10,7 +10,9 @@ import type { ApiClient } from "../../api/client";
 import { BuiltinsToggle, keepDraft, type BuiltinsToggleProps } from "./BuiltinsToggle";
 import { FeudBoardsPanel, playingBoardIds } from "./FeudBoardsPanel";
 import { playingStarterIds, SentenceStartersPanel } from "./SentenceStartersPanel";
-import { SurveyPanel } from "./SurveyPanel";
+import presets from "../../../../../content/survey-presets.json";
+import { moderationPlan } from "./ModerationPanel";
+import { classifySurvey, SurveyPanel } from "./SurveyPanel";
 
 const rt = vi.hoisted(() => ({ slots: [] as unknown[], at: 0, effects: [] as (() => unknown)[], played: [] as string[] }));
 
@@ -179,6 +181,46 @@ describe.each([
 
 const QUESTION: SurveyQuestion = { id: "q1", kind: "wyr", prompt: "Pie OR cake?", choices: ["Pie", "Cake"], allowCustomAnswer: false };
 const ANSWER = { questionId: "q1", memberId: "d-rose", memberName: "Grandma Rose", selectedChoice: 0 } as unknown as SurveyAnswer;
+
+describe("DER-183: tonight's lineup", () => {
+  const ids = Array.from({ length: 10 }, (_, i) => String(i));
+  const play = "▶ Plays tonight";
+  const over = "Over cap — won't play";
+  const needs = "Needs answers to play";
+  it("fills six slots from the unanswered Unhinged deck", () => {
+    const plan = classifySurvey(presets.unhinged as SurveyQuestion[], [], ids);
+    expect(plan.filter((s) => s === play)).toHaveLength(6);
+    expect(plan.slice(2, 6)).toEqual(Array(4).fill(needs));
+    expect(plan.at(-1)).toBe(over);
+  });
+  it("keeps a live poll after six unanswered scenarios", () => {
+    const scenario = { ...QUESTION, kind: "scenario" as const };
+    expect(classifySurvey([...Array(6).fill(scenario), QUESTION], [], ids)).toEqual([...Array(6).fill(needs), play]);
+    expect(classifySurvey([scenario], [ANSWER], ids)).toEqual([play]);
+    expect(classifySurvey([{ ...scenario, choices: [] }], [{ ...ANSWER, memberId: "1", customAnswer: "pie" }], ids)).toEqual([play]);
+  });
+  it("does not charge a local slot for a third ML board", () => {
+    const ml = ["a", "b", "c"].map((id) => ({ ...QUESTION, kind: "most-likely" as const, id }));
+    const votes = ml.flatMap(({ id }) => ["1", "2"].map((memberId) => ({ ...ANSWER, questionId: id, memberId, targetMemberId: memberId })));
+    expect(classifySurvey([...ml, ...Array(4).fill(QUESTION)], votes, ids)).toEqual([play, play, "Over 2-board cap — won't play", play, play, play, play]);
+  });
+  const photo = { status: "approved", kind: "photo", assignedAct: "receipts" } as const;
+  it("marks the sixth approved Receipt and fourth Freeze clip over cap", () => {
+    const photos = Array.from({ length: 6 }, () => ({ ...photo }));
+    const clips = Array.from({ length: 4 }, () => ({ ...photo, kind: "video" as const, assignedAct: "freeze-frame" as const }));
+    const plan = moderationPlan([...photos, ...clips], []);
+    expect(plan.receipts).toEqual(photos);
+    expect(photos.map(plan.label)).toEqual([...Array(5).fill(play), over]);
+    expect(clips.map(plan.label)).toEqual([play, play, play, over]);
+  });
+  it("puts assigned media before pending unassigned media, then prompts", () => {
+    const pending = { ...photo, status: "pending", assignedAct: "unassigned" } as const;
+    const prompt = { status: "pending", assignedAct: "receipts" } as const;
+    const plan = moderationPlan([pending, photo, { ...photo, status: "rejected" }], [prompt]);
+    expect(plan.receipts).toEqual([photo, pending, prompt]);
+    expect(plan.label(prompt)).toBe(play);
+  });
+});
 
 describe("DER-181: SurveyPanel Clear all", () => {
   const mount = async (surveyQuestions: SurveyQuestion[], surveyAnswers: SurveyAnswer[] = [], { blindBoxMode = false } = {}) => {

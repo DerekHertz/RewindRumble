@@ -123,7 +123,7 @@ export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
   const now = show.advanceTimer && !show.advanceTimer.paused;
   // DER-77: Personal Jeopardy closes Act 4, so its reveal's NEXT leaves the act.
   const finishing = jeopardyOf(show) && "totalRounds" in show && show.roundIndex >= show.totalRounds - 1;
-  const label = finishing ? (now ? "🏁 FINISH ACT 3 NOW →" : "🏁 FINISH ACT 3 →") : now ? "NEXT NOW →" : "NEXT →";
+  const label = finishing ? (now ? "🏁 FINISH ACT 4 NOW →" : "🏁 FINISH ACT 4 →") : now ? "NEXT NOW →" : "NEXT →";
   return [{ id: "next", label, variant: "coral", primary: true, msg: { type: "show-next", expectVersion } }, skip];
 }
 
