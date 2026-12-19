@@ -306,6 +306,8 @@ pub struct SubmitSessionResponse {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UpdateAvatarRequest {
+    #[serde(default)]
+    pub nickname: Option<String>,
     pub body_color: ToyColorId,
     pub hat: ToyHatId,
     #[serde(default)]

@@ -10,7 +10,7 @@ const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile:
 /** D-17 GPU budget for `/tv`, across every act. */
 const BUDGET = { calls: 40, triangles: 25_000 };
 /** Demo Family seats the phones take (`content/demo/family.json`). */
-const SIMPLE_SEAT = { id: "grandma-rose", name: "Grandma Rose" };
+const SIMPLE_SEAT = { id: "grandma-rose", name: "Nana" };
 const FULL_SEAT = { id: "cousin-sam", name: "Sam" };
 /** Every Demo Family member (`content/demo/family.json`), each with a 5×5 card in `content/demo/bingo.json`. */
 const DEMO_IDS = ["grandma-rose", "grandpa-hal", "mom-claire", "dad-dave", "aunt-maya", "uncle-leo", "cousin-sam", "cousin-zoe"];

@@ -257,7 +257,7 @@ export function RosterPanel({ api, overview, setOverview, refresh, liveQuickTunn
               <div className="rr-roster-main">
                 <div className="rr-row rr-wrap">
                   <strong className="rr-roster-name">{m.name}</strong>
-                  {m.nickname ? <span className="rr-muted">“{m.nickname}”</span> : null}
+                  {m.nickname && m.nickname !== m.name ? <span className="rr-muted">({m.nickname})</span> : null}
                   <ToyBadge variant={invite && invite.submissionCount > 0 ? "mint" : "neutral"}>
                     📦 {invite?.submissionCount ?? 0} submitted
                   </ToyBadge>

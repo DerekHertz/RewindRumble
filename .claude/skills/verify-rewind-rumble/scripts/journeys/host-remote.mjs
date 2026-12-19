@@ -13,7 +13,7 @@ import { producerAtVersion, roundChip } from "./feud.mjs";
 const LAPTOP = { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 };
 /** The brief's smallest phone. */
 const PHONE = { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
-const HOST_SEAT = { id: "grandma-rose", name: "Grandma Rose" };
+const HOST_SEAT = { id: "grandma-rose", name: "Nana" };
 const BOT_SEATS = ["grandpa-hal", "mom-claire", "cousin-sam"];
 /** Answer keys that only the laptop's /gm may ever receive. */
 /** The longest label the host bar's pacing button can carry (paceButtons in GmRemote.tsx). */
