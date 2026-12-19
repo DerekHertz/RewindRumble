@@ -394,6 +394,9 @@ export function measureAct4Screen() {
   const side = (r) => Math.round(Math.min(r.width, r.height));
   const shown = (r) => r && r.width > 0 && r.height > 0;
   const lineEl = document.querySelector('[data-testid="save2026-squad-line"]');
+  // The dependency is inline text. Measure each wrapped line inside its banner.
+  const dependency = lineEl && document.createRange();
+  if (dependency) dependency.selectNodeContents(lineEl);
   const el = document.querySelector('[data-testid="save2026-control"]');
   let control = null;
   if (el) {
@@ -416,7 +419,7 @@ export function measureAct4Screen() {
     scrollW: document.documentElement.scrollWidth,
     scrollH: document.documentElement.scrollHeight,
     line: lineEl ? box(lineEl.getBoundingClientRect()) : null,
-    names: [...(lineEl?.querySelectorAll(".s26-squadmate") ?? [])].map((el) => box(el.getBoundingClientRect())),
+    names: [...(dependency?.getClientRects() ?? [])].map(box),
     control,
   };
 }

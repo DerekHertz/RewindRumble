@@ -6,7 +6,7 @@
  * `onFire` once. A fire that did not go through (`onFire` returns `false`, a dropped send) leaves a multi-step
  * control (pump, switches, slider) live, to fire again. HTML/SVG only (D-17).
  */
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ControlKind, CoopSquad, SquadPhase } from "@rewind-rumble/protocol";
 import { useArcadeSfx } from "@rewind-rumble/design-system";
 import {
@@ -798,20 +798,56 @@ function Slider({ common, label, fire, live }: { common: Common; label: string; 
 
 /** A safety interlock stays down only while this pointer or key is held. */
 export function SafetyPad({ live, holding, change }: { live: boolean; holding: boolean; change: (down: boolean) => void }) {
+  const activePointerId = useRef<number | null>(null);
+  const keyHeld = useRef(false);
   const down = useRef(false);
-  function set(value: boolean) {
-    if (down.current === value || (value && !live)) return;
+  const latest = useRef(change);
+  latest.current = change;
+
+  const set = useCallback((value: boolean) => {
+    if (down.current === value) return;
     down.current = value;
-    change(value);
+    latest.current(value);
+  }, []);
+
+  const clear = useCallback(() => {
+    activePointerId.current = null;
+    keyHeld.current = false;
+    set(false);
+  }, [set]);
+
+  useEffect(() => {
+    if (!live) clear();
+    return clear;
+  }, [live, clear]);
+
+  function releasePointer({ pointerId }: { pointerId: number }) {
+    if (activePointerId.current !== pointerId) return;
+    activePointerId.current = null;
+    if (!keyHeld.current) set(false);
   }
+
   return <div className="s26-control-fit">
     <button type="button" className="s26-control s26-tap" data-testid="save2026-control" data-kind="hold" data-live={live || undefined}
       aria-pressed={holding} disabled={!live}
-      onPointerDown={e => { if (e.isPrimary) { e.currentTarget.setPointerCapture(e.pointerId); set(true); } }}
-      onPointerUp={() => set(false)} onLostPointerCapture={() => set(false)} onPointerCancel={() => set(false)}
-      onBlur={() => set(false)} onContextMenu={e => e.preventDefault()}
-      onKeyDown={e => { if (e.key === " " || e.key === "Enter") set(true); }}
-      onKeyUp={e => { if (e.key === " " || e.key === "Enter") set(false); }}>
+      onPointerDown={e => {
+        if (!live || activePointerId.current !== null) return;
+        activePointerId.current = e.pointerId;
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+        set(true);
+      }}
+      onPointerUp={releasePointer} onLostPointerCapture={releasePointer} onPointerCancel={releasePointer}
+      onBlur={clear} onContextMenu={e => e.preventDefault()}
+      onKeyDown={e => {
+        if (!live || (e.key !== " " && e.key !== "Enter")) return;
+        keyHeld.current = true;
+        set(true);
+      }}
+      onKeyUp={e => {
+        if (e.key !== " " && e.key !== "Enter") return;
+        keyHeld.current = false;
+        if (activePointerId.current === null) set(false);
+      }}>
       <span className="s26-control-label">{holding ? "HOLDING" : "HOLD"}</span>
     </button>
   </div>;

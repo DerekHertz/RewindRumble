@@ -82,7 +82,9 @@
 //!   fastest bonus; the explorer's own scored-round set decides first reveal
 //!   (`alreadyScored: false`, exact scoreboard delta) vs replay
 //!   (`alreadyScored: true`, `{}`, no delta).
-//! * SH13 (#112 sync window, judged on the explorer's own clock): an
+//! * SH13: only an active safety holder can retract its own hold. Until all
+//!   holders re-engage, gadget presses are inert and completed parts persist.
+//!   For All Hands (#112 sync window, judged on the explorer's own clock): an
 //!   attempt's window is [`SYNC_WINDOW_COZY_MS`] in a Cozy show or with a
 //!   member in Simple Mode (the explorer's own record of `show-play-mode`),
 //!   else [`SYNC_WINDOW_FULL_MS`], and its first action fixes it; an action
@@ -286,6 +288,7 @@ pub enum SOp {
     /// #112 (PR #61 re-check 3): a press for this phone's own squad and
     /// attempt, but naming the previous Mission Control visit.
     CoopMisnamed(usize),
+    CoopRelease(usize),
     /// #112: this phone switches to Simple Mode (`true`) or Full (`show-play-mode`).
     PlayMode(usize, bool),
     Mash(usize),
@@ -404,6 +407,7 @@ impl SOp {
                 SOp::CoopForeign(c),
                 SOp::CoopStaleAttempt(c),
                 SOp::CoopMisnamed(c),
+                SOp::CoopRelease(c),
                 SOp::PlayMode(c, true),
                 SOp::PlayMode(c, false),
                 SOp::Mash(c),
@@ -533,6 +537,7 @@ impl SOp {
             SOp::Coop(c) => room(c, "show-coop-input switchboard <this phone's squad, its attempt, this visit>"),
             SOp::CoopForeign(c) => room(c, "show-coop-input switchboard <a squad this phone is not in>"),
             SOp::CoopStaleAttempt(c) => room(c, "show-coop-input switchboard <this phone's squad, another attempt>"),
+            SOp::CoopRelease(c) => room(c, "show-coop-input switchboard release safety pad"),
             SOp::CoopMisnamed(c) => room(c, "show-coop-input switchboard <this phone's squad and attempt, the previous missionVisit>"),
             SOp::PlayMode(c, s) => room(c, &format!("show-play-mode {{simple: {s}}}")),
             SOp::Mash(c) => room(c, "show-coop-input vault mash"),
@@ -1085,7 +1090,7 @@ async fn exec(state: &AppState, r: &mut Run, op: SOp) {
             room(c, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": pick}))
         }
         SOp::AnswerStale(c) => room(c, json!({"type": "show-submit-answer", "roundId": "r0-a1-0", "choiceId": "c0"})),
-        SOp::Coop(c) | SOp::CoopForeign(c) | SOp::CoopStaleAttempt(c) | SOp::CoopMisnamed(c) => {
+        SOp::Coop(c) | SOp::CoopForeign(c) | SOp::CoopStaleAttempt(c) | SOp::CoopRelease(c) | SOp::CoopMisnamed(c) => {
             let p = press_for(state, r, op).await.unwrap_or_else(|| unreachable!("a press op"));
             room(c, p.frame)
         }
@@ -1350,7 +1355,7 @@ async fn room_target(state: &AppState, r: &Run, op: SOp) -> Option<usize> {
         | SOp::Coop(c)
         | SOp::CoopForeign(c)
         | SOp::CoopStaleAttempt(c)
-        | SOp::CoopMisnamed(c)
+        | SOp::CoopRelease(c) | SOp::CoopMisnamed(c)
         | SOp::PlayMode(c, _)
         | SOp::Mash(c)
         | SOp::React(c)
@@ -3112,6 +3117,7 @@ fn seat_pick_mismatch(recorded: &[LiveAnswer], picks: &BTreeMap<String, RevealSe
 pub enum PressKind {
     /// The seat's own squad, its current attempt, this visit.
     Valid,
+    Release,
     /// A squad the seat is not in (or one that does not exist).
     Foreign,
     /// The seat's own squad, but another attempt.
@@ -3137,6 +3143,7 @@ pub struct Press {
 async fn press_for(state: &AppState, r: &Run, op: SOp) -> Option<Press> {
     let (c, kind) = match op {
         SOp::Coop(c) => (c, PressKind::Valid),
+        SOp::CoopRelease(c) => (c, PressKind::Release),
         SOp::CoopForeign(c) => (c, PressKind::Foreign),
         SOp::CoopStaleAttempt(c) => (c, PressKind::StaleAttempt),
         SOp::CoopMisnamed(c) => (c, PressKind::StaleVisit),
@@ -3164,7 +3171,7 @@ async fn press_for(state: &AppState, r: &Run, op: SOp) -> Option<Press> {
             (mine.clone(), mine.as_ref().map_or_else(|| "q0".into(), |q| q.id.clone()), attempt, visit)
         }
     };
-    let frame = json!({"type": "show-coop-input", "stage": "switchboard", "controlId": id, "value": true, "missionVisit": visit, "attempt": attempt});
+    let frame = json!({"type": "show-coop-input", "stage": "switchboard", "controlId": id, "value": kind != PressKind::Release, "missionVisit": visit, "attempt": attempt});
     Some(Press { kind, seat, squad, frame })
 }
 
@@ -3225,7 +3232,8 @@ pub fn sync_error(attempts: &mut BTreeMap<(String, u32), Attempt>, cb: Option<&C
             }
             Some(o) => {
                 let had: BTreeSet<&str> = o.members.iter().filter(|m| m.acted).map(|m| m.seat_id.as_str()).collect();
-                if !had.is_subset(&acted) {
+                let released = x.press.and_then(|p| released_holder(p, o));
+                if had.difference(&acted).any(|id| Some(*id) != released) {
                     return Some(format!("{tag}: an action was taken back within the attempt ({had:?} -> {acted:?})"));
                 }
                 let by = pressed(q);
@@ -3334,12 +3342,31 @@ pub fn sync_error(attempts: &mut BTreeMap<(String, u32), Attempt>, cb: Option<&C
     })
 }
 
+/// Only a held safety pad on this live attempt can go back to waiting.
+fn released_holder<'a>(press: &'a Press, order: &CoopSquad) -> Option<&'a str> {
+    let seat = press.seat.as_deref()?;
+    let sent = press.squad.as_ref()?;
+    (press.kind == PressKind::Release && order.order_kind == OrderKind::HoldUnlock
+        && order.phase == SquadPhase::Open && sent.id == order.id && sent.attempt == order.attempt
+        && order.members.iter().any(|m| m.seat_id == seat && m.holder && m.acted))
+        .then_some(seat)
+}
+
 /// SH13 (#112): a valid press (a member's first, on its squad's open
 /// attempt, before the tank is full) always lands; any other press (a
 /// second tap, another squad, attempt or visit, an unseated phone) changes
 /// nothing at all. `cb`/`ca`: the same visit's board before and after.
 pub fn press_error(p: &Press, cb: &CoopState, ca: &CoopState) -> Option<String> {
     let live = cb.squads.iter().find(|o| p.squad.as_ref().is_some_and(|q| q.id == o.id));
+    if let Some(seat) = live.and_then(|q| released_holder(p, q)).filter(|_| cb.tank != TankState::Full) {
+        let mut expected = cb.clone();
+        let order = &mut expected.squads[0];
+        order.holding_lost = true;
+        for part in &mut order.members {
+            if part.seat_id == seat { part.acted = false; }
+        }
+        return (ca != &expected).then(|| format!("SH13: {seat} releasing must pause only their hold"));
+    }
     let should = match (p.kind, &p.seat, live) {
         (PressKind::Valid, Some(seat), Some(o)) => cb.tank != TankState::Full && o.phase == SquadPhase::Open && o.members.iter().any(|m| &m.seat_id == seat && !m.acted && match o.order_kind {
             OrderKind::Sequence => o.members.iter().find(|p| !p.acted) == Some(m),
@@ -4820,7 +4847,11 @@ async fn self_check(world: &World) -> Vec<String> {
     let mut script = vec![SOp::Jump(ShowPhase::Act4Save2026), SOp::Next, SOp::PlayMode(1, true), SOp::PlayMode(1, false)];
     script.extend([SOp::Coop(0), SOp::Coop(0), SOp::CoopForeign(1), SOp::CoopStaleAttempt(1), SOp::CoopMisnamed(1), SOp::Tick(2_500), SOp::Tick(1), SOp::Coop(1), SOp::Tick(1_500)]);
     script.extend([SOp::CoopStaleAttempt(0), SOp::Coop(0), SOp::Tick(2_500), SOp::Coop(1), SOp::Tick(1_500)]);
-    script.extend((0..6).flat_map(|_| [SOp::Coop(0), SOp::Tick(2_000), SOp::Coop(1), SOp::Tick(1_500)]));
+    // Finish the relay, then drop the interlock, try the gated gadget and re-hold.
+    script.extend([SOp::Coop(0), SOp::Coop(1), SOp::Tick(1_500)]);
+    script.extend([SOp::Coop(0), SOp::CoopRelease(0), SOp::Coop(1), SOp::Coop(0), SOp::Coop(1), SOp::Tick(1_500)]);
+    script.extend((0..3).flat_map(|_| [SOp::Coop(0), SOp::Tick(2_000), SOp::Coop(1), SOp::Tick(1_500)]));
+    let mut safety = Vec::new();
     script.extend(std::iter::repeat_n(SOp::Mash(0), 45));
     script.push(SOp::Tick(2_000));
     let (mut sputtered, mut retried, mut successes, mut cozy_seen, mut inert) = (0, 0, 0, false, 0);
@@ -4832,6 +4863,12 @@ async fn self_check(world: &World) -> Vec<String> {
         }
         let after = lobby::snapshot(state).await.show_state;
         let (Some(cb), Some(ca)) = (coop_of_snap(&before.show), coop_of_snap(&after)) else { continue };
+        if cb.squads.first().is_some_and(|q| q.order_kind == OrderKind::HoldUnlock && q.phase == SquadPhase::Open) && safety.len() < 5 {
+            let Some(q) = ca.squads.first() else { continue };
+            if let [holder, gadget] = q.members.as_slice() {
+                safety.push((q.holding_lost, holder.acted, gadget.acted, ca.tasks_done));
+            }
+        }
         sputtered += ca.tasks_missed.saturating_sub(cb.tasks_missed);
         successes += ca.tasks_done.saturating_sub(cb.tasks_done);
         retried += ca.squads.iter().filter(|q| q.attempt > 1 && q.phase == SquadPhase::Success && cb.squads.iter().any(|o| o.id == q.id && o.phase == SquadPhase::Open)).count();
@@ -4841,6 +4878,9 @@ async fn self_check(world: &World) -> Vec<String> {
         if matches!(op, SOp::CoopForeign(_) | SOp::CoopStaleAttempt(_) | SOp::CoopMisnamed(_)) || (matches!(op, SOp::Coop(0)) && cb == ca) {
             inert += usize::from(cb == ca);
         }
+    }
+    if safety != [(false,true,false,2), (true,false,false,2), (true,false,false,2), (false,true,false,2), (false,true,true,3)] {
+        fails.push(format!("SH13 safety hold, release, blocked gadget, re-hold and finish: {safety:?}"));
     }
     if (sputtered, retried) != (1, 1) {
         fails.push(format!("#112 control: the forced miss gave {sputtered} sputter(s) and {retried} retried success(es) (want 1 and 1)"));

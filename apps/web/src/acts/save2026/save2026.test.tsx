@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { CoopSquad, CoopState, LobbyPlayer, LobbySnapshot, ShowReaction, ShowRoomClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { save2026Module, Save2026PlayView, Save2026TvStage } from "./index";
 import {
+  SafetyPad,
   crankControl,
   holdPadHandlers,
   leverTravel,
@@ -1376,5 +1377,59 @@ describe("Save2026PlayView", () => {
   it("launched: contributors see their bonus", () => {
     expect(play(show("launched", { launched: true, contributorSeatIds: ["ann"] }), "ann")).toContain("Bonus points for everyone who helped!");
     expect(play(show("launched", { launched: true, contributorSeatIds: ["ann"] }), "bob")).toContain("Mash harder next year!");
+  });
+});
+
+describe("SafetyPad input ownership", () => {
+  function pad() {
+    const events: boolean[] = [];
+    const captured: number[] = [];
+    const pointer = (pointerId: number) => ({
+      pointerId, isPrimary: pointerId === 1,
+      currentTarget: { setPointerCapture: (id: number) => captured.push(id) },
+    });
+    type Pointer = ReturnType<typeof pointer>;
+    let button!: {
+      onPointerDown: (e: Pointer) => void;
+      onPointerUp: (e: Pointer) => void;
+      onPointerCancel: (e: Pointer) => void;
+      onLostPointerCapture: (e: Pointer) => void;
+      onKeyDown: (e: {key: string}) => void;
+      onKeyUp: (e: {key: string}) => void;
+      onBlur: () => void;
+    };
+    function Probe() {
+      const pad = SafetyPad({live: true, holding: false, change: value => events.push(value)});
+      button = pad.props.children.props;
+      return null;
+    }
+    renderToStaticMarkup(<Probe />);
+    return {button, events, captured, pointer};
+  }
+
+  it.each(["onPointerUp", "onPointerCancel", "onLostPointerCapture"] as const)("ignores a second finger's %s", release => {
+    const {button, events, captured, pointer} = pad();
+    button.onPointerDown(pointer(1));
+    expect(events).toEqual([true]);
+    button.onPointerDown(pointer(2));
+    button[release](pointer(2));
+    expect(captured).toEqual([1]);
+    expect(events).toEqual([true]);
+    button[release](pointer(1));
+    expect(events).toEqual([true, false]);
+  });
+
+  it("keeps the gate open until both inputs release and clears both on blur", () => {
+    const {button, events, pointer} = pad();
+    button.onKeyDown({key:" "});
+    button.onPointerDown(pointer(1));
+    button.onKeyUp({key:" "});
+    expect(events).toEqual([true]);
+    button.onKeyDown({key:"Enter"});
+    button.onPointerUp(pointer(1));
+    expect(events).toEqual([true]);
+    button.onBlur();
+    button.onKeyUp({key:"Enter"});
+    expect(events).toEqual([true,false]);
   });
 });
