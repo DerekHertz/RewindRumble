@@ -129,8 +129,8 @@ export function bingoCellMark(cell: { index: number; state: "hidden" | "done" | 
 export const ACT_JUMPS: readonly { phase: HostJumpPhase; label: string }[] = [
   { phase: "act1_receipts", label: "Act 1" },
   { phase: "act2_freeze_frame", label: "Act 2" },
-  { phase: "act3_hot_seat", label: "Act 3" },
-  { phase: "act4_save_2026", label: "Act 4" },
+  { phase: "act4_save_2026", label: "Act 3" },
+  { phase: "act3_hot_seat", label: "Act 4" },
   { phase: "act5_wrapped_bingo", label: "Act 5" },
   { phase: "finale_awards", label: "Finale" },
 ];

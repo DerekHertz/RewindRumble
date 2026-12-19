@@ -288,8 +288,8 @@ export const PHASE_LABELS: Record<RoomPhase, string> = {
   lobby: "Lobby",
   "act-1-receipts": "Act 1: Receipts!",
   "act-2-freeze-frame": "Act 2: Freeze Frame!",
-  "act-3-survey": "Act 3: The Unhinged Survey!",
-  "act-4-coop": "Act 4: Co-op Chaos!",
+  "act-3-survey": "Act 4: Hot Seat Showdown!",
+  "act-4-coop": "Act 3: Save 2026!",
   "act-5-goal-bingo": "Act 5: Goal Bingo!",
   "finale-awards": "Finale: The Awards!",
 };

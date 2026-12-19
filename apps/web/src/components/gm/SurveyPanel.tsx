@@ -22,6 +22,8 @@ import type { GmPanelProps } from "./RosterPanel";
 import { FeudBoardsPanel } from "./FeudBoardsPanel";
 import { SentenceStartersPanel } from "./SentenceStartersPanel";
 
+const SHOW_QUESTIONS = 6;
+
 /** D-27: the two starter decks are the Cozy and Unhinged prompt banks (`content/survey-presets.json`). */
 export const STARTER_DECKS: Record<SurveyPresetId, { spice: SpiceLevel; label: string; emoji: string; blurb: string }> = {
   clean: {
@@ -71,6 +73,9 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
   const questions = overview.surveyQuestions;
   const answers = overview.surveyAnswers;
   const [draft, setDraft] = useState<SurveyQuestionInput[]>(() => toDraft(questions));
+  // Forms Most Likely To imports have their own pool in ShowDeck.
+  const local = draft.filter((q) => !q.id?.startsWith("forms-ml-"));
+  const tonight = new Set(local.slice(0, SHOW_QUESTIONS));
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -286,12 +291,16 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
           Edit, reorder or delete questions, then press <strong>Save questions</strong>. Players see the new deck the next time
           their page loads. Answers to deleted questions (or picks that no longer fit) are removed.
         </p>
+        <ToyBadge variant="sky">
+          Plays up to {SHOW_QUESTIONS} local questions ({tonight.size} of {local.length} will play)
+        </ToyBadge>
         <ol className="rr-survey-editor">
           {draft.map((q, i) => (
             <QuestionEditor
               key={q.id ?? `new-${i}`}
               n={i + 1}
               count={draft.length}
+              plays={q.id?.startsWith("forms-ml-") ? null : tonight.has(q)}
               q={q}
               onChange={(fn) => editAt(i, fn)}
               onMove={(delta) =>
@@ -444,6 +453,7 @@ function AnswerRow({ a, q, nameOf }: { a: SurveyAnswer; q: SurveyQuestion; nameO
 }
 
 function QuestionEditor({
+  plays,
   n,
   count,
   q,
@@ -451,6 +461,7 @@ function QuestionEditor({
   onMove,
   onDelete,
 }: {
+  plays: boolean | null;
   n: number;
   count: number;
   q: SurveyQuestionInput;
@@ -460,6 +471,9 @@ function QuestionEditor({
 }) {
   return (
     <li className="rr-survey-edit" data-kind={q.kind} role="group" aria-label={`Question ${n}`}>
+      <ToyBadge variant={plays ? "mint" : "neutral"}>
+        {plays === null ? "CSV import · separate cap" : plays ? "▶ Plays tonight" : "Over cap — won't play"}
+      </ToyBadge>
       <div className="rr-row rr-wrap">
         <span className="rr-survey-num">#{n}</span>
         <select

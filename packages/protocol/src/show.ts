@@ -139,6 +139,7 @@ export type ShowRoomClientMessage =
    * `stale_round`, so a late buzz from a skipped clue never claims the next one. Never
    * changes `version`.
    */
+  | { type: "show-jeopardy-player-pick"; roundId: string; category: number; row: number }
   | { type: "show-jeopardy-buzz"; roundId: string; clueSeq: number }
   /**
    * DER-79 Finish the Sentence: write (or rewrite) your 1–100 character ending while the
@@ -401,6 +402,7 @@ export interface JeopardyPublicState {
   categories: JeopardyColumn[];
   /** Whose pick it is (the last team to answer right; Gold first). */
   pickingTeam: FeudTeam;
+  pickingSeatId?: string;
   active?: JeopardyActiveClue;
   /** The reps while a clue is up (absent: that team has nobody eligible). */
   faceoffGoldSeatId?: string;

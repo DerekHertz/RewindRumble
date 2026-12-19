@@ -32,22 +32,22 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
       ["Watch the reveal", "See the full moment and who nailed it!"],
     ],
   },
-  act3_hot_seat: {
-    title: "Act 3 — Game Show Showdown (Hot Seat)",
-    steps: [
-      ["Survey & Finish the Sentence", "Bet on Read the Room picks & write your funniest sentence endings."],
-      ["Family Feud (Teams!)", "Rotating 1-v-1 reps hit the BUZZER, shout answers, avoid 3 strikes!"],
-      // The GM opens the clue (show-jeopardy-pick); only the team's rep can buzz.
-      ["Personal Jeopardy", "Host opens a 2026 clue; your rep buzzes in & shouts the answer!"],
-    ],
-  },
   act4_save_2026: {
-    title: "Act 4 — Save 2026 (Sync Squads)",
+    title: "Act 3 — Save 2026 (Sync Squads)",
     steps: [
       ["Find your squad on TV", "Check which teammates share your control."],
       ['Count down "3-2-1!"', "Shout it out loud across the room."],
       // Every control kind (lever, button, crank, pump, switches, slider, hold).
       ["Act TOGETHER!", "Pull, tap, spin, pump, flip, slide or hold at once to fuel the rocket!"],
+    ],
+  },
+  act3_hot_seat: {
+    title: "Act 4 — Hot Seat Showdown",
+    steps: [
+      ["Survey & Finish the Sentence", "Bet on Read the Room picks & write your funniest sentence endings."],
+      ["Family Feud (Teams!)", "Rotating 1-v-1 reps hit the BUZZER, shout answers, avoid 3 strikes!"],
+      // The GM opens the clue (show-jeopardy-pick); only the team's rep can buzz.
+      ["Personal Jeopardy", "Pick on your phone when called. Your rep buzzes in and answers!"],
     ],
   },
   act5_wrapped_bingo: {
@@ -100,7 +100,7 @@ function introShow(phase: HowToPlayPhase): ActShow {
 
 describe("How to Play copy (DER-78)", () => {
   it("covers exactly Acts 1–5, each with three steps of the brief's exact text", () => {
-    expect(PHASES).toEqual(["act1_receipts", "act2_freeze_frame", "act3_hot_seat", "act4_save_2026", "act5_wrapped_bingo"]);
+    expect(PHASES).toEqual(["act1_receipts", "act2_freeze_frame", "act4_save_2026", "act3_hot_seat", "act5_wrapped_bingo"]);
     for (const phase of PHASES) {
       expect(HOW_TO_PLAY[phase].title).toBe(BRIEF[phase].title);
       expect(HOW_TO_PLAY[phase].steps.map((s) => [s.title, s.line])).toEqual(BRIEF[phase].steps);

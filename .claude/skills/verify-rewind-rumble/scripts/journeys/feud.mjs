@@ -1,10 +1,10 @@
 // Journey: D-27 on the GM port — the Cozy/Unhinged spice toggle (GM Studio header → /submit), the Google Forms CSV
-// workbench (preview writes nothing, import builds the Feud bank) and the bank's two Act 3 rounds, Who Wrote That?!
+// workbench (preview writes nothing, import builds the Feud bank) and the bank's two Act 4 rounds, Who Wrote That?!
 // and Survey Says!, plus a DER-76 Family Feud board (faceoff buzzer, host flips, strikes, the steal), DER-77's Face-Off
 // reps on the imported Most Likely To board (a non-rep teammate cheers, the GM swaps the rep, only the rep's buzz lands)
 // and the Personal Jeopardy board that closes the act (pick, rep buzz, judge, back to the board, end), played on /tv,
 // two /play phones, one raw /ws/room seat and the /gm Live Show Producer against the real show engine. DER-79 / PR
-// Act 3 plays every round (the default deck's classics and Finish the Sentence starters plus every import), so
+// Act 4 plays every round (the default deck's classics and Finish the Sentence starters plus every import), so
 // the journey keeps the default deck and opens each round with the GM's `Jump to round` strip (`show-jump-round`).
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -431,7 +431,7 @@ export default async function feud(s) {
       proof.check("data dir: no respondent email was written", !walk(s.dataDir).some((f) => fs.readFileSync(path.join(s.dataDir, f)).includes("example.test")));
       await shot(studio, "forms-imported");
     });
-    await proof.step("Act 3 deck (PR #161): the default deck keeps its classics and Finish the Sentence starters next to the imports", async () => {
+    await proof.step("Act 4 deck (PR #161): the default deck keeps its classics and Finish the Sentence starters next to the imports", async () => {
       // Nothing is trimmed or benched. Every import must still play (checked on the strip below).
       const classics = readDataJson(s, "survey-questions.json") ?? [];
       const listed = (await http(gmUrl(s, "/api/gm/sentence-starters"))).json?.starters ?? [];
@@ -457,12 +457,12 @@ export default async function feud(s) {
     const hot = () => tv.getByTestId("hotseat-tv");
     const yourAnswer = (page) => page.getByRole("group", { name: "Your answer" });
 
-    /** Act 3's running order, as the GM's strip lists it. */
+    /** Act 4's running order, as the GM's strip lists it. */
     let act3Order = [];
-    /** DER-79: the Act 3 rounds this journey has opened, so `openRound` takes the next unplayed one of a kind. */
+    /** DER-79: the Act 4 rounds this journey has opened, so `openRound` takes the next unplayed one of a kind. */
     const opened = new Set();
     /**
-     * DER-79: opens the Act 3 round of `kind` titled by `title` (its question; `roundChip`) with ONE tap on the GM's
+     * DER-79: opens the Act 4 round of `kind` titled by `title` (its question; `roundChip`) with ONE tap on the GM's
      * `Jump to round` strip (`show-jump-round`; it bumps the version and opens the round at its vote step), then
      * waits until it is up on every screen. `match` is what the server must then show (the step fails otherwise,
      * rule D: no tapping other chips until one fits). `buzzer`: a DER-76 Family Feud board, where the phones show the
@@ -679,7 +679,7 @@ export default async function feud(s) {
       return showOf();
     };
 
-    await proof.step("/tv, /gm and two phones join, the GM jumps to Act 3", async () => {
+    await proof.step("/tv, /gm and two phones join, the GM jumps to Act 4", async () => {
       await tv.goto(gmUrl(s, "/tv"));
       await guardGpu(tv.locator('[data-testid="tv-lobby"][data-scene="ready"]').waitFor({ timeout: 45_000 }));
       await checkSceneGpu(proof, tv, "TV");
@@ -694,13 +694,13 @@ export default async function feud(s) {
         await page.getByRole("button", { name: `🚀 DROP IN AS ${seat.name.toUpperCase()}!` }).click();
         await page.locator(`[data-testid="play-controller"][data-mode="${seat.mode.toLowerCase()}"]`).waitFor();
       }
-      await producer.getByRole("navigation", { name: "Jump to act" }).getByRole("button", { name: "Act 3", exact: true }).click();
+      await producer.getByRole("navigation", { name: "Jump to act" }).getByRole("button", { name: "Act 4", exact: true }).click();
       await tv.locator('[data-testid="tv-act-stage"][data-show-phase="act3_hot_seat"]').waitFor({ timeout: 15_000 });
       // D-29: pace by hand, so the 7s post-reveal auto-advance never races the reveal checks.
       const autoSwitch = producer.getByTestId("gm-auto-advance");
       if ((await autoSwitch.getAttribute("data-enabled")) !== "false") await autoSwitch.click();
       await producer.locator('[data-testid="gm-auto-advance"][data-enabled="false"]').waitFor({ timeout: 5_000 });
-      proof.check("server: Act 3 is live with auto-advance off", (await showOf()).phase === "act3_hot_seat" && (await showOf()).autoAdvance === false);
+      proof.check("server: Act 4 is live with auto-advance off", (await showOf()).phase === "act3_hot_seat" && (await showOf()).autoAdvance === false);
       // DER-79: the GM's `Jump to round` strip lists the act's running order, one chip per round.
       const strip = producer.getByTestId("gm-round-jumper");
       await strip.waitFor({ timeout: 10_000 });
@@ -748,12 +748,12 @@ export default async function feud(s) {
       await shot(gm, "gm-round-jumper");
     });
 
-    await proof.step("Act 3 · Who Wrote That?!: an anonymous quote, member tiles, no spoiler until the GM reveals", async () => {
+    await proof.step("Act 4 · Who Wrote That?!: an anonymous quote, member tiles, no spoiler until the GM reveals", async () => {
       // DER-109: the imported quote, not a "whose answer is this?" round from a pregame write-in.
       const quotePrompt = (bank?.whoWroteThat ?? []).find((q) => q.quote === QUOTE)?.prompt?.trim();
       if (!quotePrompt) throw new Error("feud-rounds.json has no imported quote to play");
       const sh = await openRound("who_wrote_that", { title: (t) => t === quotePrompt, match: (x) => x.prompt?.quote === QUOTE });
-      // The server orders Act 3 itself (every enabled round, Personal Jeopardy last), so the round is found by kind on its strip chip, not by a fixed index.
+      // The server orders Act 4 itself (every enabled round, Personal Jeopardy last), so the round is found by kind on its strip chip, not by a fixed index.
       proof.check("server: the imported quote is the open Who Wrote That?! round, on its own strip chip", sh.prompt.quote === QUOTE && act3Order[sh.roundIndex] === "who_wrote_that", { roundIndex: sh.roundIndex, chip: act3Order[sh.roundIndex], quote: sh.prompt.quote });
       const quote = await tv.getByTestId("hotseat-quote").innerText();
       proof.check("TV: the quote card shows the quote, credited to `Anonymous family member`", quote.includes("leftovers") && quote.includes("Anonymous family member"), quote);
@@ -786,7 +786,7 @@ export default async function feud(s) {
       await shot(phones[OTHER.id], "phone-wwt-reveal-simple");
     });
 
-    await proof.step("Act 3 · Family Feud (DER-76): a built-in board, faceoff buzzer, host flips, three strikes, a missed steal, the control team banks it", async () => {
+    await proof.step("Act 4 · Family Feud (DER-76): a built-in board, faceoff buzzer, host flips, three strikes, a missed steal, the control team banks it", async () => {
       // A built-in board: its title is not a pregame-survey question (those are the Most Likely To boards).
       const surveyPrompts = new Set((readDataJson(s, "survey-questions.json") ?? []).map((q) => q.prompt.trim()));
       const sh = await openRound("family_feud", { buzzer: true, title: (t) => !surveyPrompts.has(t), match: (x) => x.feud?.source !== "most_likely" });
@@ -853,7 +853,7 @@ export default async function feud(s) {
       await shot(phones[GUESSER.id], "phone-feud-resolved");
     });
 
-    await proof.step("Act 3 · Survey Says!: hidden counts, phones guess the family's #1, the reveal ranks the board", async () => {
+    await proof.step("Act 4 · Survey Says!: hidden counts, phones guess the family's #1, the reveal ranks the board", async () => {
       const sh = await openRound("survey_says", { title: (t) => t.includes(SURVEY_PROMPT), match: (x) => JSON.stringify(x.prompt).includes(SURVEY_PROMPT) });
       const pack = (bank?.surveySays ?? []).find((x) => x.prompt === SURVEY_PROMPT);
       proof.check("server: the imported Survey Says! round is open on its strip chip", JSON.stringify(sh.prompt).includes(SURVEY_PROMPT) && act3Order[sh.roundIndex] === "survey_says", { roundIndex: sh.roundIndex });
@@ -883,7 +883,7 @@ export default async function feud(s) {
       await shot(phones[OTHER.id], "phone-survey-reveal");
     });
 
-    await proof.step("Act 3 · Survey Says!, a 3-way tie of long answers: both phones keep their line and every control on screen", async () => {
+    await proof.step("Act 4 · Survey Says!, a 3-way tie of long answers: both phones keep their line and every control on screen", async () => {
       const sh = await openRound("survey_says", { title: (t) => t.includes(TIE_PROMPT), match: (x) => JSON.stringify(x.prompt).includes(TIE_PROMPT) });
       const tiles = TIE_ANSWERS.map((a) => sh.prompt.choices.find((c) => c.label === a));
       proof.check("server: the open Survey Says! round is the grab-in-a-fire one, with all three tied answers on the board", JSON.stringify(sh.prompt).includes(TIE_PROMPT) && tiles.every(Boolean), sh.prompt.choices.map((c) => c.label));
@@ -910,7 +910,7 @@ export default async function feud(s) {
       await phoneShots("phone-survey-tie-reveal");
     });
 
-    await proof.step("Act 3 · Survey Says!, a 2-way tie of 88- and 93-character answers: the tie and each phone's points lead the line", async () => {
+    await proof.step("Act 4 · Survey Says!, a 2-way tie of 88- and 93-character answers: the tie and each phone's points lead the line", async () => {
       const sh = await openRound("survey_says", { title: (t) => t.includes(LONG_TIE_PROMPT), match: (x) => JSON.stringify(x.prompt).includes(LONG_TIE_PROMPT) });
       const tiles = LONG_TIE.map((a) => sh.prompt.choices.find((c) => c.label === a));
       proof.check("server: the open Survey Says! round is the save-first one, with both long tied answers on the board", JSON.stringify(sh.prompt).includes(LONG_TIE_PROMPT) && tiles.every(Boolean), sh.prompt.choices.map((c) => c.label));
@@ -939,7 +939,7 @@ export default async function feud(s) {
       await phoneShots("phone-survey-long-tie-reveal");
     });
 
-    await proof.step("Act 3 · Most Likely To board (DER-77): Grandpa Hal joins a phone's team, a non-rep cheers, the GM swaps the rep, only the rep's buzz lands", async () => {
+    await proof.step("Act 4 · Most Likely To board (DER-77): Grandpa Hal joins a phone's team, a non-rep cheers, the GM swaps the rep, only the rep's buzz lands", async () => {
       // The other seat on a phone's team: a raw /ws/room player that only buzzes when told.
       bot = await seatBot(s, BOT_SEAT);
       await until(async () => (bot.state.seated ? true : null), { what: `${BOT_SEAT} takes a seat` });
@@ -989,11 +989,11 @@ export default async function feud(s) {
       proof.check(`server: ${BOT_SEAT}'s rep buzz gives ${team} control, and the version doesn't move`, playing.feud.buzzedSeatId === BOT_SEAT && playing.feud.controlTeam === team && playing.version === v1, { buzzed: playing.feud.buzzedSeatId, control: playing.feud.controlTeam, v1, v: playing.version });
     });
 
-    await proof.step("Act 3 · Personal Jeopardy (DER-77): the GM opens a square, a rep buzzes, the GM judges it right, back to the board, End Jeopardy pays the team", async () => {
+    await proof.step("Act 4 · Personal Jeopardy (DER-77): the GM opens a square, a rep buzzes, the GM judges it right, back to the board, End Jeopardy pays the team", async () => {
       const sh = await openRound("personal_jeopardy", { ready: (p) => p.getByTestId("hotseat-jeopardy-play") });
       const j0 = sh.jeopardy;
       const squares = (j0?.categories ?? []).reduce((n, c) => n + c.clues.length, 0);
-      proof.check("server: Personal Jeopardy closes Act 3 (the last round), untimed, on the board with 3–4 categories of 200 / 400 / 600 and nothing solved", sh.roundIndex === sh.totalRounds - 1 && !sh.roundTimer && j0?.phase === "board" && j0.categories.length >= 3 && j0.categories.length <= 4 && j0.categories.every((c) => c.clues.map((q) => q.value).join() === "200,400,600" && c.clues.every((q) => !q.solved)) && j0.cluesLeft === squares, { roundIndex: sh.roundIndex, totalRounds: sh.totalRounds, phase: j0?.phase, categories: j0?.categories?.map((c) => c.title), cluesLeft: j0?.cluesLeft });
+      proof.check("server: Personal Jeopardy closes Act 4 (the last round), untimed, on the board with 3–4 categories of 200 / 400 / 600 and nothing solved", sh.roundIndex === sh.totalRounds - 1 && !sh.roundTimer && j0?.phase === "board" && j0.categories.length >= 3 && j0.categories.length <= 4 && j0.categories.every((c) => c.clues.map((q) => q.value).join() === "200,400,600" && c.clues.every((q) => !q.solved)) && j0.cluesLeft === squares, { roundIndex: sh.roundIndex, totalRounds: sh.totalRounds, phase: j0?.phase, categories: j0?.categories?.map((c) => c.title), cluesLeft: j0?.cluesLeft });
       proof.check("public room state: no livePicks and none of the GM's Jeopardy key", !sh.livePicks && jeopardyLeaks(j0).length === 0 && !/jeopardyBoard|subjectSeatId|subjectName/.test(await roomText()), jeopardyLeaks(j0));
       await tv.getByTestId("hotseat-jeopardy-board").waitFor({ timeout: 10_000 });
       const tvSquares = tv.getByTestId("hotseat-jeopardy-square");

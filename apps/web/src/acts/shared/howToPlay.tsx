@@ -40,20 +40,20 @@ export const HOW_TO_PLAY: Record<HowToPlayPhase, HowToPlayGuide> = {
       { emoji: "🎬", title: "Watch the reveal", line: "See the full moment and who nailed it!" },
     ],
   },
-  act3_hot_seat: {
-    title: "Act 3 — Game Show Showdown (Hot Seat)",
-    steps: [
-      { emoji: "🗳️", title: "Survey & Finish the Sentence", line: "Bet on Read the Room picks & write your funniest sentence endings." },
-      { emoji: "🔔", title: "Family Feud (Teams!)", line: "Rotating 1-v-1 reps hit the BUZZER, shout answers, avoid 3 strikes!" },
-      { emoji: "💎", title: "Personal Jeopardy", line: "Host opens a 2026 clue; your rep buzzes in & shouts the answer!" },
-    ],
-  },
   act4_save_2026: {
-    title: "Act 4 — Save 2026 (Sync Squads)",
+    title: "Act 3 — Save 2026 (Sync Squads)",
     steps: [
       { emoji: "👀", title: "Find your squad on TV", line: "Check which teammates share your control." },
       { emoji: "📣", title: 'Count down "3-2-1!"', line: "Shout it out loud across the room." },
       { emoji: "🚀", title: "Act TOGETHER!", line: "Pull, tap, spin, pump, flip, slide or hold at once to fuel the rocket!" },
+    ],
+  },
+  act3_hot_seat: {
+    title: "Act 4 — Hot Seat Showdown",
+    steps: [
+      { emoji: "🗳️", title: "Survey & Finish the Sentence", line: "Bet on Read the Room picks & write your funniest sentence endings." },
+      { emoji: "🔔", title: "Family Feud (Teams!)", line: "Rotating 1-v-1 reps hit the BUZZER, shout answers, avoid 3 strikes!" },
+      { emoji: "💎", title: "Personal Jeopardy", line: "Pick on your phone when called. Your rep buzzes in and answers!" },
     ],
   },
   act5_wrapped_bingo: {

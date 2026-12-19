@@ -1217,6 +1217,11 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
             l.show.feud_buzz(&me, &round_id, &ctx)
         }
+        ShowRoomCommand::ShowJeopardyPlayerPick { round_id, category, row } => {
+            let seats = l.seat_refs();
+            let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+            l.show.jeopardy_player_pick(&me, &round_id, category, row, &ctx)
+        }
         ShowRoomCommand::ShowJeopardyBuzz { round_id, clue_seq } => {
             let seats = l.seat_refs();
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };

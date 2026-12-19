@@ -55,6 +55,10 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
     [status, act],
   );
 
+  const approved = overview.media.filter((m) => m.status === "approved");
+  const freeze = approved.filter((m) => m.kind === "video" &&
+    (m.assignedAct === "freeze-frame" || (m.assignedAct === "unassigned" && m.freezeAtSec != null)));
+  const receipts = approved.filter((m) => m.assignedAct === "receipts" || (m.assignedAct === "unassigned" && !freeze.includes(m)));
   const media = useMemo(() => overview.media.filter(matches), [overview.media, matches]);
   const prompts = useMemo(() => overview.prompts.filter(matches), [overview.prompts, matches]);
   const source = tab === "media" ? overview.media : overview.prompts;
@@ -140,6 +144,10 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
         </button>
       </div>
 
+      <div className="rr-row rr-wrap">
+        <ToyBadge variant="sky">Act 1 Receipts: {receipts.length} / 5 max approved</ToyBadge>
+        <ToyBadge variant="sky">Act 2 Freeze Frame: {freeze.length} / 3 max approved</ToyBadge>
+      </div>
       <div className="rr-filters">
         <div className="rr-chips" role="radiogroup" aria-label="Filter by status">
           {(["pending", "approved", "rejected", "all"] as StatusFilter[]).map((s) => (

@@ -97,7 +97,9 @@ const starter = (id: string, source: SentenceStarterListItem["source"]): Sentenc
 describe("DER-181: which boards and starters play with the built-ins off", () => {
   it("leaves only the GM's and the players'", () => {
     const boards = [board("bi", "builtin"), board("gm", "gm"), board("p", "player")];
-    expect(playingBoardIds(boards, "cozy")).toEqual(["p", "gm", "bi"]);
+    expect(playingBoardIds(boards, "cozy")).toEqual(["p", "gm"]);
+    expect(playingBoardIds(boards.slice(0, 2), "cozy")).toEqual(["gm", "bi"]);
+    expect(playingBoardIds(boards.slice(0, 2), "cozy", false)).toEqual(["gm"]);
     expect(playingBoardIds(boards, "cozy", false)).toEqual(["p", "gm"]);
     const starters = [starter("bi", "builtin"), starter("gm", "gm")];
     expect(playingStarterIds(starters, null)).toEqual(["gm", "bi"]);
@@ -198,6 +200,13 @@ describe("DER-181: SurveyPanel Clear all", () => {
     await s.settle();
     return { s, saved, net, questions: () => overview.surveyQuestions };
   };
+
+  it("counts only the first six questions in a long draft", async () => {
+    const { s } = await mount(Array.from({ length: 7 }, (_, i) => ({ ...QUESTION, id: `q${i}` })));
+    expect(s.text()).toContain("6 of 7 will play");
+    const mixed = await mount([QUESTION, { ...QUESTION, id: "forms-ml-1", kind: "most-likely" }]);
+    expect(mixed.s.text()).toContain("1 of 1 will play");
+  });
 
   it("asks before clearing a saved deck, then saves an empty one", async () => {
     const { s, saved, questions } = await mount([QUESTION], [ANSWER]);

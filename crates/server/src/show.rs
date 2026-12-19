@@ -32,12 +32,13 @@ use feud_play::FeudPlay;
 /// Optional Goal Bingo cards in the data dir (written by GM Studio's bingo editor).
 pub const BINGO_FILE: &str = "bingo.json";
 pub const MAX_TEXT_ANSWER_CHARS: usize = 140;
-const MAX_RECEIPTS_ROUNDS: usize = 8;
+const MAX_RECEIPTS_ROUNDS: usize = 5;
 /// D-29: after the reveal auto-advanced, an unversioned pacing command
 /// arriving within this window was aimed at the reveal (sent before the GM saw
 /// the new step), so it is `stale_version` instead of acting on the new step.
 const AUTO_ADVANCE_GRACE_MS: i64 = 3_000;
-const MAX_FREEZE_ROUNDS: usize = 4;
+const MAX_FREEZE_ROUNDS: usize = 3;
+const MAX_SHOW_SURVEY_ROUNDS: usize = 6;
 const MAX_HOT_SEAT_ROUNDS: usize = 15;
 /// D-27: imported Family Feud rounds reserve up to this many Hot Seat slots.
 const MAX_FEUD_HOT_SEAT_ROUNDS: usize = 8;
@@ -171,8 +172,8 @@ impl ShowPhase {
         ShowPhase::Lobby,
         ShowPhase::Act1Receipts,
         ShowPhase::Act2FreezeFrame,
-        ShowPhase::Act3HotSeat,
         ShowPhase::Act4Save2026,
+        ShowPhase::Act3HotSeat,
         ShowPhase::Act5WrappedBingo,
         ShowPhase::FinaleAwards,
     ];
@@ -220,9 +221,9 @@ impl ShowPhase {
         match self {
             ShowPhase::Lobby => ShowPhase::Act1Receipts,
             ShowPhase::Act1Receipts => ShowPhase::Act2FreezeFrame,
-            ShowPhase::Act2FreezeFrame => ShowPhase::Act3HotSeat,
-            ShowPhase::Act3HotSeat => ShowPhase::Act4Save2026,
-            ShowPhase::Act4Save2026 => ShowPhase::Act5WrappedBingo,
+            ShowPhase::Act2FreezeFrame => ShowPhase::Act4Save2026,
+            ShowPhase::Act4Save2026 => ShowPhase::Act3HotSeat,
+            ShowPhase::Act3HotSeat => ShowPhase::Act5WrappedBingo,
             ShowPhase::Act5WrappedBingo => ShowPhase::FinaleAwards,
             ShowPhase::FinaleAwards => ShowPhase::Lobby,
         }
@@ -394,6 +395,7 @@ pub enum ShowRoomCommand {
     ShowFeudBuzz {
         round_id: String,
     },
+    ShowJeopardyPlayerPick { round_id: String, category: usize, row: usize },
     /// DER-77: buzz on the open Personal Jeopardy clue (the two reps only).
     /// `clue_seq` names the opening of the clue the phone saw.
     ShowJeopardyBuzz {
@@ -2419,8 +2421,14 @@ impl ShowDeck {
         // Act 3: Hot Seat (the Unhinged Survey deck).
         let hot_from = |qs: &[SurveyQuestion]| -> Vec<ChoiceRound> {
             let mut out = Vec::new();
-            for q in qs.iter() {
-                // (Capped below, after imported Most Likely To boards are set aside.)
+            let mut local = 0;
+            for q in qs {
+                if !q.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX) {
+                    local += 1;
+                    if local > MAX_SHOW_SURVEY_ROUNDS {
+                        continue;
+                    }
+                }
                 let answers: Vec<&SurveyAnswer> = src.survey_answers.iter().filter(|a| a.question_id == q.id).collect();
                 // DER-109: a question the family answered before the show is
                 // never asked again: it plays as a results round.
@@ -4217,6 +4225,7 @@ impl Run {
             }
             self.stage = Stage::Quiz(act, QuizStage::Round(rs));
             // DER-77: the Face-Off reps for this board.
+            self.refresh_picker(ctx.seats);
             self.refresh_reps(ctx.seats);
         } else {
             self.enter(act.phase().next_act(), ctx, lobby);
@@ -4400,7 +4409,7 @@ impl Run {
                     self.stage = Stage::Coop(c);
                 }
                 CoopStep::Vault => self.launch(true),
-                CoopStep::Launched => self.enter(ShowPhase::Act5WrappedBingo, ctx, lobby),
+                CoopStep::Launched => self.enter(ShowPhase::Act4Save2026.next_act(), ctx, lobby),
             },
             Stage::Act5(Act5Stage::Intro) => match self.deck.bingo.is_empty() {
                 true => self.enter(ShowPhase::FinaleAwards, ctx, lobby),
@@ -4806,7 +4815,7 @@ impl Run {
             (_, ShowStep::Stage1Switchboard) if self.coop_tank_full() => "Tank full: the vault opens by itself, then everyone mashes to charge it".into(),
             (_, ShowStep::Stage1Switchboard) => "Let the squads sync up (a full tank opens the vault by itself), or Next to skip".into(),
             (_, ShowStep::Stage2VaultLaunch) => "Launches by itself when charged; Force Launch to launch now".into(),
-            (_, ShowStep::Launched) => "Next: Act 5".into(),
+            (_, ShowStep::Launched) => "Next: Act 4".into(),
             (_, ShowStep::BingoSpotlight) => "Stamp or spotlight cells, then Next: the next card's goal guess".into(),
             (_, ShowStep::Podium) => "Next: back to the lobby".into(),
             _ => "Start the show".into(),
@@ -4814,10 +4823,8 @@ impl Run {
         if let Stage::Quiz(_, QuizStage::Round(RoundState { feud: Some(p), .. })) = &self.stage {
             cues.next_hint = p.hint().into();
         }
-        if let Stage::Quiz(_, QuizStage::Round(rs @ RoundState { jeopardy: Some(p), .. })) = &self.stage {
-            if rs.is_open() {
-                cues.next_hint = p.hint().into();
-            }
+        if let Stage::Quiz(_, QuizStage::Round(RoundState { jeopardy: Some(p), .. })) = &self.stage {
+            cues.next_hint = p.hint().into();
         }
         if let Stage::Quiz(_, QuizStage::Round(rs @ RoundState { sentence: Some(p), .. })) = &self.stage {
             if rs.is_open() {
@@ -4984,7 +4991,7 @@ impl ShowEngine {
             let dealt = match self.run.as_mut() {
                 Some(r) if r.feud_open() || r.jeopardy_open() => {
                     let dealt = feud_play::deal_new_seats(&mut r.feud_teams, ctx.seats);
-                    r.refresh_reps(ctx.seats) || dealt
+                    r.refresh_picker(ctx.seats) || r.refresh_reps(ctx.seats) || dealt
                 }
                 _ => false,
             };
@@ -5831,7 +5838,7 @@ mod tests {
         let names: Vec<Value> = ShowPhase::ALL.iter().map(|p| serde_json::to_value(p).unwrap()).collect();
         assert_eq!(
             names,
-            ["lobby", "act1_receipts", "act2_freeze_frame", "act3_hot_seat", "act4_save_2026", "act5_wrapped_bingo", "finale_awards"]
+            ["lobby", "act1_receipts", "act2_freeze_frame", "act4_save_2026", "act3_hot_seat", "act5_wrapped_bingo", "finale_awards"]
         );
         let phases: Vec<Value> = HotSeatPhase::ALL.iter().map(|p| serde_json::to_value(p).unwrap()).collect();
         assert_eq!(phases, ["would_you_rather", "finish_sentence", "most_likely", "family_feud", "personal_jeopardy"]);
@@ -6207,7 +6214,7 @@ mod tests {
         assert_eq!(e.scores().get("ann"), Some(&points::TEAM_FORCED));
         assert_eq!(gm(&mut e, ShowGmCommand::ShowForceLaunch { expect_version: None }, &src, &[]), Ok(Outcome::Unchanged));
         next(&mut e, &src, &seats);
-        assert_eq!(e.phase(), ShowPhase::Act5WrappedBingo);
+        assert_eq!(e.phase(), ShowPhase::Act3HotSeat);
     }
 
     /// Act 5's intro and Goal Count Guess views say how many goal cards the act plays, so no screen
@@ -8541,7 +8548,7 @@ mod tests {
             .map(|i| SurveyQuestion { id: format!("w{i}"), kind: SurveyQuestionKind::Wyr, prompt: format!("Q{i}?"), choices: vec!["A".into(), "B".into()], allow_custom_answer: false })
             .collect();
         let deck = ShowDeck::build(&src, 1, 42);
-        assert_eq!(deck.hot_seat.len(), MAX_HOT_SEAT_ROUNDS + 1, "DER-79: master's 15 opinion rounds plus the Personal Jeopardy finale");
+        assert_eq!(deck.hot_seat.len(), 6 + 2 + 1, "six local questions, both imports and Jeopardy");
         assert_eq!(deck.hot_seat.iter().filter(|r| matches!(r.kind, RoundKind::WhoWroteThat | RoundKind::SurveySays)).count(), 2);
     }
 
@@ -9153,17 +9160,17 @@ mod tests {
         };
         use RoundKind::{FamilyFeud as F, FinishSentence as S, PersonalJeopardy as J, Wyr as W};
         let kinds = |src: &DeckSource| ShowDeck::build(src, 1, 9).hot_seat.iter().map(|r| r.kind).collect::<Vec<_>>();
-        // The full default deck: 2 polls, 2 starters, 3 boards, then Jeopardy = 8 rounds,
+        // The full default deck: 2 polls, 2 starters, 2 boards, then Jeopardy = 7 rounds,
         // all Would You Rather, then Finish the Sentence, then Family Feud.
-        assert_eq!(kinds(&src), [W, W, S, S, F, F, F, J]);
+        assert_eq!(kinds(&src), [W, W, S, S, F, F, J]);
         let deck = ShowDeck::build(&src, 1, 9);
         let s1 = deck.hot_seat.iter().find(|r| r.title == "My 2026 toxic trait was ____").unwrap();
         assert_eq!(s1.note.as_deref(), Some("Submitted by ANN"));
         assert_eq!(deck.hot_seat.iter().filter(|r| r.kind == S).nth(1).unwrap().note, None, "a starter nobody on the roster pitched");
-        // A long deck: every poll plays, one phase at a time.
+        // A long deck plays only the first six local questions.
         src.survey_questions = wyr_polls(12);
         let k = kinds(&src);
-        assert_eq!(k.len(), 12 + 2 + 3 + 1, "12 polls, 2 starters, 3 boards, Jeopardy");
+        assert_eq!(k.len(), 6 + 2 + 2 + 1, "6 polls, 2 starters, 2 boards, Jeopardy");
         assert!(in_phase_order(&ShowDeck::build(&src, 1, 9)), "{k:?}");
         // Whatever the mix, no phase comes back.
         for polls in 0..=12 {
@@ -9179,15 +9186,15 @@ mod tests {
                     let deck = ShowDeck::build(&src, 1, 9);
                     assert!(in_phase_order(&deck), "{polls}/{starters}/{boards}: {:?}", kinds(&src));
                     if polls > 0 {
-                        assert_eq!(deck.hot_seat.len(), polls + starters + boards + 1, "every round plays");
+                        assert_eq!(deck.hot_seat.len(), polls.min(6) + starters + boards.min(2) + 1, "within section caps");
                     }
                 }
             }
         }
-        // No starters: still every round, Jeopardy last.
+        // No starters: both boards still play, Jeopardy last.
         src.sentence_starters.clear();
         src.survey_questions = wyr_polls(2);
-        assert_eq!(kinds(&src), [W, W, F, F, F, J]);
+        assert_eq!(kinds(&src), [W, W, F, F, J]);
         // A short deck: whatever there is, Jeopardy still last.
         let src = DeckSource { survey_questions: vec![], feud_boards: vec![board("b1", None)], members: members(), ..Default::default() };
         let deck = ShowDeck::build(&src, 1, 9);
@@ -9373,7 +9380,7 @@ mod tests {
         let count = |k: &[RoundKind], want: RoundKind| k.iter().filter(|x| **x == want).count();
         let k = kinds(&src);
         assert_eq!((count(&k, WW), count(&k, SS), count(&k, RoundKind::Wyr)), (1, 4, 2), "every import and classic plays: {k:?}");
-        assert_eq!(k.len(), 1 + 4 + 2 + 2 + 3 + 1);
+        assert_eq!(k.len(), 1 + 4 + 2 + 2 + 2 + 1);
         assert!(in_phase_order(&ShowDeck::build(&src, 1, 9)), "{k:?}");
         assert_eq!(k.last(), Some(&J));
         // Only Survey Says! imports, no classics: all of them.
@@ -9387,7 +9394,7 @@ mod tests {
         assert_eq!((count(&k, WW), count(&k, SS)), (4, 4), "round-robin under the cap");
         src.survey_questions = wyr_polls(20);
         let k = kinds(&src);
-        assert_eq!(count(&k, RoundKind::Wyr), MAX_HOT_SEAT_ROUNDS - MAX_FEUD_HOT_SEAT_ROUNDS, "master's opinion count");
+        assert_eq!(count(&k, RoundKind::Wyr), 6, "local question cap");
         assert_eq!(count(&k, WW) + count(&k, SS), MAX_FEUD_HOT_SEAT_ROUNDS);
         assert!(in_phase_order(&ShowDeck::build(&src, 1, 9)), "{k:?}");
         // An imported Most Likely To the family answered plays even behind 20 classics
@@ -9417,7 +9424,7 @@ mod tests {
         let deck = ShowDeck::build(&src, 1, 9);
         let at: Vec<usize> = deck.hot_seat.iter().enumerate().filter(|(_, r)| r.kind == RoundKind::FamilyFeud).map(|(i, _)| i).collect();
         assert_eq!(at.len(), crate::feud_boards::MAX_SHOW_BOARDS, "DER-79: at most {} boards", crate::feud_boards::MAX_SHOW_BOARDS);
-        assert_eq!(at, [12, 13, 14], "DER-110: the Family Feud phase follows the 12 polls");
+        assert_eq!(at, [6, 7], "two boards follow six polls");
         assert_eq!(deck.hot_seat.last().map(|r| r.kind), Some(RoundKind::PersonalJeopardy), "Jeopardy still closes the act");
         // A short deck: boards go to the end.
         let src = DeckSource { survey_questions: vec![], feud_boards: vec![board("b1", None)], members: members(), ..Default::default() };
@@ -10006,6 +10013,73 @@ something  ".into();
     }
 
     #[test]
+    fn der183_order_and_caps() {
+        use ShowPhase::*;
+        let order = [Lobby, Act1Receipts, Act2FreezeFrame, Act4Save2026, Act3HotSeat, Act5WrappedBingo, FinaleAwards];
+        assert_eq!(ShowPhase::ALL, order);
+        assert_eq!((MAX_SHOW_SURVEY_ROUNDS, crate::feud_boards::MAX_SHOW_BOARDS, crate::sentence_starters::MAX_SHOW_STARTERS), (6, 2, 2));
+        for pair in order.windows(2) {
+            assert_eq!(pair[0].next_act(), pair[1]);
+        }
+        assert_eq!((MAX_RECEIPTS_ROUNDS, MAX_FREEZE_ROUNDS, MAX_MOST_LIKELY_FEUD_BOARDS), (5, 3, 2));
+    }
+
+    #[test]
+    fn der183_media_caps_and_picker_departure() {
+        let mut src = rich_source();
+        for i in 0..8 {
+            src.media.push(media(&format!("photo{i}"), "ann", MediaKind::Photo, "", AssignedAct::Receipts, None));
+            src.media.push(media(&format!("video{i}"), "bob", MediaKind::Video, "", AssignedAct::FreezeFrame, Some(1.0)));
+        }
+        let deck = ShowDeck::build(&src, 1, 9);
+        assert_eq!((deck.receipts.len(), deck.freeze.len()), (5, 3));
+        let seats = [seat("ann"), seat("bob"), seat("cy")];
+        let mut e = to_jeopardy(&src, &seats);
+        guest_leaves(&mut e, "ann", &seats[1..]);
+        assert_eq!(jeo(&e).picking_seat_id.as_deref(), Some("cy"));
+        e.seats_changed(&ctx(&[]));
+        assert!(jeo(&e).picking_seat_id.is_none());
+        e.seats_changed(&ctx(&seats[1..2]));
+        assert_eq!(jeo(&e).picking_seat_id.as_deref(), Some("bob"));
+    }
+
+    #[test]
+    fn der183_player_pick_and_rotation() {
+        let src = DeckSource { members: members(), ..Default::default() };
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        let mut e = to_jeopardy(&src, &seats);
+        let rid = round_id(&e);
+        let v = e.version();
+        let pick = |e: &mut ShowEngine, i, id: &str| e.jeopardy_player_pick(&seats[i], id, 0, 1, &ctx(&seats));
+        assert_eq!(jeo(&e).picking_seat_id, Some(seats[0].id.clone()));
+        assert!(pick(&mut e, 1, &rid).is_err());
+        assert_eq!(pick(&mut e, 0, "old"), Err(ShowError::StaleRound));
+        assert_eq!(pick(&mut e, 0, &rid), Ok(Outcome::Changed));
+        assert_eq!(e.version(), v);
+        assert!(pick(&mut e, 0, &rid).is_err());
+        jbuzz(&mut e, &seats[0], &rid, &seats).unwrap();
+        gm(&mut e, judge(true), &src, &seats).unwrap();
+        gm(&mut e, JBACK, &src, &seats).unwrap();
+        assert_eq!(jeo(&e).picking_seat_id, Some(seats[2].id.clone()));
+        assert!(pick(&mut e, 2, &rid).is_err());
+        gm(&mut e, jpick(1, 1), &src, &seats).unwrap();
+        jbuzz(&mut e, &seats[2], &rid, &seats).unwrap();
+        gm(&mut e, judge(true), &src, &seats).unwrap();
+        gm(&mut e, JBACK, &src, &seats).unwrap();
+        assert_eq!(jeo(&e).picking_seat_id, Some(seats[2].id.clone()));
+        gm(&mut e, jpick(2, 1), &src, &seats).unwrap();
+        gm(&mut e, JSKIP, &src, &seats).unwrap();
+        gm(&mut e, JBACK, &src, &seats).unwrap();
+        assert_eq!(jeo(&e).picking_seat_id, Some(seats[1].id.clone()));
+        e.seats_changed(&ctx(&seats[2..]));
+        assert_eq!(jeo(&e).picking_seat_id, Some(seats[3].id.clone()));
+        e.seats_changed(&ctx(&seats[..1]));
+        assert_eq!(jeo(&e).picking_seat_id, Some(seats[0].id.clone()));
+        e.seats_changed(&ctx(&seats));
+        assert_eq!(jeo(&e).picking_seat_id, Some(seats[0].id.clone()), "GM picks counted twice for cy");
+    }
+
+    #[test]
     fn der77_jeopardy_buzz_judge_rebound_and_pay_once() {
         let src = DeckSource { members: members(), ..Default::default() };
         let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
@@ -10328,6 +10402,8 @@ something  ".into();
         let gold_after = feud_view(&e).teams.gold;
         assert_ne!(gold_after, gold_before);
         jump_round(&mut e, &src, &seats, jat);
+        let expected = seats.iter().find(|s| gold_after.contains(&s.id) && s.id != "ann").unwrap();
+        assert_eq!(jeo(&e).picking_seat_id.as_ref(), Some(&expected.id), "shuffle preserves counts and reassigns in join order");
         let v2 = jwin(&mut e, &src, &seats, FeudTeam::Gold, 1, 0);
         next(&mut e, &src, &seats);
         let mut want: BTreeMap<String, i64> = BTreeMap::new();
@@ -10768,9 +10844,9 @@ something  ".into();
         let rd = reveal_data(&e);
         assert!(rd.points.is_empty() && rd.winner_seat_ids.is_empty());
         assert_eq!(rd.note.as_deref(), Some("No points on the board this time"));
-        assert!(e.host_cues().next_hint.contains("Act 4") || !e.host_cues().next_hint.is_empty());
+        assert_eq!(e.host_cues().next_hint, "Next: on to Act 5");
         next(&mut e, &src, &seats);
-        assert_eq!(e.phase(), ShowPhase::Act4Save2026);
+        assert_eq!(e.phase(), ShowPhase::Act5WrappedBingo);
     }
 
     #[test]

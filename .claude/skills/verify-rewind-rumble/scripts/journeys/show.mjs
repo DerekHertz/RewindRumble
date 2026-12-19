@@ -54,7 +54,7 @@ const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
 /** DER-77: `seat` holds one of the two buzzers (`faceoffGoldSeatId` / `faceoffCoralSeatId`) on a Feud or Jeopardy view. */
 export const isRep = (view, seat) => !!seat && (view?.faceoffGoldSeatId === seat || view?.faceoffCoralSeatId === seat);
 
-/** DER-110: Act 3's phases in play order. */
+/** DER-110: Act 4's phases in play order. */
 export const ACT3_PHASES = ["would_you_rather", "finish_sentence", "most_likely", "family_feud", "personal_jeopardy"];
 /** The round kinds each phase holds (a Family Feud board of the family's Most Likely To picks plays in Most Likely To). */
 const PHASE_KINDS = {
@@ -66,7 +66,7 @@ const PHASE_KINDS = {
 };
 
 /**
- * DER-110: why the GM's `Jump to round` strip does not play Act 3 phase by phase (`null` when it does). `items` is the
+ * DER-110: why the GM's `Jump to round` strip does not play Act 4 phase by phase (`null` when it does). `items` is the
  * strip in DOM order: `{ phase }` for a phase label, `{ kind }` for a round chip. Labels come in play order, once each,
  * and every chip sits under a label of its own phase. Personal Jeopardy is pinned outside the strip, under no label.
  */
@@ -101,7 +101,7 @@ export async function act3StripItems(strip) {
  * the row (Act 5's Goal Count Guess brackets too). The scatter then has a lopsided marker, a mid one and stragglers.
  */
 /**
- * One raw `/ws/room` phone. In Act 4 it presses for its Sync Squad once per attempt: at once, or after
+ * One raw `/ws/room` phone. In Act 3 it presses for its Sync Squad once per attempt: at once, or after
  * `squad.leaders` (the journey's real phones) in its squad have acted, or `squad.delayMs(move)` later (a forced
  * miss: a press held past the window is dropped, since by then the attempt sputtered). While `squad.ready?.()` is
  * false it holds every press (re-checked each tick), so the journey can read the stage as it opens.
@@ -338,7 +338,7 @@ export function squadVerdicts(driven, outcomes) {
 }
 
 /**
- * The sizes Act 4's phone screen is checked at, as in the Hot Seat reveal: a 390×844 phone, a
+ * The sizes Act 3's phone screen is checked at, as in the Hot Seat reveal: a 390×844 phone, a
  * short 360×640 one, and that phone with its browser bar showing (360×560).
  */
 export const ACT4_PHONE_SIZES = [
@@ -570,7 +570,7 @@ function shovedBy(a, b, contact) {
 }
 
 /**
- * The Act 4 Sync Squads loop's own patience: the journey gives up on the tank after this long. It is the journey's
+ * The Act 3 Sync Squads loop's own patience: the journey gives up on the tank after this long. It is the journey's
  * limit, not a product rule (Mission Control has no time limit of its own); hitting it fails the tank-fill check.
  */
 export const ACT4_JOURNEY_LIMIT_MS = 150_000;
@@ -703,7 +703,7 @@ export default async function show(s) {
   const moves = { studio: [], tv: [], simple: [], full: [], gm: [], gmPhone: [] };
   /** `show-reveal` frames each page sent (D-24: the all-in reveal must happen with none from the GM). */
   const reveals = {};
-  /** Every show command type each page sent (D-26: Act 4 must advance + launch with none from the GM). */
+  /** Every show command type each page sent (D-26: Act 3 must advance + launch with none from the GM). */
   const sentTypes = { studio: [], tv: [], simple: [], full: [], gm: [], gmPhone: [] };
   /** The /tv page's WebGL-loss watcher, scoped to this journey's TV page. */
   let gpuWatch = null;
@@ -769,9 +769,9 @@ export default async function show(s) {
   };
   const budget = [];
   const bots = [];
-  /** Every Act 4 squad attempt's beat and every tank frame, from the bots' pushed frames and the polls. */
+  /** Every Act 3 squad attempt's beat and every tank frame, from the bots' pushed frames and the polls. */
   const squadLedger = newSquadLedger();
-  // The bots hold their squad presses until Act 4's opening checks have read the empty tank and full waiting list.
+  // The bots hold their squad presses until Act 3's opening checks have read the empty tank and full waiting list.
   const squadGate = { open: false };
   // DER-127: the bots hold their Hot Seat votes while the D-26 check measures the Full phone's own sprint. Voting the
   // instant the vote opens, ~21 bot chibis stampede into the tapped pad with it and can shove the measured chibi away
@@ -1113,17 +1113,17 @@ export default async function show(s) {
       await shot(tv, "tv-act2-reveal");
     });
 
-    await proof.step("Act 3 · Hot Seat: phones vote, GM REVEAL, a phone cheers from the reveal bar", async () => {
-      await jump("Act 3");
+    await proof.step("Act 4 · Hot Seat: phones vote, GM REVEAL, a phone cheers from the reveal bar", async () => {
+      await jump("Act 4");
       await tvStage("act3_hot_seat", "intro").waitFor();
-      proof.check("TV: header `Act 3 · Hot Seat: Unhinged Survey`", (await header()) === "Act 3 · Hot Seat: Unhinged Survey", await header());
+      proof.check("TV: header `Act 4 · Hot Seat: Unhinged Survey`", (await header()) === "Act 4 · Hot Seat: Unhinged Survey", await header());
       await howToPlayFit("act3_hot_seat", tv, simple);
       await expectSet("act3_hot_seat");
       answerGate.held = true;
       try {
         await pace("NEXT →");
         await atStep("act3_hot_seat", "vote");
-        await pauseTimer("Act 3");
+        await pauseTimer("Act 4");
         // D-26 (P1 stage + P2 server joined): the Full phone's tap sends its chibi to the picked choice's pad at once.
         // A TV-side watcher records the first live-pick target the director assigns to that seat, and when.
         const voteShow = await showOf(s);
@@ -1223,7 +1223,7 @@ export default async function show(s) {
         answerGate.held = false;
       }
       await until(async () => (await showOf(s)).answeredSeatIds?.length >= 2, { what: "both votes in" });
-      await waitAllAnswered("all Act 3 votes in");
+      await waitAllAnswered("all Act 4 votes in");
       // D-26: every pick is live on the TV before the reveal, and a changed pick is re-broadcast.
       const lp = await until(async () => {
         const sh = await showOf(s);
@@ -1282,7 +1282,7 @@ export default async function show(s) {
       await pace("🎉 REVEAL");
       await atStep("act3_hot_seat", "reveal");
       proof.check("D-26 server + TV: livePicks disappear at the reveal (revealData.seatPicks takes over)", (await showOf(s)).livePicks === undefined && (await tv.getByTestId("tv-lobby").getAttribute("data-live-picks")) === "0");
-      await until(async () => (await arrived()).key?.startsWith("act3_hot_seat") && (await arrived()).mode === "live", { what: "act 3 scatter", timeout: 5_000 }).catch(() => null);
+      await until(async () => (await arrived()).key?.startsWith("act3_hot_seat") && (await arrived()).mode === "live", { what: "act 4 scatter", timeout: 5_000 }).catch(() => null);
       proof.check("D-22 TV: the Hot Seat reveal scatters the crowd live", (await arrived()).mode === "live" && (await arrived()).key?.startsWith("act3_hot_seat"), await arrived());
       const bar = full.getByTestId("hotseat-reveal-bar");
       await bar.waitFor();
@@ -1295,7 +1295,7 @@ export default async function show(s) {
       await named(tv, D22_SHOTS.act3);
     });
 
-    await proof.step(`Act 3 · Finish the Sentence (DER-79): the GM jumps to it, ${CROWD} players write, the all-in beat opens the vote, nobody votes for themselves, the crown pays once; then the GM jumps to a Feud board and Personal Jeopardy`, async () => {
+    await proof.step(`Act 4 · Finish the Sentence (DER-79): the GM jumps to it, ${CROWD} players write, the all-in beat opens the vote, nobody votes for themselves, the crown pays once; then the GM jumps to a Feud board and Personal Jeopardy`, async () => {
       const strip = producer.getByTestId("gm-round-jumper");
       await strip.waitFor({ timeout: 10_000 });
       const chips = () => strip.locator("button[data-jump-round]").evaluateAll((bs) => bs.map((b) => ({ index: Number(b.dataset.jumpRound), kind: b.dataset.kind, disabled: b.disabled })));
@@ -1305,7 +1305,7 @@ export default async function show(s) {
       const phaseProblem = act3PhaseProblem(items);
       // Every round plays (the strip has one chip per round), phase by phase (DER-110), Personal Jeopardy last.
       proof.check(
-        "GM: the `Jump to round` strip has one chip per Act 3 round: both Finish the Sentence rounds, the Family Feud boards, each phase named once and in order, Personal Jeopardy last",
+        "GM: the `Jump to round` strip has one chip per Act 4 round: both Finish the Sentence rounds, the Family Feud boards, each phase named once and in order, Personal Jeopardy last",
         order.length === act3Total &&
           order.filter((k) => k === "finish_sentence").length === 2 &&
           order.filter((k) => k === "family_feud").length >= 2 &&
@@ -1547,10 +1547,10 @@ export default async function show(s) {
       );
     });
 
-    await proof.step("Act 4 · Save 2026!: Sync Squads — squads of phones work one big control together (#112), the tank fills and auto-advances, the vault is mashed and auto-launches", async () => {
-      await jump("Act 4");
+    await proof.step("Act 3 · Save 2026!: Sync Squads — squads of phones work one big control together (#112), the tank fills and auto-advances, the vault is mashed and auto-launches", async () => {
+      await jump("Act 3");
       await tvStage("act4_save_2026", "intro").waitFor();
-      proof.check("TV: header `Act 4 · Save 2026!`", (await header()) === "Act 4 · Save 2026!", await header());
+      proof.check("TV: header `Act 3 · Save 2026!`", (await header()) === "Act 3 · Save 2026!", await header());
       await howToPlayFit("act4_save_2026", tv, simple);
       await expectSet("act4_save_2026");
       await until(async () => (await dbg()).rocket?.state === "pad", { what: "rocket on its pad", timeout: 8_000 }).catch(() => null);
@@ -2344,8 +2344,8 @@ export default async function show(s) {
       const ACTS = [
         ["Act 1", "act1_receipts"],
         ["Act 2", "act2_freeze_frame"],
-        ["Act 3", "act3_hot_seat"],
-        ["Act 4", "act4_save_2026"],
+        ["Act 3", "act4_save_2026"],
+        ["Act 4", "act3_hot_seat"],
         ["Act 5", "act5_wrapped_bingo"],
         ["Finale", "finale_awards"],
       ];

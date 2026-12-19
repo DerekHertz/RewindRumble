@@ -1,5 +1,5 @@
 /**
- * Act 3 on `/tv`: a talk-show "Hot Seat" panel that floats in the upper-right stage zone while the
+ * Act 4 on `/tv`: a talk-show "Hot Seat" panel that floats in the upper-right stage zone while the
  * live Rapier island keeps running underneath (D-18). Pure HTML/CSS over the shared canvas (D-17),
  * no extra WebGL. Reads `ShowPrompt` while voting and `RevealData` only on the reveal step, so who
  * picked what (#111) shows only once voting closes.
@@ -154,7 +154,7 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
 export const PHASE_CARD_MS = 3_200;
 
 /**
- * DER-110: Act 3 plays in phases (all Would You Rather, then Finish the Sentence, Most Likely To, Family Feud and
+ * DER-110: Act 4 plays in phases (all Would You Rather, then Finish the Sentence, Most Likely To, Family Feud and
  * Personal Jeopardy last). The first round of each phase opens under its title card, which lifts on its own. It
  * overlays the panel, so no 720p/1080p fit changes.
  */
@@ -173,7 +173,7 @@ function PhaseCard({ phase }: { phase: HotSeatPhase }) {
   ) : null;
 }
 
-/** DER-78: the Act 3 intro is its How to Play card, the round count under the three steps. */
+/** DER-78: the Act 4 intro is its How to Play card, the round count under the three steps. */
 function IntroCard({ totalRounds }: { totalRounds: number }) {
   return (
     <HowToPlay phase="act3_hot_seat" testId="hotseat-intro">
@@ -1105,7 +1105,12 @@ function JeopardyStage({ jeopardy, members, note }: { jeopardy: JeopardyPublicSt
             </p>
           ) : (
             <p className={`rr-hs-jp-banner is-${jeopardy.pickingTeam}`} data-testid="hotseat-jeopardy-banner">
-              {jeopardyBanner(jeopardy, members)}
+              {jeopardy.pickingSeatId ? (
+                <>
+                  <Avatar member={members[jeopardy.pickingSeatId]} fallbackName={memberName(members, jeopardy.pickingSeatId)} index={0} size={36} />
+                  🎯 {memberName(members, jeopardy.pickingSeatId)} (Team {FEUD_TEAM_LABEL[jeopardy.pickingTeam]}) — pick a square on your phone!
+                </>
+              ) : jeopardyBanner(jeopardy, members)}
             </p>
           )}
         </>

@@ -1,7 +1,7 @@
 /**
  * DER-79 GM Studio → 🔥 Survey → Finish the Sentence Starters: review player pitches (approve / bench), toggle or edit
  * any starter (a built-in keeps the edit as an override; Restore undoes it), add your own, delete pitches and your own.
- * Up to 2 approved starters play in Act 3 (player pitches first, then the GM's, then the built-ins of the show's spice).
+ * Up to 2 approved starters play in Act 4 (player pitches first, then the GM's, then the built-ins of the show's spice).
  */
 import { useEffect, useState } from "react";
 import { ArcadeButton, ToyBadge, ToyCard } from "@rewind-rumble/design-system";
@@ -85,7 +85,7 @@ export function SentenceStartersPanel({ api, spice }: { api: ApiClient; spice?: 
         {pending > 0 ? <ToyBadge variant="sunbeam">{pending} pitch{pending === 1 ? "" : "es"} to review</ToyBadge> : null}
       </div>
       <p className="rr-hint">
-        Up to {SHOW_STARTERS} approved starters play in Act 3: player pitches first, then yours, then the built-ins. Everyone types an
+        Up to {SHOW_STARTERS} approved starters play in Act 4: player pitches first, then yours, then the built-ins. Everyone types an
         ending on their phone, then votes for the funniest. Use ____ for the blank.
       </p>
       {error ? (

@@ -52,7 +52,7 @@ const btn = (html: string, testId: string) => html.match(new RegExp(`<button[^>]
 const testIds = (view: JeopardyPublicState) => jeopardyHostButtons(asShow(jeopardyVoteShow(view)), view).map((b) => b.testId);
 
 describe("DER-77 GM pacing around Personal Jeopardy", () => {
-  it("REVEAL reads END JEOPARDY on the open board; the board's reveal finishes Act 3", () => {
+  it("REVEAL reads END JEOPARDY on the open board; the board's reveal finishes Act 4", () => {
     const open = asShow(jeopardyVoteShow(jeopardyView()));
     expect(jeopardyOf(open)?.phase).toBe("board");
     expect(paceButtons(open)[0]).toMatchObject({ id: "reveal", label: "🏁 END JEOPARDY", msg: { type: "show-reveal", expectVersion: 7 } });
@@ -129,11 +129,11 @@ describe("DER-77 GM Jeopardy host panel", () => {
     expect(jeopardyHostLine(view, nameOf)).toMatch(/^Rebound! Jess answers for Team Coral/);
   });
 
-  it("revealed: Back to Board or Finish Act 3", () => {
+  it("revealed: Back to Board or Finish Act 4", () => {
     const view = jeopardyView({ phase: "revealed", active: JEOPARDY_ACTIVE_QUOTE, revealedAnswer: "Pops", lastResult: { winnerTeam: "coral", seatId: "m-jess", value: 200 }, cluesLeft: 11 });
     const p = panel(view);
     expect(btn(p.html, "gm-jeopardy-back")).toContain("Back to Board");
-    expect(btn(p.html, "gm-jeopardy-finish")).toContain("🏁 Finish Act 3");
+    expect(btn(p.html, "gm-jeopardy-finish")).toContain("🏁 Finish Act 4");
     p.tap("gm-jeopardy-back");
     p.tap("gm-jeopardy-finish");
     expect(p.sent).toEqual([

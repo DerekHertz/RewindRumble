@@ -345,7 +345,7 @@ export function jeopardySpectatorLine(view: JeopardyPublicState, team: FeudTeam 
 // DER-79 "How it works" and Finish the Sentence
 // ---------------------------------------------------------------------------
 
-/** DER-79: the one-line "how it works" pill on an Act 3 sub-mode (nothing for the classic polls). */
+/** DER-79: the one-line "how it works" pill on an Act 4 sub-mode (nothing for the classic polls). */
 export function HowItWorks({ kind, surveyRespondents }: { kind: RoundKind; surveyRespondents?: number }) {
   const tip = howItWorksFor({ kind, surveyRespondents });
   return tip ? (
@@ -480,6 +480,31 @@ export function JeopardyPlay({
   const members = memberIndex(snapshot);
   const team = jeopardyTeamOf(jeopardy, seatId);
   const active = jeopardy.active;
+  const picker = jeopardy.phase === "board" ? jeopardy.pickingSeatId : undefined;
+  if (picker && picker === seatId) {
+    return (
+      <div className="rr-hsp-card rr-hsp-pick" data-testid="hotseat-jeopardy-play" data-phase="board">
+        <h2 className="rr-hsp-question">🎯 Your pick!</h2>
+        {jeopardy.categories.map((cat, category) => (
+          <div className="rr-hsp-pick-row" key={category}>
+            <strong>{cat.title}</strong>
+            {cat.clues.map((clue, row) => (
+              <button
+                key={row}
+                type="button"
+                data-testid={`jp-pick-${category}-${row}`}
+                disabled={clue.solved}
+                aria-label={`${cat.title} for ${clue.value}`}
+                onClick={() => sendShow({ type: "show-jeopardy-player-pick", roundId: show.prompt.roundId, category, row })}
+              >
+                {clue.value}
+              </button>
+            ))}
+          </div>
+        ))}
+      </div>
+    );
+  }
   const aboutMe = isJeopardySubject(subject, show.prompt.roundId, jeopardy);
   const rep = isFeudRep(jeopardy, seatId);
   // The server's rep slot decides; the "about you" notice is for a subject who is NOT their team's rep.
@@ -517,7 +542,7 @@ export function JeopardyPlay({
         <h2 className="rr-hsp-question">{show.prompt.body ?? show.prompt.title}</h2>
       )}
       <p className="rr-hsp-feud-status" role="status" data-testid="hotseat-jeopardy-status">
-        {jeopardyPhoneStatus(jeopardy, seatId, members)}
+        {picker ? `👀 ${memberName(members, picker)} is picking from the board…` : jeopardyPhoneStatus(jeopardy, seatId, members)}
       </p>
       {sittingOut ? (
         <p className="rr-hsp-feud-lock" data-testid="hotseat-jeopardy-subject">

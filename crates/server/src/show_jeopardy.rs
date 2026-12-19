@@ -119,8 +119,10 @@ pub struct JeopardyResult {
 pub struct JeopardyPublicState {
     pub phase: JeopardyPhase,
     pub categories: Vec<JeopardyColumn>,
-    /// Whose pick it is on the board (the last team to answer right).
+    /// The team choosing the next square, with a connected picker on the board.
     pub picking_team: FeudTeam,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picking_seat_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active: Option<JeopardyActiveClue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -182,6 +184,8 @@ pub struct JeopardyHostBoard {
 pub(super) struct JeopardyPlay {
     pub(super) phase: JeopardyPhase,
     picking: FeudTeam,
+    picker: Option<String>,
+    pick_counts: BTreeMap<String, u32>,
     active: Option<(usize, usize)>,
     /// Finished squares and who won each.
     solved: BTreeMap<(usize, usize), Option<FeudTeam>>,
@@ -204,6 +208,8 @@ impl Default for JeopardyPlay {
         JeopardyPlay {
             phase: JeopardyPhase::Board,
             picking: FeudTeam::Gold,
+            picker: None,
+            pick_counts: BTreeMap::new(),
             active: None,
             solved: BTreeMap::new(),
             buzzed: None,
@@ -239,7 +245,7 @@ impl JeopardyPlay {
             JeopardyPhase::Answering => "They're answering: CORRECT or WRONG",
             JeopardyPhase::Rebound => "Rebound! The other rep answers: REBOUND CORRECT or NO ONE GOT IT",
             JeopardyPhase::Revealed => "Back to the board",
-            JeopardyPhase::Done => "Next: on to Act 4",
+            JeopardyPhase::Done => "Next: on to Act 5",
         }
     }
 
@@ -304,7 +310,7 @@ const BUILTIN: [(&str, [(&str, &str); 3]); 4] = [
     (
         "Rewind Rumble Lore",
         [
-            ("Act 4 has the whole family fuel and launch this to save 2026", "The rocket"),
+            ("Act 3 has the whole family fuel and launch this to save 2026", "The rocket"),
             ("Everyone's goals for the year land on one of these 5×5 cards in Act 5", "A Goal Bingo card"),
             ("In Act 2 the video stops on this, so you can guess what happens next", "A freeze frame"),
         ],
@@ -642,6 +648,7 @@ impl Run {
                 })
                 .collect(),
             picking_team: p.picking,
+            picking_seat_id: p.picker.clone(),
             revealed_answer: p.active.filter(|_| over && p.phase == JeopardyPhase::Revealed).and_then(|at| clue_at(cats, at)).map(|c| c.answer.clone()),
             active,
             faceoff_gold_seat_id: p.gold_rep.clone().filter(|_| clue_live),
@@ -697,6 +704,21 @@ impl Run {
         Ok((p, cats))
     }
 
+    pub(super) fn refresh_picker(&mut self, seats: &[SeatRef]) -> bool {
+        let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &mut self.stage else { return false };
+        let Some(p) = rs.jeopardy.as_mut().filter(|p| p.phase == JeopardyPhase::Board) else { return false };
+        let winner = p.last.as_ref().and_then(|r| r.seat_id.as_ref());
+        // min_by_key keeps the first seat in join order on a tie.
+        let next = seats.iter().filter_map(|s| self.feud_teams.get(&s.id).map(|&team| (team, &s.id)))
+            .min_by_key(|&(team, id)| (team != p.picking, p.pick_counts.get(id).copied().unwrap_or(0), Some(id) != winner));
+        let team = next.map_or(p.picking, |(team, _)| team);
+        let picker = next.map(|(_, id)| id.clone());
+        let changed = p.picking != team || p.picker != picker;
+        p.picking = team;
+        p.picker = picker;
+        changed
+    }
+
     pub(super) fn jeopardy_command(&mut self, cmd: &ShowGmCommand, ctx: &ShowCtx) -> Result<(), ShowError> {
         deal_new_seats(&mut self.feud_teams, ctx.seats);
         let roster = [self.team_members(FeudTeam::Gold), self.team_members(FeudTeam::Coral)];
@@ -715,6 +737,9 @@ impl Run {
                     clue_at(&cats, at).ok_or(ShowError::InvalidInput("No such square"))?;
                     if p.solved.contains_key(&at) {
                         return Err(ShowError::InvalidInput("That square is already done"));
+                    }
+                    if let Some(id) = p.picker.take() {
+                        *p.pick_counts.entry(id).or_default() += 1;
                     }
                     p.active = Some(at);
                     p.clue_seq += 1;
@@ -768,12 +793,16 @@ impl Run {
                     p.tried.clear();
                     p.gold_rep = None;
                     p.coral_rep = None;
+                    if p.last.as_ref().is_some_and(|r| r.winner_team.is_none()) {
+                        p.picking = p.picking.other();
+                    }
                     p.phase = JeopardyPhase::Board;
                     finish = p.solved.len() >= total_clues(&cats);
                 }
                 _ => return Err(ShowError::WrongStep),
             }
         }
+        self.refresh_picker(ctx.seats);
         if pick {
             self.refresh_reps(ctx.seats);
         }
@@ -814,6 +843,7 @@ impl Run {
             return;
         }
         p.phase = JeopardyPhase::Done;
+        p.picker = None;
         p.active = None;
         p.buzzed = None;
         p.buzzed_team = None;
@@ -944,6 +974,21 @@ impl Run {
 }
 
 impl ShowEngine {
+    /// A phone pick shares GM square validation but does not advance the host version.
+    pub fn jeopardy_player_pick(&mut self, seat: &SeatRef, round_id: &str, category: usize, row: usize, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
+        let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
+        let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &run.stage else { return Err(ShowError::WrongStep) };
+        if rs.round_id != round_id {
+            return Err(ShowError::StaleRound);
+        }
+        let p = run.jeopardy_play().ok_or(ShowError::WrongStep)?;
+        if p.phase != JeopardyPhase::Board || p.picker.as_ref() != Some(&seat.id) {
+            return Err(ShowError::WrongStep);
+        }
+        run.jeopardy_command(&ShowGmCommand::ShowJeopardyPick { category, row, expect_version: None }, ctx)?;
+        Ok(Outcome::Changed)
+    }
+
     /// `show-jeopardy-buzz`: the first of the two reps to buzz on the open
     /// clue answers for their team. Anyone else is refused (`not_rep`; the
     /// clue's locked subject `author_locked`); a buzz after the first changes

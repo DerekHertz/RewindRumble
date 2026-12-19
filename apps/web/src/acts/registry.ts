@@ -21,8 +21,8 @@ export const ACT_MODULES: ModuleMap = {
   act1_receipts: receiptsModule,
   act2_freeze_frame: freezeFrameModule,
   // These acts' own titles are their show names; the header keeps the "Act N ·" prefix every act shares.
-  act3_hot_seat: { ...hotSeatModule, title: `Act 3 · ${hotSeatModule.title}` },
   act4_save_2026: save2026Module,
+  act3_hot_seat: { ...hotSeatModule, title: `Act 4 · ${hotSeatModule.title}` },
   act5_wrapped_bingo: { ...wrappedBingoModule, title: `Act 5 · ${wrappedBingoModule.title}` },
   finale_awards: { ...finaleModule, title: `Finale · ${finaleModule.title}` },
 };
@@ -58,7 +58,7 @@ export function isCheerStep(show: ActShow): boolean {
 }
 
 /**
- * The act's cheer strip, only on the step it cheers for: Act 3's reactions on its reveal, Act 5's Goal Bingo
+ * The act's cheer strip, only on the step it cheers for: Act 4's reactions on its reveal, Act 5's Goal Bingo
  * cheers on the spotlight alone (its Goal Count Guess reveal has no bar, so Simple Mode keeps the pick line).
  */
 export function revealBarFor(show: ActShow, rest: Omit<PlayActProps, "show">): ReactElement | null {
@@ -84,7 +84,7 @@ export function showSteerKey(show: ShowStateSnapshot | null | undefined): string
   return `${show.phase}:${show.step}:${round}`;
 }
 
-/** A quiz round that is taking answers (Act 1 `prompt`, Act 2 `frozen`, Act 3 `vote`, Act 5 `goal_guess`). */
+/** A quiz round that is taking answers (Act 1 `prompt`, Act 2 `frozen`, Act 4 `vote`, Act 5 `goal_guess`). */
 export interface OpenRound {
   prompt: ShowPrompt;
   answeredSeatIds: string[];
