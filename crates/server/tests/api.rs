@@ -1369,6 +1369,27 @@ async fn deleting_a_member_deletes_their_survey_answers_and_picks_of_them() {
 }
 
 #[tokio::test]
+async fn chibi_catalog_round_trips_through_submit() {
+    let h = harness();
+    let (_, t) = create_member(&h, "Kit").await;
+    let skins = ["porcelain", "peach", "honey", "caramel", "cocoa", "umber", "ivory", "sand", "golden", "olive", "sienna", "espresso"];
+    let dyes = ["ink", "chestnut", "auburn", "blonde", "silver", "bubblegum", "cherry", "cobalt", "emerald", "lavender"];
+    let styles = ["tuft", "bob", "bun", "curly", "spiky", "bald", "afro", "space-buns", "braids", "mullet",
+        "pompadour", "mohawk", "beehive", "combover", "drama-bob", "bowl"];
+    for (i, style) in styles.iter().enumerate() {
+        let body = json!({
+            "bodyColor": "sky", "hat": "none", "skinTone": skins[i % skins.len()],
+            "hairStyle": style, "hairColor": dyes[i % dyes.len()]
+        });
+        let r = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{t}/avatar"), body.clone())).await;
+        assert_eq!(r.status, StatusCode::OK);
+        for field in ["skinTone", "hairStyle", "hairColor"] {
+            assert_eq!(r.json()["avatar"][field], body[field]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn chibi_look_fields_are_optional_persisted_and_backward_compatible() {
     let h = harness();
     let (member_id, t) = create_member(&h, "Cousin Kit").await;
@@ -1403,7 +1424,7 @@ async fn chibi_look_fields_are_optional_persisted_and_backward_compatible() {
     assert_eq!(gm_row["avatar"]["skinTone"], "caramel");
 
     // Unknown ids are rejected like any other bad enum.
-    let r = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{t}/avatar"), json!({"bodyColor": "coral", "hat": "party", "hairStyle": "mohawk"}))).await;
+    let r = send(&h.submit, json_req(Method::PUT, &format!("/api/submit/{t}/avatar"), json!({"bodyColor": "coral", "hat": "party", "hairStyle": "unknown-cut"}))).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
 }
 

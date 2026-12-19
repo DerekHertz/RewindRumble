@@ -2,7 +2,7 @@
 // bad layout. Run: node --test .claude/skills/verify-rewind-rumble/scripts/journeys/review-97.test.mjs (no browser).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ACT4_PHONE_SIZES, ACT4_TAP_MIN, ACT4_TOY_MIN, act4Fit } from "./show.mjs";
+import { ACT4_PHONE_SIZES, ACT4_TAP_MIN, ACT4_TOY_MIN, measureAct4Screen, act4Fit } from "./show.mjs";
 
 const rect = (left, top, w, h) => ({ left, top, right: left + w, bottom: top + h });
 const SIZE = { width: 360, height: 560 };
@@ -64,4 +64,19 @@ test("no control, the wrong control, a hidden label or the wrong viewport is not
   assert.ok(act4Fit(fits(), { simple: false, kind: "crank" }).some((f) => /dealt a crank but measured a lever/.test(f)));
   assert.ok(act4Fit(fits({ control: lever({ label: "" }) }), { simple: false }).some((f) => /label is hidden/.test(f)));
   assert.ok(act4Fit(fits({ vw: 390 }), { simple: false, size: SIZE }).some((f) => /viewport/.test(f)));
+});
+
+test("the dependency text itself is measured even when the banner fits", () => {
+  const line = {getBoundingClientRect: () => rect(16, 16, 328, 60), querySelectorAll: () => []};
+  const document = {
+    documentElement: {scrollWidth:360, scrollHeight:560},
+    querySelector: selector => selector.includes("squad-line") ? line : null,
+    createRange: () => ({
+      selectNodeContents: node => assert.equal(node, line),
+      getClientRects: () => [rect(20, 22, 340, 24)],
+    }),
+  };
+  const measure = Function("document", "innerWidth", "innerHeight", "return (" + measureAct4Screen.toString() + ")()");
+  const seen = measure(document, 360, 560);
+  assert.ok(act4Fit({...seen, control:lever()}, {simple:false}).some(f => f.includes("clipped")));
 });

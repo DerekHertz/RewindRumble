@@ -41,11 +41,11 @@ export const HOW_TO_PLAY: Record<HowToPlayPhase, HowToPlayGuide> = {
     ],
   },
   act4_save_2026: {
-    title: "Act 3 — Save 2026 (Sync Squads)",
+    title: "Act 3 — Save 2026 (Shared Orders)",
     steps: [
-      { emoji: "👀", title: "Find your squad on TV", line: "Check which teammates share your control." },
+      { emoji: "👀", title: "Find your part on TV", line: "Follow the numbered steps or hold to unlock teammates." },
       { emoji: "📣", title: 'Count down "3-2-1!"', line: "Shout it out loud across the room." },
-      { emoji: "🚀", title: "Act TOGETHER!", line: "Pull, tap, spin, pump, flip, slide or hold at once to fuel the rocket!" },
+      { emoji: "🚀", title: "Act TOGETHER!", line: "Wait for your turn. On All-Hands Sync, tap together on GO!" },
     ],
   },
   act3_hot_seat: {

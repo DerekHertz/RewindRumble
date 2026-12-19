@@ -47,7 +47,7 @@ const act4 = (step: "stage1_switchboard" | "stage2_vault_launch" | "launched"): 
   phase: "act4_save_2026",
   step,
   coopState: {
-    squads: [],
+    orders: [],
     missionVisit: 0,
     fuel: 0,
     fuelTarget: 100,
@@ -279,7 +279,7 @@ describe("ShowProducer", () => {
     expect(html).toContain("⚡ FORCE LAUNCH");
   });
 
-  it("#112 Sync Squads: the co-op chip reads fuel and squad tasks, not the old Power/Stability gauges", () => {
+  it("#112 Shared Orders: the co-op chip reads fuel and squad tasks, not the old Power/Stability gauges", () => {
     const show = act4("stage1_switchboard");
     if (show.phase !== "act4_save_2026") throw new Error("act4 fixture");
     Object.assign(show.coopState, { fuel: 42, tasksDone: 5, tasksToFill: 12, tasksMissed: 1 });
@@ -319,8 +319,8 @@ describe("#95 Mission Control crew skips", () => {
 
   it("lists every phone the tank waits on with a Skip that excuses that seat", () => {
     expect(crewSkips(mc({ waitingOn }))).toEqual([
-      { seatId: "nana", name: "Nana", owes: "no squad win yet", msg: { type: "show-coop-excuse", seatId: "nana" } },
-      { seatId: "cy", name: "Cy", owes: "no squad win yet · offline", msg: { type: "show-coop-excuse", seatId: "cy" } },
+      { seatId: "nana", name: "Nana", owes: "no order win yet", msg: { type: "show-coop-excuse", seatId: "nana" } },
+      { seatId: "cy", name: "Cy", owes: "no order win yet · offline", msg: { type: "show-coop-excuse", seatId: "cy" } },
     ]);
     const html = producer(mc({ waitingOn }));
     expect(html).toContain('data-testid="gm-crew-waiting"');

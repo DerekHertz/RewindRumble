@@ -11,7 +11,7 @@ import { friendlyError, withVersion, type SubmitApi } from "../api/client";
 import { clampCrop, DEFAULT_CROP, downscaleImage, drawFacePlate, loadImage, MAX_ZOOM, MIN_ZOOM, type CropCenter } from "../lib/toyFace";
 import { ChibiPreview } from "../kit3d/preview/ChibiPreview";
 import { cropSelfie } from "../kit3d/chibi/selfie";
-import { HAIR_COLOR_IDS, HAIR_COLORS, HAIR_STYLE_IDS, lookForAvatar, SKIN_TONE_IDS, SKIN_TONES, type ChibiLook } from "../kit3d/look";
+import { HAIR_COLOR_IDS, HAIR_COLORS, HAIR_STYLE_IDS, HAIR_STYLE_OPTIONS, lookForAvatar, SKIN_TONE_IDS, SKIN_TONES, type ChibiLook } from "../kit3d/look";
 
 export const HAT_OPTIONS: Array<{ id: ToyHatId; emoji: string; label: string }> = [
   { id: "none", emoji: "🙂", label: "No Hat" },
@@ -33,14 +33,12 @@ const SKIN_LABELS: Record<ChibiSkinId, string> = {
   caramel: "Caramel",
   cocoa: "Cocoa",
   umber: "Umber",
-};
-const HAIR_STYLE_OPTIONS: Record<ChibiHairStyleId, { emoji: string; label: string }> = {
-  tuft: { emoji: "🌱", label: "Tuft" },
-  bob: { emoji: "💇", label: "Bob" },
-  bun: { emoji: "🍡", label: "Top Bun" },
-  curly: { emoji: "🌀", label: "Curly" },
-  spiky: { emoji: "⚡", label: "Spiky" },
-  bald: { emoji: "🥚", label: "Bald" },
+  ivory: "Ivory",
+  sand: "Sand",
+  golden: "Golden",
+  olive: "Olive",
+  sienna: "Sienna",
+  espresso: "Espresso",
 };
 const HAIR_COLOR_LABELS: Record<ChibiHairColorId, string> = {
   ink: "Midnight",
@@ -49,6 +47,10 @@ const HAIR_COLOR_LABELS: Record<ChibiHairColorId, string> = {
   blonde: "Blonde",
   silver: "Silver",
   bubblegum: "Bubblegum",
+  cherry: "Cherry",
+  cobalt: "Cobalt",
+  emerald: "Emerald",
+  lavender: "Lavender",
 };
 
 const FACE_SIZE = 512;
@@ -123,13 +125,13 @@ function TilePicker<T extends string>({
       <h3 id={id} className="rr-h3">
         {title}
       </h3>
-      <div className="rr-hats" role="radiogroup" aria-labelledby={id}>
+      <div className="rr-hats" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 80px), 1fr))" }} role="radiogroup" aria-labelledby={id}>
         {options.map((o) => (
           <button key={o.id} type="button" role="radio" aria-checked={value === o.id} className="rr-hat" data-selected={value === o.id} onClick={() => onPick(o.id)}>
             <span className="rr-hat-emoji" aria-hidden>
               {o.emoji}
             </span>
-            {o.label}
+            <span style={{ maxWidth: "100%", overflowWrap: "anywhere" }}>{o.label}</span>
           </button>
         ))}
       </div>

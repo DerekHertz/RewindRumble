@@ -22,7 +22,7 @@ vi.mock("react", async (orig) => {
 
 function coop(over: Partial<CoopState>): CoopState {
   return {
-    squads: [],
+    orders: [],
     missionVisit: 1,
     fuel: 0,
     fuelTarget: 100,
@@ -51,7 +51,7 @@ function render(state: Partial<CoopState>) {
   renderToStaticMarkup(<Save2026TvStage show={show} snapshot={snapshot} membersById={{}} reactions={[]} />);
 }
 
-describe("DER-74: Act 4 Sync Squads fuel-up chime", () => {
+describe("DER-74: Act 4 Shared Orders fuel-up chime", () => {
   const played: string[] = [];
   beforeEach(() => {
     hooks.refs = [];

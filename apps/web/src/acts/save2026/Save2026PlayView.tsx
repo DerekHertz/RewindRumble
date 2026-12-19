@@ -1,13 +1,13 @@
 import { useState } from "react";
-import type { CoopSquad, CoopState, LobbySnapshot } from "@rewind-rumble/protocol";
+import type { CoopSquad, CoopState } from "@rewind-rumble/protocol";
 import { ArcadeButton } from "@rewind-rumble/design-system";
-import { SquadControl } from "./Controls";
+import { SafetyPad, SquadControl, useSyncCountdown } from "./Controls";
 import {
   ACTED_LABEL,
   bonusLine,
   canPress,
   CONTROL_LABEL,
-  faceFor,
+  orderCall,
   MASH_INPUT,
   mySquad,
   percent,
@@ -23,7 +23,7 @@ import type { Save2026PlayProps } from "./types";
 import { PhoneHowToPlay } from "../shared/howToPlay";
 import "./save2026.css";
 
-export function Save2026PlayView({ show, snapshot, seatId, simpleMode, sendShow }: Save2026PlayProps) {
+export function Save2026PlayView({ show, seatId, simpleMode, sendShow }: Save2026PlayProps) {
   const { step, coopState } = show;
   return (
     // `data-fit`: stage 1 is one phone screen tall, the control taking what the squad line leaves.
@@ -39,17 +39,18 @@ export function Save2026PlayView({ show, snapshot, seatId, simpleMode, sendShow 
           <PhoneHowToPlay phase="act4_save_2026" />
         </div>
       )}
-      {step === "stage1_switchboard" && <SquadPhone state={coopState} snapshot={snapshot} seatId={seatId} sendShow={sendShow} />}
+      {step === "stage1_switchboard" && <SquadPhone key={coopState.orders[0] && pressKey(coopState.missionVisit, coopState.orders[0])} state={coopState} seatId={seatId} sendShow={sendShow} />}
       {step === "stage2_vault_launch" && <LaunchPad state={coopState} sendShow={sendShow} />}
       {step === "launched" && <Launched state={coopState} seatId={seatId} />}
     </section>
   );
 }
 
-function SquadPhone({ state, snapshot, seatId, sendShow }: { state: CoopState; snapshot: LobbySnapshot; seatId: string; sendShow: Save2026PlayProps["sendShow"] }) {
+function SquadPhone({ state, seatId, sendShow }: { state: CoopState; seatId: string; sendShow: Save2026PlayProps["sendShow"] }) {
   // The `pressKey` this phone last sent for, so a second press can't go out before the server's frame says it acted.
   const [sent, setSent] = useState<string | null>(null);
   const visit = state.missionVisit;
+  const countdown = useSyncCountdown(state.orders[0]);
   if (tankOf(state) === "full") {
     return (
       <div className="s26-pcard s26-tankfull" data-testid="save2026-play-status">
@@ -65,48 +66,35 @@ function SquadPhone({ state, snapshot, seatId, sendShow }: { state: CoopState; s
         <p className="s26-watch-eyes" aria-hidden>
           👀
         </p>
-        <p className="s26-ptext">Watch the TV: your squad is coming!</p>
+        <p className="s26-ptext">{state.orders[0] ? orderCall(state.orders[0]) : "Watch the TV!"}</p>
       </div>
     );
   }
   const key = pressKey(visit, squad);
-  const acted = squad.members.some((m) => m.seatId === seatId && m.acted) || sent === key;
-  const live = canPress(squad, seatId, visit, sent);
-  const label = squad.phase === "sputter" ? SPUTTER_LABEL : squad.phase === "success" ? SUCCESS_LABEL : acted ? ACTED_LABEL : CONTROL_LABEL[squad.control];
+  const me = squad.members.find(m => m.seatId === seatId)!;
+  const kind = me.control;
+  const acted = me.acted || sent === key;
+  const live = !countdown && canPress(squad, seatId, visit, sent);
+  const label = squad.phase === "sputter" ? SPUTTER_LABEL : squad.phase === "success" ? SUCCESS_LABEL : acted ? ACTED_LABEL : CONTROL_LABEL[kind];
   /** `false` when nothing went out (a dropped send): the control stays live to try again. */
   const fire = (): boolean => {
-    if (!canPress(squad, seatId, visit, sent)) return false;
+    if (!live) return false;
     if (sendShow(squadInput(squad, visit)) === false) return false;
-    setSent(key);
+    if (squad.orderKind !== "hold_unlock") setSent(key);
     return true;
   };
   return (
     <div className="s26-pstack s26-squadphone" data-testid="save2026-play-switchboard" data-phase={squad.phase}>
-      <SquadLine squad={squad} snapshot={snapshot} seatId={seatId} />
+      <p data-testid="save2026-squad-line" className="s26-squadline" aria-live="polite">{countdown ? "Ready in " + countdown : orderCall(squad, seatId)}</p>
       <WindowBar squad={squad} />
       {/* A fresh control per attempt: a retry after a sputter starts from a clean toy. */}
-      <SquadControl key={key} kind={squad.control} label={label} live={live} phase={squad.phase} acted={acted} onFire={fire} />
+      {me.holder ? <SafetyPad key={key} live={squad.phase === "open"} holding={me.acted}
+        change={value => sendShow({ type: "show-coop-input", stage: "switchboard", controlId: squad.id, value, missionVisit: visit, attempt: squad.attempt })} />
+        : <SquadControl key={key} kind={kind} label={label} live={live} phase={squad.phase} acted={acted} onFire={fire} />}
     </div>
   );
 }
 
-/** "Your squad: 🐸 Aunt Ann + 🦊 Grandpa Bob", each face lighting up once that member acted. */
-function SquadLine({ squad, snapshot, seatId }: { squad: CoopSquad; snapshot: LobbySnapshot; seatId: string }) {
-  return (
-    <p className="s26-squadline" data-testid="save2026-squad-line">
-      <span className="s26-squadline-lead">Your squad:</span>{" "}
-      {squad.members.map((m, i) => (
-        <span key={m.seatId} className="s26-squadmate" data-acted={m.acted || undefined} data-me={m.seatId === seatId || undefined}>
-          {i > 0 ? "+ " : ""}
-          <b aria-hidden>{faceFor(m.seatId, snapshot.players)}</b>{"\u00a0"}
-          {m.name}{" "}
-        </span>
-      ))}
-    </p>
-  );
-}
-
-/** Once a member acted, the time the rest still have, draining (no words: the TV says it). */
 function WindowBar({ squad }: { squad: CoopSquad }) {
   const left = squad.phase === "open" ? windowFraction(squad) : null;
   return (

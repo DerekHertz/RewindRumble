@@ -1,4 +1,4 @@
-// Journey: Act 4 Sync Squads.
+// Journey: Act 4 Shared Orders.
 // 1. Fit: `/play` alone, its `/ws/room` mocked by Playwright (no server state read or written). Deals each control
 //    kind (lever, button, crank, hold, pump, switches, slider) into a squad of 3 with long names and a running window, in Full and Simple,
 //    and runs `act4Fit` at 390×844, 360×640 and 360×560; then shows the sputter and cheer beats.
@@ -24,9 +24,9 @@ const TV_SIZES = [
 ];
 
 /** Mirrors `squad_size` / `squad_count` / `tasks_to_fill` in crates/server/src/show.rs. */
-export const squadSize = (n) => (n <= 1 ? 1 : n <= 8 ? 2 : 3);
-export const squadCount = (n) => (n === 0 ? 0 : Math.min(3, Math.max(1, Math.floor((n - 1) / squadSize(n)))));
-export const tasksToFill = (n) => Math.min(24, Math.max(6, 2 * n));
+export const squadSize = (n) => Math.min(n, 4);
+export const squadCount = (n) => Number(n > 0);
+export const tasksToFill = () => 6;
 
 /** The mocked room: this phone in a squad of 3 working `kind`, a mate already in, the window running. */
 export function squadRoom({ kind, simple, phase = "open" }, visit) {
@@ -37,13 +37,13 @@ export function squadRoom({ kind, simple, phase = "open" }, visit) {
     { seatId: MATES[1].id, name: MATES[1].name, acted: phase === "success" },
   ];
   const coopState = {
-    squads: [{ id: `q${visit}`, control: kind, members, attempt: 1, phase, windowMs, ...(phase === "open" ? { windowLeftMs: Math.round(windowMs * 0.6) } : {}) }],
+    orders: [{ id: `q${visit}`, control: kind, orderKind: "sequence", holdingLost: false, members: members.map(m => ({...m, control: kind, holder: false})), attempt: 1, phase, windowMs, ...(phase === "open" ? { windowLeftMs: Math.round(windowMs * 0.6) } : {}) }],
     missionVisit: visit,
     fuel: 42,
     fuelTarget: 100,
     tasksDone: 5,
     tasksMissed: 1,
-    tasksToFill: 12,
+    tasksToFill: 6,
     tank: "filling",
     waitingOn: [{ seatId: ME.id, name: ME.name }],
     power: 42,
@@ -102,7 +102,7 @@ async function fitPart(proof, browser, s, errors, results) {
     page.on("console", (m) => m.type() === "error" && errors.push(`${mode}: ${m.text()}`));
     page.on("pageerror", (e) => errors.push(`${mode} pageerror: ${e.message}`));
     proof.page = page;
-    await proof.step(`${mode} phone opens Sync Squads from the mocked room`, async () => {
+    await proof.step(`${mode} phone opens Shared Orders from the mocked room`, async () => {
       await page.goto(gmUrl(s, "/play"));
       await page.getByTestId("save2026-control").waitFor({ timeout: 15_000 });
     });
@@ -194,7 +194,7 @@ export const LIVE_RUNS = [
 
 /**
  * Runs `body`, then ALWAYS puts the room back in the lobby and restores the spice it started with, even when the
- * body throws mid-run (GPU lost with Sync Squads open). A failing cleanup never hides the body's own error; after a
+ * body throws mid-run (GPU lost with Shared Orders open). A failing cleanup never hides the body's own error; after a
  * clean body it fails the run.
  */
 export async function withRoomRestored(room, body) {
@@ -236,7 +236,7 @@ async function liveRuns(proof, browser, s, errors, runs) {
     const bots = [];
     const gm = await gmSocket(s);
     try {
-      await proof.step(`${n} bots: seat, start the show and open Sync Squads`, async () => {
+      await proof.step(`${n} bots: seat, start the show and open Shared Orders`, async () => {
         await resetRoom(s);
         await setSpice(s, spice);
         await tv.goto(gmUrl(s, "/tv"));
@@ -262,7 +262,7 @@ async function liveRuns(proof, browser, s, errors, runs) {
         gm.send({ type: "show-jump-act", phase: "act4_save_2026" });
         await until(async () => (await showOf(s)).phase === "act4_save_2026", { what: "Act 4", timeout: 10_000 });
         gm.send({ type: "show-next", expectVersion: (await showOf(s)).version });
-        await until(async () => (await showOf(s)).step === "stage1_switchboard", { what: "Sync Squads open", timeout: 10_000 });
+        await until(async () => (await showOf(s)).step === "stage1_switchboard", { what: "Shared Orders open", timeout: 10_000 });
         await tv.getByTestId("save2026-tv-switchboard").waitFor({ timeout: 10_000 });
       });
       await proof.step(`${n} bots: squads fill the tank`, async () => {
@@ -287,9 +287,9 @@ async function liveRuns(proof, browser, s, errors, runs) {
           recordCoop(ledger, coop, "poll");
           if (show.step !== "stage1_switchboard" || coop?.tank === "full") break;
           fuels.push(coop.fuel);
-          maxSquads = Math.max(maxSquads, coop.squads.length);
-          for (const q of coop.squads) {
-            shapes.add(q.members.length);
+          maxSquads = Math.max(maxSquads, coop.orders.length);
+          for (const q of coop.orders) {
+            shapes.add(q.orderKind === "all_hands" && q.members.length === n ? "all" : q.members.length);
             ids.add(q.id);
             memberSets.add(q.members.map((m) => m.seatId).sort().join("+"));
           }
@@ -297,7 +297,7 @@ async function liveRuns(proof, browser, s, errors, runs) {
           const fk = forced ? run.forcedKey() : null;
           if (fk) {
             const [, id] = fk.split(":");
-            const q = coop.squads.find((x) => x.id === id);
+            const q = coop.orders.find((x) => x.id === id);
             const step = !q ? null : q.attempt === 1 && q.phase === "open" && q.members.some((m) => m.acted) ? "1-one-in" : q.attempt === 1 && q.phase === "sputter" ? "2-sputter" : q.attempt === 2 && q.phase === "open" ? "3-retry" : q.attempt === 2 && q.phase === "success" ? "4-cheer" : null;
             if (step && !seq.some((x) => x.step === step)) {
               seq.push({ step, attempt: q.attempt, phase: q.phase, fuel: coop.fuel, missed: coop.tasksMissed, members: q.members.map((m) => `${m.seatId}${m.acted ? "✓" : ""}`) });
@@ -308,7 +308,7 @@ async function liveRuns(proof, browser, s, errors, runs) {
             lastFrame = Date.now();
             await tv.screenshot({ path: `${framesDir}/f${String((run.frames += 1)).padStart(3, "0")}.png` });
           }
-          if (!run.shot && coop.squads.length) {
+          if (!run.shot && coop.orders.length) {
             run.shot = true;
             await tv.screenshot({ path: proof.file(`act4-tv-${n}bots-1280x720.png`) });
             if (n === 12) {
@@ -328,10 +328,10 @@ async function liveRuns(proof, browser, s, errors, runs) {
         const seats = bots.map((b) => b.stats.me);
         const inSuccess = new Set(outcomes.filter((o) => o.phase === "success").flatMap((o) => o.members));
         const trail = ledger.tanks.get(`poll|${end?.missionVisit}`)?.trail ?? [];
-        run.summary = { ms: Date.now() - t0, tasksDone: end?.tasksDone, tasksMissed: end?.tasksMissed, tasksToFill: end?.tasksToFill, squads: ids.size, memberSets: memberSets.size, maxSquads, shapes: [...shapes] };
+        run.summary = { ms: Date.now() - t0, tasksDone: end?.tasksDone, tasksMissed: end?.tasksMissed, tasksToFill: end?.tasksToFill, orders: ids.size, memberSets: memberSets.size, maxSquads, shapes: [...shapes] };
         proof.check(
           `#112 ${n} bots: squads of ${squadSize(n)}, ${squadCount(n)} at once, reshuffled after each task (${ids.size} squads, ${memberSets.size} different line-ups)`,
-          maxSquads === squadCount(n) && [...shapes].every((k) => k === squadSize(n)) && ids.size > squadCount(n) && memberSets.size > squadCount(n),
+          maxSquads === squadCount(n) && [...shapes].every((k) => k === squadSize(n) || k === "all") && ids.size > squadCount(n) && memberSets.size >= (n > 4 ? 2 : 1),
           run.summary,
         );
         proof.check(

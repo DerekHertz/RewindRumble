@@ -106,16 +106,16 @@ export type ShowAnswerPayload =
 export type ShowRoomClientMessage =
   | ({ type: "show-submit-answer"; roundId: string } & ShowAnswerPayload)
   /**
-   * Sync Squads: this phone's member of squad `controlId` (a `CoopSquad.id`) did its one action
+   * Shared Orders: this phone's member of squad `controlId` (a `CoopSquad.id`) did its one action
    * (lever pulled, button tapped, crank spun, pad held for 2 s, pumped 5 times, 3 switches flipped or slider slid;
    * the phone times and counts the gesture), so
-   * `value` is always `true`. `missionVisit` is the `coopState.missionVisit` and `attempt` the squad's
+   * Send true on completion or safety-pad down, false on safety-pad release. `missionVisit` is the `coopState.missionVisit` and `attempt` the squad's
    * `attempt` of the frame it acted on. Squad ids restart every visit, so an action from another visit is
    * `stale_round` (a missing `missionVisit` is `invalid_input`); one for another (or a missing) attempt, an ended squad,
    * or a squad this seat is not in counts for nothing (no error, no miss). A refused action's `error` reply
    * echoes this `missionVisit` (see `RoomServerMessage`).
    */
-  | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: true; missionVisit: number; attempt: number }
+  | { type: "show-coop-input"; stage: "switchboard"; controlId: string; value: boolean; missionVisit: number; attempt: number }
   | { type: "show-coop-input"; stage: "vault"; controlId: "mash"; value: true | number }
   /**
    * This phone is in Simple Mode (`true`) or Full (`false`). Send it when the phone takes its seat and
@@ -600,7 +600,7 @@ export type CoopRuleSpec =
 export type CoopRule = CoopRuleSpec & { id: string; meter: CoopMeter; satisfied: boolean; current?: number };
 
 /**
- * Sync Squads: the one big control a squad works together. `hold`: keep a finger on the pad for 2 s.
+ * Shared Orders: the one big control a squad works together. `hold`: keep a finger on the pad for 2 s.
  * DER-75: `pump`: pump it 5 times; `switches`: flip all 3 switches on; `slider`: slide the igniter all the way across.
  */
 export type ControlKind = "lever" | "button" | "crank" | "hold" | "pump" | "switches" | "slider";
@@ -614,6 +614,8 @@ export type ControlKind = "lever" | "button" | "crank" | "hold" | "pump" | "swit
 export type SquadPhase = "open" | "sputter" | "success";
 
 export interface SquadMember {
+  control: ControlKind;
+  holder: boolean;
   seatId: string;
   name: string;
   /** This member's action landed in the current attempt. */
@@ -622,6 +624,8 @@ export interface SquadMember {
 
 /** One squad's task. Public: the TV calls it out and every phone in it lights up. */
 export interface CoopSquad {
+  orderKind: "sequence" | "hold_unlock" | "all_hands";
+  holdingLost: boolean;
   /** Unique within the visit; a fresh id every time squads are dealt. */
   id: string;
   control: ControlKind;
@@ -656,8 +660,8 @@ export interface CoopWaiting {
 export type CoopTank = "filling" | "held" | "full";
 
 export interface CoopState {
-  /** The squads working right now (one per 2-3 players, up to 3 at once). Everyone gets the same list. */
-  squads: CoopSquad[];
+  /** One public order while the crew is playing. */
+  orders: CoopSquad[];
   /**
    * Which Mission Control visit this state belongs to: the wall-clock ms the
    * stage opened at (at least one past the previous visit). It changes only

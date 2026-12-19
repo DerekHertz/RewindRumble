@@ -442,7 +442,7 @@ function StatusStrip({ show, cues, room }: { show: ShowStateSnapshot; cues: Host
   );
 }
 
-/** Sync Squads' chip, from the server's tank state: the task target only while it is still filling. */
+/** Shared Orders' chip, from the server's tank state: the task target only while it is still filling. */
 function coopChip(coop: CoopState): string {
   const done = coop.tasksDone;
   switch (tankOf(coop)) {
@@ -461,7 +461,7 @@ function coopChip(coop: CoopState): string {
 export interface CrewSkip {
   seatId: string;
   name: string;
-  /** Why the tank still waits on that phone, for the host: "no squad win yet", plus "offline". */
+  /** Why the tank still waits on that phone, for the host: "no order win yet", plus "offline". */
   owes: string;
   msg: ShowGmClientMessage;
 }
@@ -469,7 +469,7 @@ export interface CrewSkip {
 export function crewSkips(show: ShowStateSnapshot): CrewSkip[] {
   if (show.phase !== "act4_save_2026" || show.step !== "stage1_switchboard" || tankOf(show.coopState) === "full") return [];
   return (show.coopState.waitingOn ?? []).map((w) => {
-    const owes = ["no squad win yet", w.offline ? "offline" : ""].filter(Boolean).join(" · ");
+    const owes = ["no order win yet", w.offline ? "offline" : ""].filter(Boolean).join(" · ");
     return { seatId: w.seatId, name: w.name, owes, msg: { type: "show-coop-excuse", seatId: w.seatId } };
   });
 }

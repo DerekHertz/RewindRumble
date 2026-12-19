@@ -12,7 +12,7 @@ const act4 = (step: "intro" | "stage1_switchboard" | "stage2_vault_launch" | "la
   phase: "act4_save_2026",
   step,
   coopState: {
-    squads: [],
+    orders: [],
     missionVisit: 0,
     fuel: 0,
     fuelTarget: 100,

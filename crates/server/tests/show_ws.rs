@@ -503,7 +503,7 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
             }
             "stage1_switchboard" => {
                 // #112: every screen gets this same public frame (phones were drained above).
-                let q = &show["coopState"]["squads"][0];
+                let q = &show["coopState"]["orders"][0];
                 assert!(q["members"].as_array().is_some_and(|m| m.iter().any(|x| x["seatId"] == "grandma-rose")), "{show}");
                 p1.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": q["id"], "value": true, "missionVisit": show["coopState"]["missionVisit"], "attempt": q["attempt"]})).await;
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1484,7 +1484,7 @@ async fn d30_switchboard_errors_name_the_visit_of_the_move() {
     open_mission_control(&mut gm, &mut tv).await;
     let first = rose.show_where(|s| s["step"] == "stage1_switchboard").await;
     let old = first["coopState"]["missionVisit"].as_u64().unwrap();
-    let squad = list(&first, "squads")[0]["id"].clone();
+    let squad = list(&first, "orders")[0]["id"].clone();
     // The GM reopens Mission Control: a late move from the first visit.
     let board = open_mission_control(&mut gm, &mut tv).await;
     let now = board["coopState"]["missionVisit"].as_u64().unwrap();
@@ -1522,14 +1522,14 @@ async fn d112_two_phones_sync_up_and_fill_the_tank_hands_free() {
     let to_fill = board["coopState"]["tasksToFill"].as_u64().unwrap();
     let mut last_id = Value::Null;
     for done in 1..=to_fill {
-        let q = list(&board, "squads").iter().find(|q| q["phase"] == "open").cloned().unwrap_or_else(|| panic!("an open squad: {board}"));
+        let q = list(&board, "orders").iter().find(|q| q["phase"] == "open").cloned().unwrap_or_else(|| panic!("an open squad: {board}"));
         assert_ne!(q["id"], last_id, "a fresh squad after every success");
         let mut who: Vec<_> = q["members"].as_array().unwrap().iter().map(|m| m["seatId"].as_str().unwrap().to_owned()).collect();
         who.sort();
         assert_eq!(who, ["grandma-rose", "grandpa-hal"], "two phones: one squad of both");
         for p in &mut phones {
-            let mine = p.show_where(|s| list(s, "squads").iter().any(|x| x["id"] == q["id"])).await;
-            assert_eq!(mine["coopState"]["squads"], board["coopState"]["squads"], "phones see what the TV sees");
+            let mine = p.show_where(|s| list(s, "orders").iter().any(|x| x["id"] == q["id"])).await;
+            assert_eq!(mine["coopState"]["orders"], board["coopState"]["orders"], "phones see what the TV sees");
             p.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": q["id"], "value": true, "missionVisit": mine["coopState"]["missionVisit"], "attempt": q["attempt"]})).await;
         }
         let f = tv.show_where(|s| s["coopState"]["tasksDone"].as_u64() == Some(done)).await;
@@ -1539,7 +1539,7 @@ async fn d112_two_phones_sync_up_and_fill_the_tank_hands_free() {
         board = f;
         if done < to_fill {
             assert_eq!(advance_clock(&s.state, 1_500).await, Outcome::Changed, "the cheer ends");
-            board = tv.show_where(|s| list(s, "squads").iter().any(|x| x["phase"] == "open" && x["id"] != last_id)).await;
+            board = tv.show_where(|s| list(s, "orders").iter().any(|x| x["phase"] == "open" && x["id"] != last_id)).await;
         }
     }
     let beat = board;
@@ -1575,7 +1575,7 @@ async fn d112_a_joining_phone_is_dealt_in_and_gm_cues_name_the_squads() {
     let mut rose = seated(s.gm, "grandma-rose").await;
     let mut gm = Client::connect(s.gm, "/ws/gm").await;
     let board = open_mission_control(&mut gm, &mut tv).await;
-    let solo = list(&board, "squads")[0].clone();
+    let solo = list(&board, "orders")[0].clone();
     assert_eq!(solo["members"].as_array().map(Vec::len), Some(1), "alone: a squad of one: {board}");
     rose.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": solo["id"], "value": true, "missionVisit": board["coopState"]["missionVisit"], "attempt": 1})).await;
     tv.show_where(|s| s["coopState"]["tasksDone"].as_u64() == Some(1)).await;
@@ -1583,8 +1583,8 @@ async fn d112_a_joining_phone_is_dealt_in_and_gm_cues_name_the_squads() {
     let both = tv.show_where(|s| s["coopState"]["waitingOn"].as_array().is_some_and(|w| w.iter().any(|x| x["seatId"] == "grandpa-hal"))).await;
     assert_eq!(both["coopState"]["tasksDone"].as_u64(), Some(1));
     assert_eq!(advance_clock(&s.state, 1_500).await, Outcome::Changed, "the cheer ends");
-    let next = tv.show_where(|s| list(s, "squads").iter().any(|q| q["phase"] == "open" && q["id"] != solo["id"])).await;
-    let q = list(&next, "squads").iter().find(|q| q["phase"] == "open").unwrap().clone();
+    let next = tv.show_where(|s| list(s, "orders").iter().any(|q| q["phase"] == "open" && q["id"] != solo["id"])).await;
+    let q = list(&next, "orders").iter().find(|q| q["phase"] == "open").unwrap().clone();
     assert!(q["members"].as_array().unwrap().iter().any(|m| m["seatId"] == "grandpa-hal"), "Hal is dealt in: {q}");
     let mut gm2 = Client::connect(s.gm, "/ws/gm").await;
     let cues = gm2.recv_type("show-host-cues").await;
@@ -1607,7 +1607,7 @@ async fn a_kicked_seat_stops_holding_mission_control_at_once() {
     let mut rose = seated(s.gm, "grandma-rose").await;
     let mut gm = Client::connect(s.gm, "/ws/gm").await;
     let board = open_mission_control(&mut gm, &mut tv).await;
-    let solo = list(&board, "squads")[0].clone();
+    let solo = list(&board, "orders")[0].clone();
     rose.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": solo["id"], "value": true, "missionVisit": board["coopState"]["missionVisit"], "attempt": 1})).await;
     tv.show_where(|s| s["coopState"]["tasksDone"].as_u64() == Some(1)).await;
     let mut hal = seated(s.gm, "grandpa-hal").await;
@@ -1660,10 +1660,10 @@ async fn d30_a_drop_just_before_the_window_ends_is_never_a_miss_even_if_a_tick_l
     let hal = seated(s.gm, "grandpa-hal").await;
     let mut gm = Client::connect(s.gm, "/ws/gm").await;
     let board = open_mission_control(&mut gm, &mut tv).await;
-    let q = list(&board, "squads")[0].clone();
+    let q = list(&board, "orders")[0].clone();
     assert_eq!(q["members"].as_array().map(Vec::len), Some(2), "{board}");
     rose.send(json!({"type": "show-coop-input", "stage": "switchboard", "controlId": q["id"], "value": true, "missionVisit": board["coopState"]["missionVisit"], "attempt": 1})).await;
-    tv.show_where(|s| list(s, "squads").iter().any(|x| x["windowLeftMs"].is_u64())).await;
+    tv.show_where(|s| list(s, "orders").iter().any(|x| x["windowLeftMs"].is_u64())).await;
     let window = q["windowMs"].as_u64().unwrap();
     advance_clock(&s.state, window - 1).await;
     let store = s.state.store.lock().await;
@@ -1687,7 +1687,7 @@ async fn d30_a_drop_just_before_the_window_ends_is_never_a_miss_even_if_a_tick_l
     tokio::time::sleep(Duration::from_millis(100)).await;
     let coop = room_info(s.gm).await["showState"]["coopState"].clone();
     assert_eq!(coop["tasksMissed"].as_u64(), Some(0), "a phone that left before the window ended cost a miss: {coop}");
-    assert!(list(&json!({"coopState": coop.clone()}), "squads").iter().all(|x| x["id"] != q["id"]), "the broken squad is gone: {coop}");
+    assert!(list(&json!({"coopState": coop.clone()}), "orders").iter().all(|x| x["id"] != q["id"]), "the broken squad is gone: {coop}");
     tv.drain();
     rose.drain();
     gm.drain();

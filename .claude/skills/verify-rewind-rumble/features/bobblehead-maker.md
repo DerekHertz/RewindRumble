@@ -15,10 +15,10 @@ Saving uploads a downscaled JPEG selfie and stores the avatar, including `skinTo
 - `chibi-crop`: drag the crop canvas, use `Zoom in` / `Zoom out` and the `Zoom` slider, or `Reset position`. The preview updates live.
 - `chibi-look`: one radiogroup per look option.
   - `2. Shirt color`: 8 colors.
-  - `3. Skin tone`: 6, Porcelain to Umber.
-  - `4. Hair style`: Tuft, Bob, Top Bun, Curly, Spiky, Bald.
-  - `5. Hair color`: Midnight, Chestnut, Auburn, Blonde, Silver, Bubblegum.
-  - `6. Pick a hat`: 8 hats.
+  - `3. Skin tone` offers 12 tones (Porcelain, Peach, Honey, Caramel, Cocoa, Umber, Ivory, Sand, Golden, Olive, Sienna, Espresso).
+  - `4. Hair style` offers 16 styles (Tuft, Bob, Top Bun, Curly, Spiky, Bald, Big Afro, Space Buns, Twin Braids, Party Mullet, Elvis Swoop, Punk Mohawk, Tall Beehive, Heroic Combover, Drama Bob, Bowl Cut).
+  - `5. Hair color` offers 10 colors (Midnight, Chestnut, Auburn, Blonde, Silver, Bubblegum, Cherry, Cobalt, Emerald, Lavender).
+  - `6. Pick a hat` offers 8 options (No Hat, Crown, Beanie, Chef Hat, Traffic Cone, Shades, Party Hat, Cat Ears).
 - `chibi-save`: `💾 Save My Toy` uploads the selfie and avatar, shows a toast, and marks the step pill ✓.
 - `chibi-persist`: reopening the link restores the photo, crop and all five look choices.
 - `chibi-gm-status`: the GM roster shows the selfie with the `🧸 Avatar ready` badge.
@@ -43,7 +43,7 @@ Steps:
    - the hint `No photo yet — your chibi wears a drawn happy face`;
    - `.rr-chibi-stage[data-selfie="drawn"]`.
 
-   Each of the five radiogroups has exactly one checked radio. There are 8 hats and 6 hair styles.
+   Each of the five radiogroups has exactly one checked radio. The maker offers 12 skin tones, 16 hair styles, 10 hair colors, and 8 hat options.
 2. **Pick selfie.** Click `Choose a Photo` and answer the file chooser with a fictional face PNG. Drag the crop canvas about 25 px and click `Zoom in` twice: `Zoom` goes above 1. `.rr-chibi-stage[data-selfie="stitched"]` appears.
 3. **Customize.** Pick:
    - `Berry` (or `Mint Leaf`);
