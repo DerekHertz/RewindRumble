@@ -12,6 +12,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { useFrame } from "@react-three/fiber";
 import { CuboidCollider, CylinderCollider, RigidBody, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
+import { actSurface } from "../actStageColliders";
 import { BASE_DECK, DECK_TOP, type DeckLayout } from "../Island";
 import { INK } from "../look";
 import { hullGeometry, makeOutlineMaterial, makeRigidOutlineMaterial, makeRigidToonMaterial, makeToonMaterial, merge, rigidBodiesUniform, rigidHullGeometry, tagBody } from "../toon";
@@ -205,6 +206,8 @@ export function StageSet({
   /** The deck tier the floor covers (the scene remounts the set when the tier changes). */
   deck?: DeckLayout;
 }) {
+  const floor = useMemo(() => actSurface(def.id, deck, DECK_TOP + 0.002), [def.id, deck]);
+  useEffect(() => () => floor.dispose(), [floor]);
   const rig = useMemo(() => bakeRig(def), [def]);
   const uniform = useMemo(rigidBodiesUniform, []);
   const canvas = useMemo(() => document.createElement("canvas"), []);
@@ -285,9 +288,7 @@ export function StageSet({
       <mesh geometry={baked.body} material={mats.toon} />
       <mesh geometry={baked.hull} material={mats.ink} />
       <lineSegments geometry={baked.creases} material={mats.crease} />
-      <mesh material={mats.floor} position={[deck.plane.cx, DECK_TOP + 0.002, deck.plane.cz]} rotation={[-Math.PI / 2, 0, 0]}>
-        <planeGeometry args={[deck.plane.w, deck.plane.d]} />
-      </mesh>
+      <mesh material={mats.floor} geometry={floor} />
       {!(def.floor?.quilt && cue.quilt) && <RugSigns markers={markers} reveal={cue.reveal} />}
       {def.sign && mats.sign && (
         <mesh material={mats.sign} position={def.sign.at} rotation={[0, Math.PI / 4, 0]}>
