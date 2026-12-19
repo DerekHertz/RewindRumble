@@ -1,3 +1,5 @@
+import { CANNON, DRUM, RISE } from "../../kit3d/lobbyIslandColliders";
+import { lobbySpawn, landing, orbit, trigger, type Playground } from "./LobbyPlayground";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
 import { Html } from "@react-three/drei";
@@ -38,6 +40,7 @@ import {
 
 /** What the mounted stage set changes about moving around (read every frame, so a swap needs no re-render). */
 export interface StageRuntime {
+  play?: Playground | undefined;
   /** The walkable foreground cloud. */
   ledge: Ledge;
   /** The lobby jump pad is up. */
@@ -167,6 +170,7 @@ export function LobbyChibi({
   /** Bounces since last standing anywhere but the cloud (each one is lower). */
   const cloudBounces = useRef(0);
   const squash = useRef({ v: 0, x: 0 });
+  const toys = useRef({ chair: 0, spin: 0, turn: null as ReturnType<typeof orbit>, pressed: false });
   const prevVy = useRef(0);
   const gravityScale = useRef(1);
   /** Heavier while the player steers (a held stick shoves through a packed crowd); planted at a brink when shoved (issue #88). */
@@ -195,7 +199,7 @@ export function LobbyChibi({
     el.style.visibility = covers ? "hidden" : "";
   });
   // Spawn once: a later re-order of the player list must not teleport anyone.
-  const [spawn] = useState(() => spawnPoint(index).toArray());
+  const [spawn] = useState(() => (stage.play ? lobbySpawn(spawnPoint(index)) : spawnPoint(index)).toArray());
   // Stable identity matters: react-three-rapier re-syncs the body to its last rendered pose whenever a
   // RigidBody option changes, which would undo a POOF! respawn teleport on the next re-render.
   const memberId = player.memberId;
@@ -243,7 +247,9 @@ export function LobbyChibi({
         lastJump.current = now;
         footing.drive();
         const v = b.linvel();
-        b.setLinvel({ x: v.x, y: JUMP_SPEED, z: v.z }, true);
+        const tangent = stage.play && toys.current.turn;
+        b.setLinvel({ x: v.x + (tangent?.x ?? 0) * 0.5, y: JUMP_SPEED, z: v.z + (tangent?.z ?? 0) * 0.5 }, true);
+        toys.current.turn = null;
         squash.current.v += 3;
       },
       bubble: (text, ms = 1500, loud = false) => {
@@ -377,8 +383,7 @@ export function LobbyChibi({
 
     // Steering: ease horizontal velocity toward the stick; let knockbacks coast when idle. With the stick idle,
     // a reveal auto-run steers instead (and hops when a cushion or a pile of cousins is in the way).
-    const busy =
-      runtime.autoRun.active || now < launchUntil.current || parachuting || (actUntil.current !== null && now < actUntil.current.until);
+    const busy = runtime.autoRun.active || now < launchUntil.current || parachuting || (actUntil.current !== null && now < actUntil.current.until);
     const { x: ix, z: iz } = steerFrame(footing, b, b.collider(0), {
       input: runtime.input,
       autoRun: runtime.autoRun,
@@ -411,7 +416,55 @@ export function LobbyChibi({
       }
     }
 
-    // Jump pad: spring onto the QR slab in a solved arc. Cloud ledge: every landing bounces back up high.
+    const play = stage.play;
+    const toy = toys.current;
+    const last = toy.turn;
+    const pressed = toy.pressed;
+    toy.pressed = false;
+    toy.turn = null;
+    if (play && grounded && now >= launchUntil.current && v.y < 1) {
+      const h = p.y - DECK_TOP;
+      const lift = landing(p.x - play.room[0], p.z - play.room[1], h - RISE, prevVy.current, toy.chair - now);
+      if (Math.abs(h) < 0.16 && Math.hypot(p.x - play.room[0] - DRUM.x, p.z - play.room[1] - DRUM.z) < DRUM.r) {
+        b.setLinvel({ x: -3.6, y: 10, z: -2.25 }, true);
+        launchUntil.current = now + 720;
+        runtime.bubble("🥁 BOING!");
+        play.sound("boing");
+        play.spawn("stars", p.x, p.y, p.z);
+      } else if (lift) {
+        const chair = lift === 10.5;
+        if (chair) toy.chair = now + 1200;
+
+        b.setLinvel({ x: chair ? 5.5 : v.x, y: lift, z: v.z }, true);
+        launchUntil.current = now + 160;
+        runtime.bubble(chair ? "🛋️ RECLINED!" : "🛋️ BOING!");
+        play.sound("boing");
+        play.spawn("stars", p.x, p.y, p.z);
+      } else if (Math.abs(h) < 0.16) {
+        toy.turn = orbit(p.x, p.z);
+        if (toy.turn) {
+          const velocity = b.linvel();
+          const moving = Math.hypot(ix, iz) > 0.05;
+          b.setLinvel(
+            { x: toy.turn.x + (moving ? velocity.x - (last?.x ?? 0) : 0), y: velocity.y, z: toy.turn.z + (moving ? velocity.z - (last?.z ?? 0) : 0) },
+            true,
+          );
+          if (now >= toy.spin) {
+            runtime.bubble("🎧 SPINNING!");
+            toy.spin = now + 4000;
+          }
+        }
+        toy.pressed = trigger(p.x, p.z, Infinity);
+        if (!pressed && trigger(p.x, p.z, now - play.fired)) {
+          play.fired = now;
+          runtime.bubble("🎉 BOOM!");
+          play.sound("pop");
+          play.sound("boing");
+          play.spawn("confetti", CANNON.x + 0.45, 1.8, CANNON.z + 0.4);
+        }
+      }
+    }
+    // Jump pad and cloud ledge retain their solved arcs.
     if (grounded && now >= launchUntil.current) {
       if (stage.pad && onJumpPad(p)) {
         const launch = padLaunch(new THREE.Vector3(p.x, p.y, p.z));

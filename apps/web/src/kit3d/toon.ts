@@ -14,6 +14,7 @@ const LIGHT = new THREE.Vector3(0.55, 1, 0.25).normalize();
 const COMMON_VERTEX = /* glsl */ `
   varying vec3 vColor;
   varying vec3 vNormalW;
+  varying float vDeckDistance;
   varying vec3 vLocal;
   varying vec3 vNormalL;
   varying vec3 vObj;
@@ -34,22 +35,28 @@ const COMMON_VERTEX = /* glsl */ `
     #endif
     vLocal = lp;
     vNormalL = normal;
+    vDeckDistance = abs((m * vec4(position,1.)).y - .24);
     vNormalW = normalize(transpose(inverse(mat3(m))) * normal);
     gl_Position = projectionMatrix * viewMatrix * m * vec4(position, 1.0);
   }
 `;
 
+export const sceneTimeUniform = { value: 0 };
 const TOON_BANDS = /* glsl */ `
   uniform vec3 uLight;
   vec3 toon(vec3 base, vec3 n) {
     // Colours above 1.0 are self-lit (fairy bulbs, glints): no banding.
-    if (max(base.r, max(base.g, base.b)) > 1.01) return base * 0.5;
+    if (max(base.r, max(base.g, base.b)) > 1.01) return base * 0.76;
     float d = dot(normalize(n), uLight);
     vec3 plum = vec3(0.42, 0.30, 0.55);
-    if (d > 0.82) return base * 1.04;
-    if (d > 0.18) return base;
-    if (d > -0.35) return mix(base * 0.84, base * plum * 1.35, 0.22);
-    return mix(base * 0.7, base * plum * 1.2, 0.32);
+    vec3 N = normalize(n);
+    vec3 eye = vec3(viewMatrix[0].z,viewMatrix[1].z,viewMatrix[2].z);
+    vec3 bounce = mix(vec3(1.,.65,.4),vec3(.66,.8,1.),N.y*.5+.5);
+    vec3 band = d>.68 ? vec3(1.04) : d>.05 ? vec3(.88) : plum*1.24;
+    float rim = pow(1.-clamp(dot(N,eye),0.,1.),3.)*smoothstep(-.4,.6,N.y);
+    float gloss = step(.976,dot(N,normalize(eye+uLight)));
+    float occlusion = mix(.15,1.,smoothstep(.0,.35,vDeckDistance)) * smoothstep(-1.,.2,N.y);
+    return base*(band+.1*bounce)*mix(.78,1.,occlusion)+vec3(1.,.69,.32)*(.16*rim+.16*gloss);
   }
 `;
 
@@ -61,6 +68,7 @@ export function makeToonMaterial(opts: { vertexColors?: boolean } = {}): THREE.S
     fragmentShader: /* glsl */ `
       varying vec3 vColor;
       varying vec3 vNormalW;
+  varying float vDeckDistance;
       ${TOON_BANDS}
       void main() {
         gl_FragColor = vec4(toon(vColor, vNormalW), 1.0);
@@ -90,6 +98,7 @@ export function makePropMaterial(mode: 0 | 1, base = 0): THREE.ShaderMaterial {
       varying vec3 vObj;
       varying vec3 vColor;
       varying vec3 vNormalW;
+  varying float vDeckDistance;
       varying vec3 vLocal;
       varying vec3 vNormalL;
       ${TOON_BANDS}
@@ -213,7 +222,7 @@ export function merge(parts: THREE.BufferGeometry[]): THREE.BufferGeometry {
 // ---------------------------------------------------------------------------
 
 /** Max bodies one rigid mesh can carry (uniform mat4 array length). */
-export const MAX_RIGID_BODIES = 8;
+export const MAX_RIGID_BODIES = 16;
 
 /** Shared per-body world matrices for a rigid mesh and its ink hull. */
 export function rigidBodiesUniform(): { value: THREE.Matrix4[] } {
@@ -237,16 +246,19 @@ export function makeRigidToonMaterial(bodies: { value: THREE.Matrix4[] }): THREE
       ${RIGID_HEAD}
       varying vec3 vColor;
       varying vec3 vNormalW;
+  varying float vDeckDistance;
       void main() {
         mat4 m = modelMatrix * uBodies[int(aBody + 0.5)];
         vColor = color;
-        vNormalW = normalize(transpose(inverse(mat3(m))) * normal);
+        vDeckDistance = abs((m * vec4(position,1.)).y - .24);
+    vNormalW = normalize(transpose(inverse(mat3(m))) * normal);
         gl_Position = projectionMatrix * viewMatrix * m * vec4(position, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
       varying vec3 vColor;
       varying vec3 vNormalW;
+  varying float vDeckDistance;
       ${TOON_BANDS}
       void main() {
         gl_FragColor = vec4(toon(vColor, vNormalW), 1.0);

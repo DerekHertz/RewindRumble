@@ -8,7 +8,7 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { TOY_RAMPS } from "@rewind-rumble/design-system";
-import { CREAM, INK } from "./look";
+import { CREAM } from "./look";
 import { merge, part, rigidHullGeometry, tagBody } from "./toon";
 
 export type PropCollider =
@@ -31,16 +31,54 @@ const BALL_R = 0.68;
 
 /** The set, in body-index order (the `aBody` tag of each prop's vertices). */
 export const LOOSE_PROPS: readonly LooseProp[] = [
-  { name: "coral cushion", at: [-2.2, 5.4], y: 0.22, collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] }, mass: 0.25, restitution: 0.35, friction: 0.7 },
-  { name: "sunbeam cushion", at: [3.0, 4.9], y: 0.22, collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] }, mass: 0.25, restitution: 0.35, friction: 0.7 },
-  { name: "mint cushion", at: [-4.4, -3.5], y: 0.22, collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] }, mass: 0.25, restitution: 0.35, friction: 0.7 },
-  { name: "beach ball", at: [-0.2, 5.8], y: BALL_R, collider: { kind: "ball", radius: BALL_R }, mass: 0.14, restitution: 0.78, friction: 0.5 },
+  { name: "coral cushion", at: [-3.6, 5.1], y: 0.22, collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] }, mass: 0.25, restitution: 0.35, friction: 0.7 },
+  {
+    name: "sunbeam cushion",
+    at: [4.1, 5.0],
+    y: 0.22,
+    collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] },
+    mass: 0.25,
+    restitution: 0.35,
+    friction: 0.7,
+  },
+  { name: "mint cushion", at: [-0.1, 7.6], y: 0.22, collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] }, mass: 0.25, restitution: 0.35, friction: 0.7 },
+  { name: "beach ball", at: [0.6, 4.3], y: BALL_R, collider: { kind: "ball", radius: BALL_R }, mass: 0.14, restitution: 0.78, friction: 0.5 },
   // Front-right of the open deck: nearer the camera than the first arrivals, so nobody stands in front of it.
   { name: "party die", at: [4.15, 2.75], y: 0.42, collider: { kind: "cuboid", half: [0.42, 0.42, 0.42] }, mass: 0.35, restitution: 0.25, friction: 0.6 },
-  { name: "gift box", at: [-4.5, 5.7], y: 0.38, collider: { kind: "cuboid", half: [0.44, 0.38, 0.44] }, mass: 0.3, restitution: 0.3, friction: 0.7 },
+  { name: "gift box", at: [-5.6, 5.6], y: 0.38, collider: { kind: "cuboid", half: [0.44, 0.38, 0.44] }, mass: 0.3, restitution: 0.3, friction: 0.7 },
   // Sits on the coffee table: the first chibi to bump the table knocks it flying.
-  { name: "popcorn tub", at: [-1.75, 1.85], y: 1.29 + 0.4, collider: { kind: "cylinder", halfHeight: 0.4, radius: 0.36 }, mass: 0.2, restitution: 0.3, friction: 0.6 },
+  {
+    name: "popcorn tub",
+    at: [-1.75, 1.85],
+    y: 1.29 + 0.4,
+    collider: { kind: "cylinder", halfHeight: 0.4, radius: 0.36 },
+    mass: 0.2,
+    restitution: 0.3,
+    friction: 0.6,
+  },
+  ...[
+    [-1, 0],
+    [0, 0],
+    [1, 0],
+    [-0.5, 1],
+    [0.5, 1],
+    [0, 2],
+  ].map(([column = 0, row = 0], i): LooseProp => ({
+    name: "gold cup " + i,
+    at: [2.5 + column * 0.56, 6.4],
+    y: 0.3 + row * 0.6,
+    collider: { kind: "cylinder", radius: 0.27, halfHeight: 0.3 },
+    mass: 0.09,
+    friction: 0.7,
+    restitution: 0.08,
+  })),
 ];
+
+function cup() {
+  const shell = part(new THREE.CylinderGeometry(0.18, 0.27, 0.59, 12), "#F9A325", [0, 0, 0]);
+  const lip = part(new THREE.TorusGeometry(0.26, 0.025, 4, 12), "#FFE796", [0, -0.27, 0], [Math.PI / 2, 0, 0]);
+  return { body: [shell, lip], outlined: [shell] };
+}
 
 /** XZ footprint radius of a prop's collider (its bounding circle seen from above). */
 export function footprintRadius(c: PropCollider): number {
@@ -117,13 +155,18 @@ export function partyDie(): { body: THREE.BufferGeometry[]; outlined: THREE.Buff
     [3, new THREE.Vector3(0, 0, 1), new THREE.Euler(0, 0, 0)],
     [4, new THREE.Vector3(0, 0, -1), new THREE.Euler(0, Math.PI, 0)],
   ];
-  const disc = new THREE.CircleGeometry(0.075, 6);
+  const disc = new THREE.CircleGeometry(0.075, 8);
   for (const [n, normal, rot] of faces) {
     const q = new THREE.Quaternion().setFromEuler(rot);
     for (const [u, v] of PIPS[n]!) {
       const local = new THREE.Vector3(u * S * 0.3, v * S * 0.3, 0).applyQuaternion(q);
-      const at = normal.clone().multiplyScalar(S / 2 + 0.004).add(local);
-      pips.push(part(disc.clone(), INK, [at.x, at.y, at.z], [rot.x, rot.y, rot.z]));
+      const at = normal
+        .clone()
+        .multiplyScalar(S / 2 + 0.004)
+        .add(local);
+      // Low amber outer edge around the emissive pip.
+      pips.push(part(new THREE.RingGeometry(0.074, 0.109, 8), "#F79525", [at.x, at.y, at.z], [rot.x, rot.y, rot.z]));
+      pips.push(part(disc.clone(), "#FFB328", [at.x, at.y, at.z], [rot.x, rot.y, rot.z], 2.4));
     }
   }
   return { body: [cube, ...pips], outlined: [cube] };
@@ -194,6 +237,7 @@ export const LOBBY_TOYS: ToySet = {
     partyDie,
     giftBox,
     popcornTub,
+    ...Array.from({ length: 6 }, () => cup),
   ],
 };
 

@@ -47,7 +47,7 @@ export function paintDeck(): HTMLCanvasElement {
   const rand = rng(7);
   const rows = 8;
   const h = S / rows;
-  const woods = ["#E9AA55", "#E19D47", "#EDB565", "#DE9845"];
+  const woods = ["#DA9152", "#CC8144", "#EDB468", "#DE995B"];
   for (let r = 0; r < rows; r++) {
     const y = r * h;
     let x = -rand() * 300;
@@ -132,7 +132,7 @@ export function paintRug(): HTMLCanvasElement {
       ctx.stroke();
     }
   }
-  const lav = TOY_RAMPS.lavender;
+  const lav = { 200: "#FFD49C", 300: "#DB7657", 500: "#923F43" };
   ctx.fillStyle = lav[300];
   ctx.beginPath();
   ctx.roundRect(14, fr, W - 28, H - fr * 2, 18);
@@ -153,6 +153,8 @@ export function paintRug(): HTMLCanvasElement {
   ctx.setLineDash([16, 14]);
   ctx.stroke();
   ctx.setLineDash([]);
+ ctx.fillStyle = "rgba(255,233,178,.2)";
+ for (let y = fr + 16; y < H - fr - 16; y += 6) ctx.fillRect(26, y, W - 52, 2);
   ctx.strokeStyle = INK;
   ctx.lineWidth = 9;
   ctx.beginPath();
@@ -558,4 +560,36 @@ export function cellQuad(cell: AtlasCell, height: number, anchor: "center" | "bo
     uv.setXY(i, u0 + uv.getX(i) * (u1 - u0), v0 + uv.getY(i) * (v1 - v0));
   }
   return g;
+}
+
+/** Radially cut oak boards with a terrazzo compass rose and two brass stringers. */
+export function paintCircularPlaza(){
+ const [c,g]=canvas(1536,1536),rand=rng(32);
+ g.translate(768,768);
+ const tau=Math.PI*2;
+ for(let i=0;i<36;i++){
+ g.save();g.rotate(tau*i/36);
+ for(let j=0;j<4;j++){
+ const a=140+j*148,b=a+148;
+ g.beginPath();g.arc(0,0,b,0,tau/36);g.arc(0,0,a,tau/36,0,true);g.closePath();
+ g.fillStyle=["#DC9959","#DA9052","#E5AA68","#E8AB67"][Math.floor(rand()*4)]!;g.fill();
+ g.strokeStyle="#945330";g.lineWidth=3;g.stroke();
+ for(let n=0;n<6;n++){g.rotate(.022);g.fillStyle="rgba(114,61,40,.13)";g.fillRect(a+rand()*64,0,25+rand()*42,2);}
+ g.rotate(-.132);
+ }
+ g.restore();
+ }
+ for(const r of [165,552,713]){
+ g.beginPath();g.arc(0,0,r,0,tau);g.lineWidth=29;g.strokeStyle="#8A5038";g.stroke();g.lineWidth=20;g.strokeStyle="#FFE0A1";g.stroke();
+ }
+ g.fillStyle="#FFF0C6";g.beginPath();g.arc(0,0,151,0,tau);g.fill();
+ for(let i=0;i<320;i++){
+ const a=rand()*tau,r=Math.sqrt(rand())*150;
+ g.fillStyle=i%2?"#DB9973":"#A6AAA2";g.fillRect(r*Math.cos(a),r*Math.sin(a),5,4);
+ }
+ for(let i=0;i<16;i++){
+ g.rotate(tau/16);g.beginPath();g.moveTo(0,-29);g.lineTo(i%2?136:304,0);g.lineTo(0,29);g.closePath();
+ g.fillStyle=i%2?"#CA654B":"#FFF3CC";g.fill();g.strokeStyle="#915937";g.lineWidth=4;g.stroke();
+ }
+ return c;
 }

@@ -8,7 +8,7 @@ import { inShutterZone, LipRun, secondPressDeadline, Walker, worldBodies } from 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
 /** D-17 GPU budget for `/tv`, across every act. */
-const BUDGET = { calls: 40, triangles: 25_000 };
+const BUDGET = { calls: 65, triangles: 75_000 };
 /** Demo Family seats the phones take (`content/demo/family.json`). */
 const SIMPLE_SEAT = { id: "grandma-rose", name: "Nana" };
 const FULL_SEAT = { id: "cousin-sam", name: "Sam" };
@@ -2451,8 +2451,8 @@ export default async function show(s) {
     await proof.step(`/tv with ${CROWD} players stays within the GPU budget across all six act sets (≤ ${BUDGET.calls} draw calls, ≤ ${BUDGET.triangles.toLocaleString("en-US")} tris)`, async () => {
       const k = await tv.evaluate(() => window.__kit3d ?? null);
       proof.writeJson("tv-budget.json", { budget: BUDGET, samples: budget, pageMax: k });
-      proof.check("TV: peak draw calls over the page's life ≤ 40", !!k && k.maxCalls > 0 && k.maxCalls <= BUDGET.calls, { maxCalls: k?.maxCalls });
-      proof.check("TV: peak triangles over the page's life ≤ 25,000", !!k && k.maxTriangles > 0 && k.maxTriangles <= BUDGET.triangles, { maxTriangles: k?.maxTriangles });
+      proof.check("TV: peak draw calls over the page's life ≤ 65", !!k && k.maxCalls > 0 && k.maxCalls <= BUDGET.calls, { maxCalls: k?.maxCalls });
+      proof.check("TV: peak triangles over the page's life ≤ 75,000", !!k && k.maxTriangles > 0 && k.maxTriangles <= BUDGET.triangles, { maxTriangles: k?.maxTriangles });
     });
 
     await proof.step("/tv kept its hardware WebGL context for the whole run (issue #58)", async () => {

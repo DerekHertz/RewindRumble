@@ -796,6 +796,8 @@ describe("the tests step the live collider build (PR #66 review)", () => {
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => line && !line.startsWith("//"));
+    expect(src).toContain("<LobbyIslandBody");
+    expect(src).toContain("lobbyIslandColliders(deck, def.ledge)");
     expect(code).toEqual([
       "function IslandBody({ def, deck }: { def: SetDef; deck: DeckLayout }) {",
       'const colliders = useMemo(() => islandColliders(def.id === "lobby", deck, def.ledge), [def, deck]);',
@@ -1003,4 +1005,90 @@ describe("a deck-tier change never traps a standing chibi (#99 fix rounds 1-2)",
     expect(at().y).toBeCloseTo(DECK_TOP, 1);
     world.free();
   });
+});
+
+import * as THREE from "three";
+import { lobbyIslandColliders, SLOPE_FRICTION } from "../../kit3d/lobbyIslandColliders";
+
+describe("D-32 physical routes", () => {
+  function route(x: number, z: number, y = DECK_TOP + 0.03) {
+    const shapes = lobbyIslandColliders(BASE_DECK, SET_DEFS.lobby.ledge);
+    const body = lobbyWorld(x, y, z, shapes.boxes);
+    for (const { args, position } of shapes.discs)
+      body.world.createCollider(
+        R.ColliderDesc.cylinder(...args)
+          .setTranslation(...position)
+          .setFriction(0.8),
+        body.ground,
+      );
+    for (const { args, position, rotation } of shapes.slopes) {
+      const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(...rotation));
+      body.world.createCollider(
+        R.ColliderDesc.cuboid(...args)
+          .setTranslation(...position)
+          .setRotation(q)
+          .setFriction(SLOPE_FRICTION),
+        body.ground,
+      );
+    }
+    return body;
+  }
+  it("stays put when idle on the middle of the stairs", () => {
+    const { world, run, at } = route(0.8, -0.78, DECK_TOP + 0.75);
+    try {
+      const start = at();
+      run(1000, null);
+      const drift = moved(start, at());
+      console.info("Mid-stair idle drift over 1000 ms:", drift);
+      expect(drift).toBeLessThan(0.05);
+    } finally {
+      world.free();
+    }
+  });
+
+  it("stops after releasing Down from the veranda", () => {
+    const { world, run, at } = route(-1.41, -1.24, DECK_TOP + 1.35);
+    try {
+      run(250, { x: Math.SQRT1_2, z: Math.SQRT1_2 });
+      run(450, null);
+      const start = at();
+      run(700, null);
+      const drift = moved(start, at());
+      console.info("Release drift over 700 ms:", drift);
+      expect(drift).toBeLessThan(0.2);
+    } finally {
+      world.free();
+    }
+  });
+
+  it("walks all six stairs without jumping", () => {
+    const { world, run, at } = route(2.55, -0.78);
+    try {
+      run(3000, { x: -1, z: 0 });
+      expect(at().x).toBeLessThan(-0.9);
+      expect(at().y).toBeCloseTo(DECK_TOP + 1.35, 1);
+    } finally {
+      world.free();
+    }
+  });
+  it("crosses the arched bridge onto the launch pier", () => {
+    const { world, run, at } = route(2, -2);
+    try {
+      run(800, { x: Math.SQRT1_2, z: -Math.SQRT1_2 });
+      expect(at().x).toBeGreaterThan(3.35);
+      expect(at().y).toBeGreaterThan(DECK_TOP - 0.04);
+    } finally {
+      world.free();
+    }
+  });
+  for (const z of [-3.1, 1.5])
+    it("slides behind lounge furniture at " + z, () => {
+      const { world, run, at } = route(-5.99, z, DECK_TOP + 1.4);
+      try {
+        run(380, { x: 0.28, z: 0.95 });
+        expect(at().z).toBeGreaterThan(z + 0.7);
+      } finally {
+        world.free();
+      }
+    });
 });

@@ -242,9 +242,9 @@ export const LEDGE_BOB = 0.03;
 export const LEDGE_OUTLINE_PX = 2.6;
 /**
  * World units per screen pixel at the smallest TV the lobby supports (640 × 640) on the grand deck tier, its
- * widest view (`Clouds.test.ts` pins it against the real tier cameras): the ink outline is drawn widest there.
+ * widest view. The 20.8 lobby camera needs 0.072314 units/px, rounded up for the ink clearance bound.
  */
-export const LEDGE_MAX_WORLD_PER_PX = 0.07;
+export const LEDGE_MAX_WORLD_PER_PX = 0.073;
 
 /** Puffs of the walkable foreground cloud: a `hx` × `hz` footprint whose crown sits at y = 0. */
 export function ledgePuffs(hx: number, hz: number): Puff[] {

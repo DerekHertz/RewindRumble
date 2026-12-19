@@ -131,7 +131,7 @@ export interface SetDef {
 }
 
 const LOBBY_CAMERA = (() => {
-  const t = RIGHT.clone().multiplyScalar(5.6).addScaledVector(UP, 2.2);
+  const t = RIGHT.clone().multiplyScalar(4.8).addScaledVector(UP, 1.8);
   return [t.x, t.y, t.z] as const;
 })();
 /** Acts shift the island a unit further left so its right corner clears the act card (D-22). */
@@ -976,7 +976,7 @@ export const SET_DEFS: Record<StageSetId, SetDef> = {
     textSpot: xz(-1.5, -1.0),
     ledge: CLOUD_LEDGE,
     pad: true,
-    camera: { target: LOBBY_CAMERA, viewHeight: 19.5 },
+    camera: { target: LOBBY_CAMERA, viewHeight: 20.8 },
   },
   act1_receipts: {
     id: "act1_receipts",
