@@ -60,7 +60,7 @@ export interface ActModule<P extends ActPhase = ActPhase> {
   playFocus?: (props: Omit<PlayActProps<P>, "sendShow" | "simpleMode" | "snapshot">) => boolean;
   RevealBar?: ComponentType<PlayActProps<P>>;
   /**
-   * This seat's own line on a reveal (e.g. Act 3's "It was Aunt Maya!"). The phone is on the Chaos Controller
+   * This seat's own line on a reveal (e.g. Act 4's "It was Aunt Maya!"). The phone is on the Chaos Controller
    * then, so the shell's status banner says it in place of the generic "Answer's on the TV!".
    */
   revealLine?: (show: Extract<ShowStateSnapshot, { phase: P }>, seatId: string) => string | null;
@@ -73,8 +73,8 @@ export interface ActModule<P extends ActPhase = ActPhase> {
 export const ACT_TITLES: Record<ActPhase, string> = {
   act1_receipts: "Act 1 · Receipts!",
   act2_freeze_frame: "Act 2 · Freeze Frame!",
-  act3_hot_seat: "Act 3 · Hot Seat!",
-  act4_save_2026: "Act 4 · Save 2026!",
+  act4_save_2026: "Act 3 · Save 2026!",
+  act3_hot_seat: "Act 4 · Hot Seat!",
   act5_wrapped_bingo: "Act 5 · 2026 Goal Bingo!",
   finale_awards: "Finale · The 2026 Wrapped Awards!",
 };

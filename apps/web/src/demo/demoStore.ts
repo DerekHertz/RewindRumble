@@ -26,6 +26,7 @@ import type {
   UpdateAvatarRequest,
   UpsertSurveyAnswerRequest,
 } from "@rewind-rumble/protocol";
+import { parseNickname } from "@rewind-rumble/protocol";
 import demoFamily from "../../../../content/demo/family.json";
 import { ApiError, type ApiClient, type GmSettingsRequest, type ParseChatInput, type UploadMediaInput } from "../api/client";
 import { answerProblem, normalizeAnswer, pruneAnswers, surveyPreset, SurveyRuleError, validateQuestions } from "../lib/survey";
@@ -307,6 +308,7 @@ export class DemoStore {
       myMedia: this.state.media.filter((m) => m.memberId === member.id),
       myPrompts: this.state.prompts.filter((p) => p.memberId === member.id),
       familyChoices: this.state.members.map((m) => ({ id: m.id, name: m.name })),
+      importedHotSeatRounds: 0,
       surveyQuestions: this.state.surveyQuestions,
       mySurveyAnswers: this.state.surveyAnswers.filter((a) => a.memberId === member.id),
       myFeudBoards: this.feud.mine(member.id),
@@ -318,6 +320,11 @@ export class DemoStore {
   updateAvatar(token: string, req: UpdateAvatarRequest): FamilyMember {
     const member = this.memberForToken(token);
     if (!isColor(req.bodyColor) || !isHat(req.hat)) throw new ApiError(400, "invalid_avatar", "Invalid avatar");
+    if (req.nickname !== undefined) {
+      const nickname = parseNickname(req.nickname);
+      if (nickname === null) throw new ApiError(400, "invalid_name", "Use up to 30 characters without control characters.");
+      member.nickname = nickname || undefined;
+    }
     member.avatar = {
       ...member.avatar,
       bodyColor: req.bodyColor,

@@ -6,6 +6,34 @@ import { formatBytes, formatTimestamp } from "../../lib/format";
 import { FreezeFramePicker } from "./FreezeFramePicker";
 import type { GmPanelProps } from "./RosterPanel";
 
+type MediaCandidate = Pick<SubmissionItem, "status" | "assignedAct" | "kind" | "freezeAtSec">;
+type PromptCandidate = Pick<PromptSubmission, "status" | "assignedAct">;
+const RECEIPTS_CAP = 5;
+const FREEZE_CAP = 3;
+const PLAYS = "▶ Plays tonight";
+
+/** Classify the full lineup before the GM filters it or switches tabs. */
+export function moderationPlan(media: MediaCandidate[], prompts: PromptCandidate[]) {
+  const eligible = media.filter((m) => m.status !== "rejected");
+  const freeze = eligible.filter((m) => m.kind === "video" &&
+    (m.assignedAct === "freeze-frame" || (m.assignedAct === "unassigned" && m.freezeAtSec != null)));
+  const receipts = [
+    ...eligible.filter((m) => m.assignedAct === "receipts"),
+    ...eligible.filter((m) => m.assignedAct === "unassigned" && !freeze.includes(m)),
+    ...prompts.filter((p) => p.status !== "rejected" && (p.assignedAct === "receipts" || p.assignedAct === "unassigned")),
+  ];
+  const labels = new Map<PromptCandidate, string>();
+  const mark = (items: PromptCandidate[], cap: number) =>
+    items.forEach((item, i) => labels.set(item, i < cap ? PLAYS : "Over cap — won't play"));
+  mark(receipts, RECEIPTS_CAP);
+  mark(freeze, FREEZE_CAP);
+  return { receipts, freeze, label: (item: PromptCandidate) => labels.get(item) };
+}
+
+function PlayBadge({ label }: { label?: string }) {
+  return label ? <ToyBadge variant={label === PLAYS ? "mint" : "neutral"}>{label}</ToyBadge> : null;
+}
+
 export const ACTS: Array<{ id: AssignedAct; label: string; emoji: string }> = [
   { id: "unassigned", label: "Unassigned", emoji: "📥" },
   { id: "receipts", label: "Receipts", emoji: "🧾" },
@@ -55,6 +83,7 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
     [status, act],
   );
 
+  const { receipts, freeze, label } = moderationPlan(overview.media, overview.prompts);
   const media = useMemo(() => overview.media.filter(matches), [overview.media, matches]);
   const prompts = useMemo(() => overview.prompts.filter(matches), [overview.prompts, matches]);
   const source = tab === "media" ? overview.media : overview.prompts;
@@ -140,6 +169,10 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
         </button>
       </div>
 
+      <div className="rr-row rr-wrap">
+        <ToyBadge variant="sky">Act 1 Receipts: {receipts.length} eligible / {RECEIPTS_CAP} max</ToyBadge>
+        <ToyBadge variant="sky">Act 2 Freeze Frame: {freeze.length} eligible / {FREEZE_CAP} max</ToyBadge>
+      </div>
       <div className="rr-filters">
         <div className="rr-chips" role="radiogroup" aria-label="Filter by status">
           {(["pending", "approved", "rejected", "all"] as StatusFilter[]).map((s) => (
@@ -172,6 +205,7 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
               <MediaCard
                 key={item.id}
                 item={item}
+                playLabel={label(item)}
                 src={api.gm.mediaFileUrl(item)}
                 hidden={blind && !peeked.has(item.id)}
                 blind={blind}
@@ -192,6 +226,7 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
               <ToyCard key={p.id} padding="sm" className="rr-mod-card">
                 <div className="rr-row rr-wrap">
                   <ToyBadge variant="neutral">{PROMPT_LABEL[p.category]}</ToyBadge>
+                  <PlayBadge label={label(p)} />
                   <ToyBadge variant={STATUS_VARIANT[p.status]}>{p.status}</ToyBadge>
                 </div>
                 <p className="rr-hint">from {p.memberName}</p>
@@ -272,6 +307,7 @@ function ModerationActions({
 }
 
 function MediaCard({
+  playLabel,
   item,
   src,
   hidden,
@@ -280,6 +316,7 @@ function MediaCard({
   onUpdate,
   onDelete,
 }: {
+  playLabel?: string;
   item: SubmissionItem;
   src: string;
   hidden: boolean;
@@ -305,6 +342,7 @@ function MediaCard({
       </div>
       <div className="rr-row rr-wrap">
         <ToyBadge variant={item.kind === "video" ? "lavender" : "sky"}>{item.kind === "video" ? "🎬 Video" : "📷 Photo"}</ToyBadge>
+        <PlayBadge label={playLabel} />
         <ToyBadge variant={STATUS_VARIANT[item.status]}>{item.status}</ToyBadge>
         {item.assignedAct !== "unassigned" ? (
           <ToyBadge variant="neutral">{ACTS.find((a) => a.id === item.assignedAct)?.emoji} {ACTS.find((a) => a.id === item.assignedAct)?.label}</ToyBadge>

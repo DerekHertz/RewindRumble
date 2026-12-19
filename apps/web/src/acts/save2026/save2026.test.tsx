@@ -192,7 +192,7 @@ const tvAsContract: ComponentType<ContractTvActProps> = save2026Module.TvStage;
 const playAsContract: ComponentType<ContractPlayActProps> = save2026Module.PlayView;
 
 describe("save2026Module", () => {
-  it("registers the Act 4 phase with both views", () => {
+  it("registers the Act 3 phase with both views", () => {
     expect(tvAsContract).toBe(Save2026TvStage);
     expect(playAsContract).toBe(Save2026PlayView);
     expect(save2026Module.phase).toBe("act4_save_2026");
@@ -1180,7 +1180,7 @@ describe("Save2026TvStage", () => {
   it("intro (#112, DER-78): the Sync Squads How to Play steps, with a tiny picture", () => {
     const html = tv(show("intro"));
     expect(html).toContain('data-howto="act4_save_2026"');
-    expect(html).toContain("Act 4 — Save 2026 (Sync Squads)");
+    expect(html).toContain("Act 3 — Save 2026 (Sync Squads)");
     expect(html).toContain("Find your squad on TV");
     expect(html).toContain("Act TOGETHER!");
     expect(html).toContain(INTRO_PICTURE);

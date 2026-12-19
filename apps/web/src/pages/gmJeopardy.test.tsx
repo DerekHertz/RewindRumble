@@ -52,14 +52,14 @@ const btn = (html: string, testId: string) => html.match(new RegExp(`<button[^>]
 const testIds = (view: JeopardyPublicState) => jeopardyHostButtons(asShow(jeopardyVoteShow(view)), view).map((b) => b.testId);
 
 describe("DER-77 GM pacing around Personal Jeopardy", () => {
-  it("REVEAL reads END JEOPARDY on the open board; the board's reveal finishes Act 3", () => {
+  it("REVEAL reads END JEOPARDY on the open board; the board's reveal finishes Act 4", () => {
     const open = asShow(jeopardyVoteShow(jeopardyView()));
     expect(jeopardyOf(open)?.phase).toBe("board");
     expect(paceButtons(open)[0]).toMatchObject({ id: "reveal", label: "🏁 END JEOPARDY", msg: { type: "show-reveal", expectVersion: 7 } });
     const done = jeopardyRevealShow(jeopardyView({ phase: "done" }));
-    expect(paceButtons(asShow({ ...done, totalRounds: 11 }))[0]).toMatchObject({ id: "next", label: "🏁 FINISH ACT 3 →", msg: { type: "show-next", expectVersion: 7 } });
+    expect(paceButtons(asShow({ ...done, totalRounds: 11 }))[0]).toMatchObject({ id: "next", label: "🏁 FINISH ACT 4 →", msg: { type: "show-next", expectVersion: 7 } });
     const counting = { ...done, totalRounds: 11, advanceTimer: { totalMs: 7000, remainingMs: 4000, paused: false } };
-    expect(paceButtons(asShow(counting))[0].label).toBe("🏁 FINISH ACT 3 NOW →");
+    expect(paceButtons(asShow(counting))[0].label).toBe("🏁 FINISH ACT 4 NOW →");
     expect(jeopardyOf(asShow(feudVoteShow(feudView())))).toBeNull();
   });
 });
@@ -129,11 +129,11 @@ describe("DER-77 GM Jeopardy host panel", () => {
     expect(jeopardyHostLine(view, nameOf)).toMatch(/^Rebound! Jess answers for Team Coral/);
   });
 
-  it("revealed: Back to Board or Finish Act 3", () => {
+  it("revealed: Back to Board or Finish Act 4", () => {
     const view = jeopardyView({ phase: "revealed", active: JEOPARDY_ACTIVE_QUOTE, revealedAnswer: "Pops", lastResult: { winnerTeam: "coral", seatId: "m-jess", value: 200 }, cluesLeft: 11 });
     const p = panel(view);
     expect(btn(p.html, "gm-jeopardy-back")).toContain("Back to Board");
-    expect(btn(p.html, "gm-jeopardy-finish")).toContain("🏁 Finish Act 3");
+    expect(btn(p.html, "gm-jeopardy-finish")).toContain("🏁 Finish Act 4");
     p.tap("gm-jeopardy-back");
     p.tap("gm-jeopardy-finish");
     expect(p.sent).toEqual([

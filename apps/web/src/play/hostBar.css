@@ -28,7 +28,7 @@
   align-items: stretch;
 }
 
-/* PR #164: long pacing labels ("🏁 FINISH ACT 3 NOW →") wrap onto a second line at 360px instead of clipping. */
+/* PR #164: long pacing labels ("🏁 FINISH ACT 4 NOW →") wrap onto a second line at 360px instead of clipping. */
 .rr-hostbar-primary {
   min-height: var(--rr-tap-min);
   min-width: 0;

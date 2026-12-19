@@ -92,7 +92,7 @@ function jeopardyPlay(view: JeopardyPublicState, seatId: string, subject: { roun
   const sent: ShowRoomClientMessage[] = [];
   const show = jeopardyVoteShow(view) as HotSeatOpenShow;
   const tree = JeopardyPlay({ show, jeopardy: view, subject, snapshot: makeSnapshot(show), seatId, simpleMode: false, acceptedRoundId: null, sendShow: (m) => void sent.push(m as ShowRoomClientMessage) });
-  return { html: renderToStaticMarkup(tree), button: buttonOf(tree, "hotseat-jeopardy-buzzer"), sent };
+  return { tree, html: renderToStaticMarkup(tree), button: buttonOf(tree, "hotseat-jeopardy-buzzer"), sent };
 }
 
 const cueOf = (view: JeopardyPublicState, roundId = JEOPARDY_PROMPT.roundId) => ({ roundId, view });
@@ -282,6 +282,20 @@ describe("DER-77 Personal Jeopardy on the TV", () => {
 
 describe("DER-77 Personal Jeopardy on the phone", () => {
   afterEach(() => clearJeopardySubject());
+
+  it("names the picker on TV and gives only their phone playable squares", () => {
+    const view = jeopardyView({ pickingSeatId: "m-derek" });
+    view.categories[0].clues[0].solved = true;
+    expect(tv(jeopardyVoteShow(view))).toContain("Derek (Team Gold)");
+    const mine = jeopardyPlay(view, "m-derek");
+    expect(mine.html).toContain("Your pick!");
+    expect(buttonOf(mine.tree, "jp-pick-0-0")?.props.disabled).toBe(true);
+    buttonOf(mine.tree, "jp-pick-0-1")!.props.onClick();
+    expect(mine.sent).toEqual([{ type: "show-jeopardy-player-pick", roundId: JEOPARDY_PROMPT.roundId, category: 0, row: 1 }]);
+    const other = jeopardyPlay(view, "m-nana");
+    expect(other.html).toContain("Derek is picking from the board");
+    expect(other.html).not.toContain("jp-pick-");
+  });
 
   it("the open round mounts the Jeopardy card; board phase says who is picking", () => {
     const html = play(jeopardyVoteShow(jeopardyView({ pickingTeam: "coral" })), "m-nana");

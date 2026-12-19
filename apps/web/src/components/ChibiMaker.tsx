@@ -5,6 +5,7 @@
  */
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { ArcadeButton, TOY_COLORS, ToastBanner, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
+import { parseNickname, type UpdateAvatarRequest } from "@rewind-rumble/protocol";
 import type { ChibiHairColorId, ChibiHairStyleId, ChibiSkinId, FamilyMember, ToyColorId, ToyHatId } from "@rewind-rumble/protocol";
 import { friendlyError, withVersion, type SubmitApi } from "../api/client";
 import { clampCrop, DEFAULT_CROP, downscaleImage, drawFacePlate, loadImage, MAX_ZOOM, MIN_ZOOM, type CropCenter } from "../lib/toyFace";
@@ -138,6 +139,11 @@ function TilePicker<T extends string>({
 
 const HAIR_TILES = HAIR_STYLE_IDS.map((id) => ({ id, ...HAIR_STYLE_OPTIONS[id] }));
 
+export function avatarRequest(avatar: UpdateAvatarRequest, raw: string): UpdateAvatarRequest | null {
+  const nickname = parseNickname(raw);
+  return nickname === null ? null : { ...avatar, nickname };
+}
+
 export function ChibiMaker({ token, api, member, onSaved }: ChibiMakerProps) {
   const { play } = useArcadeSfx();
   // Older saves have no chibi fields: start from the same stable default the TV shows for this member.
@@ -154,6 +160,7 @@ export function ChibiMaker({ token, api, member, onSaved }: ChibiMakerProps) {
   const [bounceKey, setBounceKey] = useState(0);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<{ tone: "success" | "error"; title: string; description?: string } | null>(null);
+  const [nickname, setNickname] = useState(member.nickname ?? "");
   const [dirty, setDirty] = useState(false);
   const [savedOnce, setSavedOnce] = useState(false);
   const [selfieBust, setSelfieBust] = useState(0);
@@ -271,23 +278,29 @@ export function ChibiMaker({ token, api, member, onSaved }: ChibiMakerProps) {
     setDirty(true);
   };
 
+  const request = avatarRequest(
+    {
+      bodyColor: color,
+      hat,
+      skinTone: skin,
+      hairStyle,
+      hairColor,
+      cropCenter: img ? { x: round3(crop.x), y: round3(crop.y), zoom: round3(crop.zoom) } : undefined,
+    },
+    nickname,
+  );
+
   const save = async () => {
+    if (!request) return;
     setSaving(true);
     setToast(null);
     try {
-      let updated = member;
       if (pendingFile) {
         const blob = await downscaleImage(pendingFile);
-        updated = await api.uploadSelfie(token, blob, "selfie.jpg");
+        await api.uploadSelfie(token, blob, "selfie.jpg");
       }
-      updated = await api.updateAvatar(token, {
-        bodyColor: color,
-        hat,
-        skinTone: skin,
-        hairStyle,
-        hairColor,
-        cropCenter: img ? { x: round3(crop.x), y: round3(crop.y), zoom: round3(crop.zoom) } : undefined,
-      });
+      const updated = await api.updateAvatar(token, request);
+      setNickname(updated.nickname ?? "");
       if (pendingFile) {
         setPendingFile(null);
         setLocalUrl(null);
@@ -315,6 +328,23 @@ export function ChibiMaker({ token, api, member, onSaved }: ChibiMakerProps) {
       </ToyCard>
 
       <div className="rr-maker-controls">
+        <label>
+          Nickname on TV (optional)
+          <input
+            className="rr-input"
+            type="text"
+            data-testid="chibi-nickname"
+            placeholder={member.name}
+            value={nickname}
+            disabled={saving}
+            aria-invalid={!request}
+            onChange={(event) => {
+              setNickname(event.target.value);
+              setDirty(true);
+            }}
+          />
+        </label>
+        {!request && <p role="alert">Use up to 30 characters without control characters.</p>}
         <section aria-labelledby="selfie-h">
           <h3 id="selfie-h" className="rr-h3">
             1. Your face
@@ -439,7 +469,7 @@ export function ChibiMaker({ token, api, member, onSaved }: ChibiMakerProps) {
 
         {toast ? <ToastBanner tone={toast.tone} title={toast.title} description={toast.description} /> : null}
 
-        <ArcadeButton variant="mint" size="xl" fullWidth disabled={saving} onClick={save}>
+        <ArcadeButton variant="mint" size="xl" fullWidth disabled={saving || !request} onClick={save}>
           {saving ? "Saving your toy…" : savedOnce && !dirty ? "✅ Saved! (tap to save again)" : "💾 Save My Toy"}
         </ArcadeButton>
       </div>

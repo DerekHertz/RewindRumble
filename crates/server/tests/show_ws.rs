@@ -568,7 +568,7 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
     }
     assert_eq!(
         phases,
-        ["act1_receipts", "act2_freeze_frame", "act3_hot_seat", "act4_save_2026", "act5_wrapped_bingo", "finale_awards", "lobby"]
+        ["act1_receipts", "act2_freeze_frame", "act4_save_2026", "act3_hot_seat", "act5_wrapped_bingo", "finale_awards", "lobby"]
     );
     for st in ["intro", "prompt", "reveal", "frozen", "unfrozen_reveal", "vote", "stage1_switchboard", "stage2_vault_launch", "launched", "goal_guess", "goal_guess_reveal", "bingo_spotlight", "podium", "idle"] {
         assert!(steps.contains(st), "never saw step {st}: {steps:?}");
@@ -1588,7 +1588,7 @@ async fn d112_a_joining_phone_is_dealt_in_and_gm_cues_name_the_squads() {
     assert!(q["members"].as_array().unwrap().iter().any(|m| m["seatId"] == "grandpa-hal"), "Hal is dealt in: {q}");
     let mut gm2 = Client::connect(s.gm, "/ws/gm").await;
     let cues = gm2.recv_type("show-host-cues").await;
-    assert!(cues["cues"]["note"].as_str().is_some_and(|n| n.contains("Hal")), "{cues}");
+    assert!(cues["cues"]["note"].as_str().is_some_and(|n| n.to_ascii_lowercase().contains("pops")), "{cues}");
     tv.drain();
     hal.drain();
     rose.drain();

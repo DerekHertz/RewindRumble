@@ -281,7 +281,7 @@ async fn full_room_flow_over_real_websockets() {
     assert_eq!(recv_type(&mut p1, "error").await["code"], "unknown_member");
     send(&mut p1, json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
     let a = recv_type(&mut p1, "seat-assigned").await;
-    assert_eq!(a, json!({"type": "seat-assigned", "memberId": "grandma-rose", "name": "Grandma Rose", "isGuest": false}));
+    assert_eq!(a, json!({"type": "seat-assigned", "memberId": "grandma-rose", "name": "Nana", "isGuest": false}));
     let room = snapshot_where(&mut tv, |r| connected(r, "grandma-rose")).await;
     let g = player(&room, "grandma-rose").unwrap();
     assert_eq!(g["avatar"]["hat"], "crown", "saved avatar is preserved");
@@ -347,7 +347,7 @@ async fn full_room_flow_over_real_websockets() {
     // Toot cooldown: once OK, then rejected only to the caller.
     send(&mut p1b, json!({"type": "emote", "kind": "toot"})).await;
     let e = recv_type(&mut tv, "player-emote").await;
-    assert_eq!(e, json!({"type": "player-emote", "memberId": "grandma-rose", "name": "Grandma Rose", "kind": "toot", "cooldownMs": 3000}));
+    assert_eq!(e, json!({"type": "player-emote", "memberId": "grandma-rose", "name": "Nana", "kind": "toot", "cooldownMs": 3000}));
     assert_eq!(recv_type(&mut p1b, "player-emote").await["kind"], "toot");
     send(&mut p1b, json!({"type": "emote", "kind": "toot"})).await;
     let r = recv_event(&mut p1b).await;

@@ -13,11 +13,11 @@ import { producerAtVersion, roundChip } from "./feud.mjs";
 const LAPTOP = { viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 };
 /** The brief's smallest phone. */
 const PHONE = { viewport: { width: 360, height: 640 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
-const HOST_SEAT = { id: "grandma-rose", name: "Grandma Rose" };
+const HOST_SEAT = { id: "grandma-rose", name: "Nana" };
 const BOT_SEATS = ["grandpa-hal", "mom-claire", "cousin-sam"];
 /** Answer keys that only the laptop's /gm may ever receive. */
 /** The longest label the host bar's pacing button can carry (paceButtons in GmRemote.tsx). */
-const LONGEST_PACE_LABEL = "🏁 FINISH ACT 3 NOW →";
+const LONGEST_PACE_LABEL = "🏁 FINISH ACT 4 NOW →";
 const SECRET_KEYS = ["show-host-cues", "feudBoard", "jeopardyBoard", "sentenceBoard", "liveAnswers", "correctChoiceId"];
 
 const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
@@ -303,12 +303,12 @@ export default async function hostRemote(s) {
       await phone.getByTestId("host-bar-toggle").click();
     });
 
-    await proof.step("DER-123: in an Act 3 Family Feud the host bar lists every answer with its points; one tap flips the answer named; the player socket never saw them", async () => {
+    await proof.step("DER-123: in an Act 4 Family Feud the host bar lists every answer with its points; one tap flips the answer named; the player socket never saw them", async () => {
       const producer = gm.getByTestId("gm-producer");
       const v0 = (await showOf(s)).version;
       await gm.locator(producerAtVersion(v0)).waitFor({ timeout: 10_000 });
-      await producer.getByRole("navigation", { name: "Jump to act" }).getByRole("button", { name: "Act 3", exact: true }).click();
-      await until(async () => ((await showOf(s)).phase === "act3_hot_seat" ? true : null), { what: "the laptop's Act 3 jump (one tap)", timeout: 10_000 });
+      await producer.getByRole("navigation", { name: "Jump to act" }).getByRole("button", { name: "Act 4", exact: true }).click();
+      await until(async () => ((await showOf(s)).phase === "act3_hot_seat" ? true : null), { what: "the laptop's Act 4 jump (one tap)", timeout: 10_000 });
       // The round is found by kind on the laptop's strip (rule D), then opened from the phone's numbered chip.
       const strip = producer.getByTestId("gm-round-jumper");
       await strip.waitFor({ timeout: 10_000 });

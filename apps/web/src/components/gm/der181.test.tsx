@@ -10,7 +10,9 @@ import type { ApiClient } from "../../api/client";
 import { BuiltinsToggle, keepDraft, type BuiltinsToggleProps } from "./BuiltinsToggle";
 import { FeudBoardsPanel, playingBoardIds } from "./FeudBoardsPanel";
 import { playingStarterIds, SentenceStartersPanel } from "./SentenceStartersPanel";
-import { SurveyPanel } from "./SurveyPanel";
+import presets from "../../../../../content/survey-presets.json";
+import { moderationPlan } from "./ModerationPanel";
+import { classifySurvey, SurveyPanel } from "./SurveyPanel";
 
 const rt = vi.hoisted(() => ({ slots: [] as unknown[], at: 0, effects: [] as (() => unknown)[], played: [] as string[] }));
 
@@ -97,7 +99,9 @@ const starter = (id: string, source: SentenceStarterListItem["source"]): Sentenc
 describe("DER-181: which boards and starters play with the built-ins off", () => {
   it("leaves only the GM's and the players'", () => {
     const boards = [board("bi", "builtin"), board("gm", "gm"), board("p", "player")];
-    expect(playingBoardIds(boards, "cozy")).toEqual(["p", "gm", "bi"]);
+    expect(playingBoardIds(boards, "cozy")).toEqual(["p", "gm"]);
+    expect(playingBoardIds(boards.slice(0, 2), "cozy")).toEqual(["gm", "bi"]);
+    expect(playingBoardIds(boards.slice(0, 2), "cozy", false)).toEqual(["gm"]);
     expect(playingBoardIds(boards, "cozy", false)).toEqual(["p", "gm"]);
     const starters = [starter("bi", "builtin"), starter("gm", "gm")];
     expect(playingStarterIds(starters, null)).toEqual(["gm", "bi"]);
@@ -178,14 +182,55 @@ describe.each([
 const QUESTION: SurveyQuestion = { id: "q1", kind: "wyr", prompt: "Pie OR cake?", choices: ["Pie", "Cake"], allowCustomAnswer: false };
 const ANSWER = { questionId: "q1", memberId: "d-rose", memberName: "Grandma Rose", selectedChoice: 0 } as unknown as SurveyAnswer;
 
+describe("DER-183: tonight's lineup", () => {
+  const ids = Array.from({ length: 10 }, (_, i) => String(i));
+  const play = "▶ Plays tonight";
+  const over = "Over cap — won't play";
+  const needs = "Needs answers to play";
+  it("fills six slots from the unanswered Unhinged deck", () => {
+    const plan = classifySurvey(presets.unhinged as SurveyQuestion[], [], ids);
+    expect(plan.filter((s) => s === play)).toHaveLength(6);
+    expect(plan.slice(2, 6)).toEqual(Array(4).fill(needs));
+    expect(plan.at(-1)).toBe(over);
+  });
+  it("keeps a live poll after six unanswered scenarios", () => {
+    const scenario = { ...QUESTION, kind: "scenario" as const };
+    expect(classifySurvey([...Array(6).fill(scenario), QUESTION], [], ids)).toEqual([...Array(6).fill(needs), play]);
+    expect(classifySurvey([scenario], [ANSWER], ids)).toEqual([play]);
+    expect(classifySurvey([{ ...scenario, choices: [] }], [{ ...ANSWER, memberId: "1", customAnswer: "pie" }], ids)).toEqual([play]);
+  });
+  it("does not charge a local slot for a third ML board", () => {
+    const ml = ["a", "b", "c"].map((id) => ({ ...QUESTION, kind: "most-likely" as const, id }));
+    const votes = ml.flatMap(({ id }) => ["1", "2"].map((memberId) => ({ ...ANSWER, questionId: id, memberId, targetMemberId: memberId })));
+    expect(classifySurvey([...ml, ...Array(4).fill(QUESTION)], votes, ids)).toEqual([play, play, "Over 2-board cap — won't play", play, play, play, play]);
+  });
+  const photo = { status: "approved", kind: "photo", assignedAct: "receipts" } as const;
+  it("marks the sixth approved Receipt and fourth Freeze clip over cap", () => {
+    const photos = Array.from({ length: 6 }, () => ({ ...photo }));
+    const clips = Array.from({ length: 4 }, () => ({ ...photo, kind: "video" as const, assignedAct: "freeze-frame" as const }));
+    const plan = moderationPlan([...photos, ...clips], []);
+    expect(plan.receipts).toEqual(photos);
+    expect(photos.map(plan.label)).toEqual([...Array(5).fill(play), over]);
+    expect(clips.map(plan.label)).toEqual([play, play, play, over]);
+  });
+  it("puts assigned media before pending unassigned media, then prompts", () => {
+    const pending = { ...photo, status: "pending", assignedAct: "unassigned" } as const;
+    const prompt = { status: "pending", assignedAct: "receipts" } as const;
+    const plan = moderationPlan([pending, photo, { ...photo, status: "rejected" }], [prompt]);
+    expect(plan.receipts).toEqual([photo, pending, prompt]);
+    expect(plan.label(prompt)).toBe(play);
+  });
+});
+
 describe("DER-181: SurveyPanel Clear all", () => {
-  const mount = async (surveyQuestions: SurveyQuestion[], surveyAnswers: SurveyAnswer[] = [], { blindBoxMode = false } = {}) => {
-    let overview = { members: [], surveyQuestions, surveyAnswers, blindBoxMode } as unknown as GmStudioOverview;
+  const mount = async (surveyQuestions: SurveyQuestion[], surveyAnswers: SurveyAnswer[] = [], { blindBoxMode = false, importedHotSeatRounds = 0, ids = [] as string[] } = {}) => {
+    let overview = { importedHotSeatRounds, members: ids.map((id) => ({ id, name: id, avatar: { bodyColor: "lavender" } })), surveyQuestions, surveyAnswers, blindBoxMode } as unknown as GmStudioOverview;
     const saved: { questions: SurveyQuestion[] }[] = [];
     /** What the next save waits on; a throw fails it. */
     const net = { gate: async () => {} };
     const api = {
       gm: {
+        memberSelfieUrl: () => undefined,
         saveSurveyQuestions: async (req: { questions: SurveyQuestion[] }) => {
           saved.push(req);
           await net.gate();
@@ -198,6 +243,37 @@ describe("DER-181: SurveyPanel Clear all", () => {
     await s.settle();
     return { s, saved, net, questions: () => overview.surveyQuestions };
   };
+
+  const ids = Array.from({ length: 10 }, (_, i) => String(i));
+  const polls = Array.from({ length: 6 }, (_, i) => ({ ...QUESTION, id: `w${i}` }));
+  const boards = (prefix: string) => [1, 2].map((i) => ({ ...QUESTION, id: prefix + i, kind: "most-likely" as const, choices: [] }));
+  const votes = (qs: SurveyQuestion[]) => qs.flatMap(({ id }) => ids.slice(0, 2).map((memberId) =>
+    ({ ...ANSWER, questionId: id, memberId, targetMemberId: memberId, selectedChoice: null })));
+  const play = "▶ Plays tonight";
+  const over = "Over 15-round cap — won't play";
+  it("reserves both imported boards before allocating the five remaining classic slots", async () => {
+    const ml = boards("forms-ml-");
+    const qs = [...polls, ...ml];
+    expect(classifySurvey(qs, votes(ml), ids).slice(0, 6)).toEqual(Array(6).fill(play));
+    expect(classifySurvey(qs, votes(ml), ids, 8).slice(0, 6)).toEqual([...Array(5).fill(play), over]);
+    const { s } = await mount(qs, votes(ml), { ids, importedHotSeatRounds: 8 });
+    expect(s.text()).toContain("5 of 6 will play");
+  });
+  it("does not charge local boards twice", () => {
+    const ml = boards("local-");
+    expect(classifySurvey([...ml, ...polls.slice(0, 4)], votes(ml), ids, 8)).toEqual(Array(6).fill(play));
+  });
+  it("allocates classic slots to imported live polls in draft order", () => {
+    const qs = [...boards("forms-ml-"), ...polls];
+    expect(classifySurvey(qs, [], ids, 8)).toEqual([...Array(2).fill("CSV import · separate cap"), ...Array(5).fill(play), over]);
+  });
+
+  it("counts only the first six questions in a long draft", async () => {
+    const { s } = await mount(Array.from({ length: 7 }, (_, i) => ({ ...QUESTION, id: `q${i}` })));
+    expect(s.text()).toContain("6 of 7 will play");
+    const mixed = await mount([QUESTION, { ...QUESTION, id: "forms-ml-1", kind: "most-likely" }]);
+    expect(mixed.s.text()).toContain("1 of 1 will play");
+  });
 
   it("asks before clearing a saved deck, then saves an empty one", async () => {
     const { s, saved, questions } = await mount([QUESTION], [ANSWER]);

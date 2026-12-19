@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Act 3: Hot Seat: Unhinged Survey (Cozy Isometric Arcade).
+   Act 4: Hot Seat: Unhinged Survey (Cozy Isometric Arcade).
    /tv  .rr-hs-*  : a talk-show panel in the upper-right stage zone; the island stays visible.
    /play .rr-hsp-*: tactile answer cards; Simple Mode (D-19) stacks giant full-width buttons.
    Ink #1F1D36 on paper #FFF8EE is 15.5:1; every text colour below is ink or cream on a ≥4.5:1 fill.
@@ -2802,4 +2802,32 @@
 }
 .rr-hsp-fs-ballot .rr-hsp-choice-label {
   overflow-wrap: anywhere;
+}
+
+.rr-hsp-card.rr-hsp-pick {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  overflow-y: auto;
+}
+.rr-hsp-pick-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) repeat(3, minmax(44px, 19%));
+  align-items: center;
+  gap: 4px;
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+.rr-hsp-pick-row button {
+  min-height: 46px;
+  border: 2px solid currentColor;
+  border-radius: 10px;
+  background: var(--rr-sunbeam-300, #ffe08a);
+  color: var(--rr-ink, #221c38);
+  font: inherit;
+  font-weight: 900;
+}
+.rr-hsp-pick-row button:disabled {
+  opacity: 0.35;
+  text-decoration: line-through;
 }

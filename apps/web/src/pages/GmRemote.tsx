@@ -49,8 +49,8 @@ export const JUMP_CHIPS: { phase: ShowPhase; label: string }[] = [
   { phase: "lobby", label: "Lobby" },
   { phase: "act1_receipts", label: "Act 1" },
   { phase: "act2_freeze_frame", label: "Act 2" },
-  { phase: "act3_hot_seat", label: "Act 3" },
-  { phase: "act4_save_2026", label: "Act 4" },
+  { phase: "act4_save_2026", label: "Act 3" },
+  { phase: "act3_hot_seat", label: "Act 4" },
   { phase: "act5_wrapped_bingo", label: "Act 5" },
   { phase: "finale_awards", label: "Finale" },
 ];
@@ -121,9 +121,9 @@ export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
   }
   // D-29: while a reveal counts down to the automatic Next, the button jumps the queue.
   const now = show.advanceTimer && !show.advanceTimer.paused;
-  // DER-77: Personal Jeopardy closes Act 3, so its reveal's NEXT leaves the act.
+  // DER-77: Personal Jeopardy closes Act 4, so its reveal's NEXT leaves the act.
   const finishing = jeopardyOf(show) && "totalRounds" in show && show.roundIndex >= show.totalRounds - 1;
-  const label = finishing ? (now ? "🏁 FINISH ACT 3 NOW →" : "🏁 FINISH ACT 3 →") : now ? "NEXT NOW →" : "NEXT →";
+  const label = finishing ? (now ? "🏁 FINISH ACT 4 NOW →" : "🏁 FINISH ACT 4 →") : now ? "NEXT NOW →" : "NEXT →";
   return [{ id: "next", label, variant: "coral", primary: true, msg: { type: "show-next", expectVersion } }, skip];
 }
 
@@ -709,7 +709,7 @@ export function roundChipLabel(r: RoundOutline): string {
   return `${r.index + 1}. ${ROUND_CHIP[r.kind] ?? r.title}`;
 }
 
-/** DER-79: Act 3's running order as one-tap chips; tapping one opens that round now. */
+/** DER-79: Act 4's running order as one-tap chips; tapping one opens that round now. */
 /** Scroll the current round's chip into view in the strip, only when it is out of view (the GM can browse). */
 function keepInView(el: HTMLElement | null) {
   const strip = el?.parentElement;
@@ -719,7 +719,7 @@ function keepInView(el: HTMLElement | null) {
 }
 
 /**
- * Act 3's "Jump to round" strip: one scrolling row of numbered chips (15+ rounds stay one row), the current round
+ * Act 4's "Jump to round" strip: one scrolling row of numbered chips (15+ rounds stay one row), the current round
  * pressed in and kept in view, and Personal Jeopardy pinned at the end so the finale is always one tap.
  */
 export function RoundJumper({ show, rounds, sendShow }: { show: ShowStateSnapshot; rounds: RoundOutline[]; sendShow: GmShowSend }) {
@@ -749,7 +749,7 @@ export function RoundJumper({ show, rounds, sendShow }: { show: ShowStateSnapsho
     <nav className="rr-gm-round-jumper" aria-label="Jump to round" data-testid="gm-round-jumper">
       <div className="rr-gm-round-strip" data-testid="gm-round-strip">
         {strip.map((r, i) => {
-          // DER-110: Act 3 plays in phases; each phase's name heads its first round.
+          // DER-110: Act 4 plays in phases; each phase's name heads its first round.
           const opens = phaseOpensAt(strip, i);
           return opens ? (
             <Fragment key={r.index}>
@@ -1024,7 +1024,7 @@ export function jeopardyHostButtons(show: ShowStateSnapshot, jeopardy: JeopardyP
     case "revealed":
       return [
         { testId: "gm-jeopardy-back", label: jeopardy.cluesLeft > 0 ? "Back to Board" : "Back to Board · final scores", variant: "sky", msg: { type: "show-jeopardy-back", expectVersion } },
-        { testId: "gm-jeopardy-finish", label: "🏁 Finish Act 3", variant: "coral", msg: { type: "show-next", expectVersion } },
+        { testId: "gm-jeopardy-finish", label: "🏁 Finish Act 4", variant: "coral", msg: { type: "show-next", expectVersion } },
       ];
     case "done":
       return [];
@@ -1037,7 +1037,9 @@ export function jeopardyHostLine(jeopardy: JeopardyPublicState, nameOf: (seatId:
   const who = jeopardy.buzzedSeatId ? nameOf(jeopardy.buzzedSeatId) : team(jeopardy.buzzedTeam);
   switch (jeopardy.phase) {
     case "board":
-      return `${team(jeopardy.pickingTeam)}'s pick: tap the square they call out.`;
+      return jeopardy.pickingSeatId
+        ? `${nameOf(jeopardy.pickingSeatId)} is picking for ${team(jeopardy.pickingTeam)}. Tap a square to override.`
+        : `${team(jeopardy.pickingTeam)}'s pick: tap the square they call out.`;
     case "clue":
       return "Read the clue out loud. The two reps race to buzz.";
     case "answering":

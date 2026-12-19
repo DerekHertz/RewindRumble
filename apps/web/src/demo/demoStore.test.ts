@@ -27,6 +27,19 @@ function expectNotFound(fn: () => unknown) {
   throw new Error("expected a 404");
 }
 
+it("saves, preserves and clears a TV nickname and rejects invalid edits atomically", () => {
+  const store = makeStore();
+  const id = "demo-grandma-rose";
+  const avatar = store.getSession(id).member.avatar;
+  const nickname = "\u{1f389}".repeat(30);
+  expect(store.updateAvatar(id, { ...avatar, nickname: " " + nickname + " " }).nickname).toBe(nickname);
+  for (const bad of [nickname + "x", "a\u0080b"]) {
+    expect(() => store.updateAvatar(id, { ...avatar, nickname: bad })).toThrow(ApiError);
+  }
+  expect(store.updateAvatar(id, avatar).nickname).toBe(nickname);
+  expect(store.updateAvatar(id, { ...avatar, nickname: "  " }).nickname).toBeUndefined();
+});
+
 describe("seeding", () => {
   it("loads the fictional demo family with deterministic tokens", () => {
     const store = makeStore();

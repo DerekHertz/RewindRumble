@@ -107,10 +107,10 @@ describe("act registry", () => {
 
   it("resolves a TV stage, a phone view and an Act-N header for Acts 3 and 4", () => {
     const hotSeat = act(voteShow(WYR_PROMPT));
-    expect(actTitle(hotSeat)).toBe("Act 3 · Hot Seat: Unhinged Survey");
+    expect(actTitle(hotSeat)).toBe("Act 4 · Hot Seat: Unhinged Survey");
     expect(tvStageFor(hotSeat, { snapshot: room(hotSeat), membersById: {}, reactions: [] })).not.toBeNull();
     const save = act(act4("stage1_switchboard"));
-    expect(actTitle(save)).toBe("Act 4 · Save 2026!");
+    expect(actTitle(save)).toBe("Act 3 · Save 2026!");
     expect(tvStageFor(save, { snapshot: room(save), membersById: {}, reactions: [] })).not.toBeNull();
     expect(playViewFor(save, { snapshot: room(save), seatId: "m-mia", simpleMode: true, acceptedRoundId: null, sendShow: () => true })).not.toBeNull();
   });
@@ -136,7 +136,7 @@ describe("act registry", () => {
     expect(badge && renderToStaticMarkup(badge)).toContain("Toot Monarch");
   });
 
-  it("mounts Act 3's reveal bar only during a reveal", () => {
+  it("mounts Act 4's reveal bar only during a reveal", () => {
     const props = { seatId: "m-mia", simpleMode: false, acceptedRoundId: null, sendShow: () => true };
     const reveal = act(revealShow(WYR_PROMPT, {}));
     const bar = revealBarFor(reveal, { ...props, snapshot: room(reveal) });
@@ -222,7 +222,7 @@ describe("phone handoff (D-18: no dead wait screens)", () => {
     expect(phoneHandoff(act(finalePodium()), "m-sam", null, null)).toEqual({ mode: "answer", changing: false });
   });
 
-  it("Act 4 keeps the co-op controls up through both stages and hands intro / launch to the controller", () => {
+  it("Act 3 keeps the co-op controls up through both stages and hands intro / launch to the controller", () => {
     expect(phoneHandoff(act(act4("stage1_switchboard")), "m-sam", null, null)).toEqual({ mode: "answer", changing: false });
     expect(phoneHandoff(act(act4("stage2_vault_launch")), "m-sam", null, null)).toEqual({ mode: "answer", changing: false });
     expect(phoneHandoff(act(act4("intro")), "m-sam", null, null)).toEqual({ mode: "chaos", reason: "intro", canChange: false });
