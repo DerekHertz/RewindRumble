@@ -14,7 +14,7 @@ import { act3PhaseProblem, act3StripItems, isRep, paceTap, resetRoom } from "./s
 
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
 const GUESSER = { id: "cousin-sam", name: "Sam", mode: "Full" };
-const OTHER = { id: "grandma-rose", name: "Grandma Rose", mode: "Simple" };
+const OTHER = { id: "grandma-rose", name: "Nana", mode: "Simple" };
 const AUTHOR = { id: "mom-claire", name: "Mom (Claire)" };
 /** DER-77: a third seat on a raw /ws/room socket, so one phone has a teammate who can hold the buzzer instead. */
 const BOT_SEAT = "grandpa-hal";
@@ -970,7 +970,7 @@ export default async function feud(s) {
       // The TV renders the swap a frame after the server applies it; wait for its banner before asserting on it.
       const repsLine = await until(async () => {
         const t = (await tv.getByTestId("hotseat-feud-reps").textContent().catch(() => null))?.trim() ?? "";
-        return /Grandpa Hal/.test(t) ? t : null;
+        return /Pops/.test(t) ? t : null;
       }, { what: "the TV's faceoff banner names the swapped rep" }).catch(async () => (await tv.getByTestId("hotseat-feud-reps").textContent().catch(() => null))?.trim() ?? "");
       const swapped = await showOf();
       proof.check(`server: 🔄 Swap Rep hands ${team}'s buzzer to ${BOT_SEAT}; the other team's rep stays ${rival.id}`, repOf(swapped.feud, team) === BOT_SEAT && repOf(swapped.feud, feudTeamOf(feud0, rival.id)) === rival.id && swapped.feud.stage === "faceoff", { gold: swapped.feud.faceoffGoldSeatId, coral: swapped.feud.faceoffCoralSeatId });
@@ -978,7 +978,7 @@ export default async function feud(s) {
       const seen = { [mate.id]: await phoneBuzzer(phones[mate.id]), [rival.id]: await phoneBuzzer(phones[rival.id]) };
       const fails = [...repPhoneFails(seen[mate.id], { rep: false }), ...repPhoneFails(seen[rival.id], { rep: true })];
       proof.check(`phones: ${mate.name} (not the rep) has no hotseat-buzzer and cheers (hotseat-feud-spectator); ${rival.name} (the rep) keeps a live buzzer`, fails.length === 0, { fails, seen });
-      proof.check("TV: the faceoff banner names the new rep", /Grandpa Hal/.test(repsLine), repsLine);
+      proof.check("TV: the faceoff banner names the new rep", /Pops/.test(repsLine), repsLine);
       await shot(tv, "tv-feud-most-likely-faceoff");
       await shot(phones[mate.id], "phone-feud-spectator");
       // 3) The rep's buzz lands: their team gets control; room input never bumps the version.
