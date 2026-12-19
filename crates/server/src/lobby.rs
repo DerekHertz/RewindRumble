@@ -18,7 +18,7 @@ use tokio::sync::{broadcast, mpsc, Mutex};
 
 use crate::error::ApiError;
 use crate::host::{HostCommand, HostRoomMessage};
-use crate::model::{now_iso, AvatarConfig, ToyColorId, ToyHatId, UrlScope};
+use crate::model::{now_iso, AvatarConfig, MemberRecord, ToyColorId, ToyHatId, UrlScope};
 use crate::security::is_local_host;
 use crate::show::{
     self, AnswerInput, AnswerView, DeckSource, HostCues, HostKey, Outcome, RevealMember, SeatRef, ShowCtx, ShowEngine, ShowError, ShowGmCommand, ShowPhase,
@@ -411,6 +411,10 @@ struct Roster {
     members: Vec<(String, String, AvatarConfig)>,
 }
 
+fn display_name(m: &MemberRecord) -> String {
+    m.nickname.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&m.name).to_string()
+}
+
 async fn roster(state: &AppState) -> Roster {
     let store = state.store.lock().await;
     Roster {
@@ -423,7 +427,7 @@ async fn roster(state: &AppState) -> Roster {
                 // DER-86: room selfie URLs (`/api/room/selfie/*`, GM listener
                 // only, no pairing): the TV and Wi-Fi phones load them too.
                 let api = m.to_api(UrlScope::Room);
-                (api.id, api.name, api.avatar)
+                (api.id, display_name(m), api.avatar)
             })
             .collect(),
     }
@@ -431,7 +435,7 @@ async fn roster(state: &AppState) -> Roster {
 
 async fn roster_member(state: &AppState, member_id: &str) -> Option<String> {
     let store = state.store.lock().await;
-    store.member(member_id).map(|m| m.name.clone())
+    store.member(member_id).map(display_name)
 }
 
 impl LobbyState {
@@ -1123,8 +1127,9 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
     let mut src = {
         let store = state.store.lock().await;
         DeckSource {
-            members: store.members.iter().map(|m| (m.id.clone(), m.name.clone())).collect(),
-            nicknames: store.members.iter().filter_map(|m| Some((m.id.clone(), m.nickname.clone()?))).collect(),
+            members: store.members.iter().map(|m| (m.id.clone(), display_name(m))).collect(),
+            // Jeopardy blanks the display name above plus this alternate name.
+            nicknames: store.members.iter().filter(|m| m.nickname.is_some()).map(|m| (m.id.clone(), m.name.clone())).collect(),
             // DER-86: room media URLs; `/api/room/media/*` serves one only
             // after a public show frame has carried it.
             media: store.media.iter().map(|m| m.to_api(UrlScope::Room)).collect(),
@@ -2253,6 +2258,37 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn nickname_in_room_and_deck_keeps_both_names_redacted() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(crate::Config::new(dir.path().join("local"))).unwrap();
+        let mut member: crate::model::MemberRecord = serde_json::from_value(json!({
+            "id":"a", "name":"Ann", "nickname":"  ", "bodyColor":"lavender", "hat":"party", "createdAt":""
+        })).unwrap();
+        assert_eq!(display_name(&member), "Ann");
+        member.nickname = Some(" Nanners ".into());
+        state.store.lock().await.members.push(member);
+        let name = roster_member(&state, "a").await.unwrap();
+        assert_eq!(name, "Nanners");
+        {
+            let mut lobby = state.lobby.state.lock().await;
+            let seat = lobby.new_seat(name, false, None);
+            lobby.seats.insert("a".into(), seat);
+        }
+        let room = snapshot(&state).await;
+        assert_eq!(room.players[0].name, "Nanners");
+        assert_eq!(room.roster_choices[0].name, "Nanners");
+        let mut src = deck_source(&state).await;
+        assert_eq!(src.members[0].1, "Nanners");
+        src.prompts.push(serde_json::from_value(json!({
+            "id":"p", "memberId":"a", "memberName":"Ann", "category":"quote", "promptText":"",
+            "answerText":"Ann goes by Nanners today", "status":"approved", "assignedAct":"unassigned", "createdAt":""
+        })).unwrap());
+        // The board is private to show. Inspect the generated clue, not just its source names.
+        let deck = show::ShowDeck::build(&src, 1, 5);
+        assert!(format!("{deck:?}").contains("___ goes by ___ today"));
+    }
 
     /// A host frame that passed the pairing check, then waited while
     /// the laptop revoked (or re-paired), must not land; and the phone's Start

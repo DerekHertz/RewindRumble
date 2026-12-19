@@ -171,6 +171,13 @@ async fn update_avatar(
     let mut store = state.store.lock().await;
     recheck(&store, &token, &member_id)?;
     let member = store.member_mut(&member_id).ok_or_else(ApiError::not_found)?;
+    if let Some(raw) = req.nickname {
+        let name = raw.trim();
+        if name.chars().count() > 30 || name.chars().any(char::is_control) {
+            return Err(ApiError::bad_request("invalid_name", "Use up to 30 characters without control characters."));
+        }
+        member.nickname = (!name.is_empty()).then(|| name.to_string());
+    }
     member.body_color = req.body_color;
     member.hat = req.hat;
     member.crop_center = req.crop_center;
@@ -187,6 +194,38 @@ async fn update_avatar(
     let out = member.to_api(UrlScope::Token(&token));
     store.save_members()?;
     Ok(Json(out))
+}
+
+#[tokio::test]
+async fn avatar_nickname_edits() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let state = AppState::new(crate::Config::new(dir.path().join("local"))).unwrap();
+    {
+        let mut store = state.store.lock().await;
+        store.members.push(serde_json::from_value(json!({
+            "id":"a", "name":"Ann", "bodyColor":"lavender", "hat":"party", "createdAt":""
+        })).unwrap());
+        store.invites.push(serde_json::from_value(json!({
+            "memberId":"a", "memberName":"Ann", "token":"dummy", "createdAt":"", "submissionCount":0, "revoked":false
+        })).unwrap());
+    }
+    let save = |nickname: Option<&str>| {
+        let mut body = json!({"bodyColor":"lavender", "hat":"party"});
+        if let Some(n) = nickname {
+            body["nickname"] = json!(n);
+        }
+        update_avatar(State(state.clone()), Path("dummy".into()), ApiJson(serde_json::from_value(body).unwrap()))
+    };
+    let limit = "\u{1f389}".repeat(30);
+    assert_eq!(save(Some(&format!(" {limit} "))).await.unwrap().0.nickname, Some(limit.clone()));
+    for bad in ["x".repeat(31), "a\u{80}b".into()] {
+        let err = save(Some(&bad)).await.unwrap_err();
+        assert_eq!(err.status.as_u16(), 400);
+        assert_eq!(err.code, "invalid_name");
+    }
+    assert_eq!(save(None).await.unwrap().0.nickname, Some(limit));
+    assert_eq!(save(Some("  ")).await.unwrap().0.nickname, None);
 }
 
 async fn upload_selfie(

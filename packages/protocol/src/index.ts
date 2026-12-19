@@ -201,7 +201,15 @@ export interface SurveyPresetConflict {
   answerCount: number;
 }
 
+/** Match Rust str::trim, char::is_control and chars().count(). */
+export function parseNickname(raw: string): string | null {
+  const name = raw.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+  return [...name].length > 30 || /\p{Cc}/u.test(name) ? null : name;
+}
+
 export interface UpdateAvatarRequest {
+  /** Omit to keep the current nickname, send an empty string to clear it. */
+  nickname?: string;
   bodyColor: ToyColorId;
   hat: ToyHatId;
   cropCenter?: { x: number; y: number; zoom: number };

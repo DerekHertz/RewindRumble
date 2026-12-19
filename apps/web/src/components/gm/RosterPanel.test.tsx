@@ -34,6 +34,15 @@ const panel = (ov: GmStudioOverview, live?: string | null) =>
     </MemoryRouter>,
   );
 
+it("pairs a distinct TV nickname with the roster name only once", () => {
+  const ov = overview({});
+  ov.members[0].nickname = "Rosie";
+  expect(panel(ov)).toContain("Grandma Rose</strong>");
+  expect(panel(ov)).toContain("(Rosie)");
+  ov.members[0].nickname = "Grandma Rose";
+  expect(panel(ov)).not.toContain("(Grandma Rose)");
+});
+
 const badge = (o: Partial<GmStudioOverview>) => renderToStaticMarkup(<InviteBaseBadge base={activeSubmitBase(overview(o))} />);
 
 describe("RosterPanel invite links (DER-71)", () => {

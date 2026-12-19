@@ -207,7 +207,7 @@ async fn guest_listener_serves_play_and_the_room_only_with_the_join_code() {
     let mut phone = ws_try(s.guest, &format!("/ws/room?room={code}"), &[]).await.expect("/ws/room with the right code opens");
     send(&mut phone, json!({"type": "join-seat", "memberId": "grandma-rose"})).await;
     let a = join_answer(&mut phone).await;
-    assert_eq!(a, json!({"type": "seat-assigned", "memberId": "grandma-rose", "name": "Grandma Rose", "isGuest": false}));
+    assert_eq!(a, json!({"type": "seat-assigned", "memberId": "grandma-rose", "name": "Nana", "isGuest": false}));
 
     // The join page and the room info follow the same rule.
     assert_eq!(get(s.guest, "/api/room/info", "").await.0, 403);

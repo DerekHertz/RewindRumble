@@ -1588,7 +1588,7 @@ async fn d112_a_joining_phone_is_dealt_in_and_gm_cues_name_the_squads() {
     assert!(q["members"].as_array().unwrap().iter().any(|m| m["seatId"] == "grandpa-hal"), "Hal is dealt in: {q}");
     let mut gm2 = Client::connect(s.gm, "/ws/gm").await;
     let cues = gm2.recv_type("show-host-cues").await;
-    assert!(cues["cues"]["note"].as_str().is_some_and(|n| n.contains("Hal")), "{cues}");
+    assert!(cues["cues"]["note"].as_str().is_some_and(|n| n.to_ascii_lowercase().contains("pops")), "{cues}");
     tv.drain();
     hal.drain();
     rose.drain();
