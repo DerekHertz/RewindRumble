@@ -54,6 +54,12 @@ pub enum ChibiSkinId {
     Caramel,
     Cocoa,
     Umber,
+    Ivory,
+    Sand,
+    Golden,
+    Olive,
+    Sienna,
+    Espresso,
 }
 
 /// Chibi hair style (optional; clients derive a deterministic default when absent).
@@ -66,6 +72,16 @@ pub enum ChibiHairStyleId {
     Curly,
     Spiky,
     Bald,
+    Afro,
+    SpaceBuns,
+    Braids,
+    Mullet,
+    Pompadour,
+    Mohawk,
+    Beehive,
+    Combover,
+    DramaBob,
+    Bowl,
 }
 
 /// Chibi hair colour (optional; clients derive a deterministic default when absent).
@@ -78,6 +94,10 @@ pub enum ChibiHairColorId {
     Blonde,
     Silver,
     Bubblegum,
+    Cherry,
+    Cobalt,
+    Emerald,
+    Lavender,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

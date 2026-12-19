@@ -20,13 +20,16 @@ export type ToyColorId =
   | "tangerine";
 
 /** Paper-Mario chibi skin tones (`kit3d`). */
-export type ChibiSkinId = "porcelain" | "peach" | "honey" | "caramel" | "cocoa" | "umber";
+export type ChibiSkinId = "porcelain" | "peach" | "honey" | "caramel" | "cocoa" | "umber"
+  | "ivory" | "sand" | "golden" | "olive" | "sienna" | "espresso";
 
 /** Paper-Mario chibi hair styles (`kit3d`). */
-export type ChibiHairStyleId = "tuft" | "bob" | "bun" | "curly" | "spiky" | "bald";
+export type ChibiHairStyleId = "tuft" | "bob" | "bun" | "curly" | "spiky" | "bald"
+  | "afro" | "space-buns" | "braids" | "mullet" | "pompadour" | "mohawk" | "beehive" | "combover" | "drama-bob" | "bowl";
 
 /** Paper-Mario chibi hair colours (`kit3d`). */
-export type ChibiHairColorId = "ink" | "chestnut" | "auburn" | "blonde" | "silver" | "bubblegum";
+export type ChibiHairColorId = "ink" | "chestnut" | "auburn" | "blonde" | "silver" | "bubblegum"
+  | "cherry" | "cobalt" | "emerald" | "lavender";
 
 export interface AvatarConfig {
   /** Shirt colour of the chibi (historically the toy body colour). */
