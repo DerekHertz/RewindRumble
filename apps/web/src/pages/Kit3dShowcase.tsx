@@ -21,6 +21,7 @@ import {
   HAIR_COLOR_IDS,
   HAIR_COLORS,
   HAIR_STYLE_IDS,
+  HAIR_STYLE_OPTIONS,
   HAT_IDS,
   POSE_IDS,
   SKIN_TONE_IDS,
@@ -171,7 +172,13 @@ function StudioPanel({
       <Chips<ToyHatId> label="Hat" options={HAT_IDS} value={look.hat} onChange={(v) => set("hat", v)} render={(h) => HAT_LABELS[h]} />
       <Swatches<ToyColorId> label="Shirt" options={TOY_COLOR_IDS} value={look.shirt} onChange={(v) => set("shirt", v)} color={(c) => TOY_RAMPS[c][500]} />
       <Swatches label="Skin" options={SKIN_TONE_IDS} value={look.skin} onChange={(v) => set("skin", v)} color={(s) => SKIN_TONES[s].base} />
-      <Chips label="Hair" options={HAIR_STYLE_IDS} value={look.hair} onChange={(v) => set("hair", v)} />
+      <Chips
+        label="Hair"
+        options={HAIR_STYLE_IDS}
+        value={look.hair}
+        onChange={(v) => set("hair", v)}
+        render={(id) => HAIR_STYLE_OPTIONS[id].label}
+      />
       <Swatches label="Hair colour" options={HAIR_COLOR_IDS} value={look.hairColor} onChange={(v) => set("hairColor", v)} color={(h) => HAIR_COLORS[h].base} />
       <div className="k3-row">
         <button type="button" className="k3-chip" aria-pressed={facing === -1} onClick={() => setFacing(-1)}>

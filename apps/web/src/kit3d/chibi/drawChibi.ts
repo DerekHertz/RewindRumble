@@ -327,26 +327,9 @@ const FACE_X = 9;
 
 /** Round face window the selfie fills (head-local units, nudged toward the side the chibi faces). */
 export const SELFIE_WINDOW = { cx: 4, cy: 4, r: 34 } as const;
-/** Hair may fringe over the top of the selfie window down to this line (forehead only). */
-const FRINGE_Y = -21;
 
 function selfieWindow(): Path2D {
   return ellipse(SELFIE_WINDOW.cx, SELFIE_WINDOW.cy, SELFIE_WINDOW.r, SELFIE_WINDOW.r);
-}
-
-/** The part of the face window that hair must not cover: the circle below the fringe line. */
-function faceCutout(): Path2D {
-  const { cx, cy, r } = SELFIE_WINDOW;
-  const dy = FRINGE_Y - cy;
-  const dx = Math.sqrt(r * r - dy * dy);
-  const a0 = Math.atan2(dy, dx);
-  const a1 = Math.atan2(dy, -dx) + Math.PI * 2;
-  const p = new Path2D();
-  p.moveTo(cx - dx, FRINGE_Y);
-  p.lineTo(cx + dx, FRINGE_Y);
-  p.arc(cx, cy, r, a0, a1);
-  p.closePath();
-  return p;
 }
 
 /** Stitches the cropped selfie into the face window: photo, a strong skin-tone feather, then a faint ink seam. */
@@ -413,8 +396,39 @@ function hairCap(fringe: (p: Path2D) => void, pad = 4, from = Math.PI * 1.04, to
   return p;
 }
 
-function drawHairBack(ctx: Ctx, style: HairStyleId, tone: Tone) {
-  if (style === "bob") {
+function drawHairBack(ctx: Ctx, style: HairStyleId, tone: Tone, tucked: boolean) {
+  if (style === "space-buns") {
+    for (const side of [-1, 1]) {
+      const x = side * 40;
+      const y = tucked ? -21 : -45;
+      cel(ctx, ellipse(x, y, 19, 19), tone, { gloss: ellipse(x + 4, y - 9, 8, 3, 0.3) });
+      cel(ctx, ellipse(x, y, 10, 8, side * 0.6), tone, { line: 2.5 });
+    }
+  } else if (style === "braids") {
+    for (const side of [-1, 1]) {
+      for (let i = 4; i >= 0; i--) {
+        const x = side * (46 + i * 2);
+        const y = 2 + i * 12;
+        const tilt = side * (i % 2 ? -0.65 : 0.65);
+        cel(ctx, ellipse(x, y, 13 - i, 9, tilt), tone, { line: 3, gloss: ellipse(x + 2, y - 3, 5, 2, tilt) });
+      }
+      cel(ctx, ellipse(side * 53, 42, 10, 4), shirtTone("coral"), { line: 3 });
+    }
+  } else if (style === "mullet") {
+    const tail = new Path2D();
+    tail.moveTo(-48, -22);
+    tail.quadraticCurveTo(-44, 28, -66, 42);
+    tail.lineTo(-49, 39);
+    tail.lineTo(-56, 56);
+    tail.quadraticCurveTo(-15, 46, 18, 15);
+    tail.closePath();
+    cel(ctx, tail, tone);
+  } else if (style === "beehive" && !tucked) {
+    for (let i = 0; i < 3; i++) {
+      const y = -75 + i * 16;
+      cel(ctx, ellipse(0, y, 23 + 9 * i, 17), tone, { gloss: ellipse(9, y - 9, 10, 3, 0.2) });
+    }
+  } else if (style === "bob" || style === "drama-bob") {
     const p = new Path2D();
     p.moveTo(-56, 30);
     p.bezierCurveTo(-64, -40, -30, -58, 0, -56);
@@ -442,7 +456,7 @@ function drawHairBack(ctx: Ctx, style: HairStyleId, tone: Tone) {
 }
 
 function drawHairFront(ctx: Ctx, style: HairStyleId, tone: Tone, hatCovers: boolean) {
-  if (style === "bald") {
+  if (style === "bald" || style === "combover") {
     ctx.save();
     ctx.globalAlpha = 0.55;
     ctx.strokeStyle = "#FFFFFF";
@@ -452,10 +466,61 @@ function drawHairFront(ctx: Ctx, style: HairStyleId, tone: Tone, hatCovers: bool
     ctx.arc(4, -6, 33, -2.2, -1.5);
     ctx.stroke();
     ctx.restore();
+    if (style === "combover") {
+      cel(ctx, ellipse(-47, -9, 7, 16, 0.3), tone, { line: 3 });
+      for (let i = 0; i < 3; i++) {
+        const strand = new Path2D();
+        strand.moveTo(-48, -6);
+        strand.bezierCurveTo(-45, -62 - i * 11, 10, -28 - i * 12, 34 + i * 6, -24 - i * 11);
+        ink(ctx, strand, 4);
+        ctx.strokeStyle = tone.light;
+        ctx.lineWidth = 2;
+        ctx.stroke(strand);
+      }
+    }
     return;
   }
   const gloss = ellipse(14, -36, 14, 4.5, 0.25);
-  if (style === "tuft") {
+  if (style === "pompadour" || style === "mohawk" || style === "mullet") {
+    cel(ctx, hairCap((p) => p.quadraticCurveTo(4, -39, -50, -4)), tone, { gloss });
+    if (hatCovers) return;
+    const crest = new Path2D();
+    if (style === "pompadour") {
+      crest.moveTo(-48, -14);
+      crest.bezierCurveTo(-44, -72, 56, -94, 53, -51);
+      crest.bezierCurveTo(51, -26, 19, -27, 27, -47);
+      crest.quadraticCurveTo(8, -32, -48, -14);
+    } else if (style === "mohawk") {
+      crest.moveTo(-19, -41);
+      for (const [x, y] of [[-30, -78], [-10, -64], [1, -95], [11, -66], [29, -79], [19, -43], [4, -23]] as const) {
+        crest.lineTo(x, y);
+      }
+    } else {
+      crest.moveTo(-48, -13);
+      crest.lineTo(-57, -49);
+      crest.lineTo(-36, -43);
+      crest.lineTo(-44, -64);
+      crest.quadraticCurveTo(28, -63, 47, -22);
+      crest.lineTo(12, -32);
+      crest.lineTo(21, -20);
+      crest.lineTo(-19, -30);
+    }
+    crest.closePath();
+    cel(ctx, crest, tone, { gloss: style === "mohawk" ? ellipse(3, -61, 4, 13) : ellipse(14, -55, 16, 4, -0.3) });
+  } else if (style === "bowl" || style === "drama-bob") {
+    const cap = hairCap((p) => {
+      if (style === "bowl") {
+        p.lineTo(55, -13);
+        p.quadraticCurveTo(0, -8, -55, -13);
+      } else {
+        p.lineTo(45, 31);
+        p.quadraticCurveTo(31, 8, 29, -32);
+        p.quadraticCurveTo(12, -12, -34, -10);
+        p.lineTo(-48, 13);
+      }
+    }, 6);
+    cel(ctx, cap, tone, { gloss });
+  } else if (style === "tuft") {
     const cap = hairCap((p) => {
       p.quadraticCurveTo(44, -10, 36, -16);
       p.lineTo(26, -10);
@@ -477,14 +542,14 @@ function drawHairFront(ctx: Ctx, style: HairStyleId, tone: Tone, hatCovers: bool
       tuft.closePath();
       cel(ctx, tuft, tone, { line: 4.5 });
     }
-  } else if (style === "bob" || style === "bun") {
+  } else if (style === "bob" || style === "bun" || style === "braids" || style === "space-buns" || style === "beehive") {
     const cap = hairCap((p) => {
       p.quadraticCurveTo(50, -6, 40, -10);
       p.quadraticCurveTo(14, -22, -6, -16);
       p.quadraticCurveTo(-30, -8, -50, 4);
     });
     cel(ctx, cap, tone, { gloss });
-  } else if (style === "curly") {
+  } else if (style === "curly" || style === "afro") {
     const p = new Path2D();
     const bumps: Array<readonly [number, number, number]> = [
       [-42, -14, 14],
@@ -497,6 +562,12 @@ function drawHairFront(ctx: Ctx, style: HairStyleId, tone: Tone, hatCovers: bool
       [4, -22, 12],
       [-18, -18, 12],
     ];
+    if (style === "afro") {
+      for (let i = 0; i <= 12; i++) {
+        const angle = Math.PI * (0.9 + i / 10);
+        bumps.push([Math.cos(angle) * 50, Math.sin(angle) * (hatCovers ? 37 : 56), 16 + (i % 2)]);
+      }
+    }
     for (const [x, y, r] of bumps) {
       p.moveTo(x + r, y);
       p.arc(x, y, r, 0, Math.PI * 2);
@@ -995,18 +1066,19 @@ export function drawChibi(ctx: Ctx, look: ChibiLook, rig: Rig, face: ChibiFace, 
   ctx.translate(neck[0] + Math.sin(headAngle) * lift, neck[1] - Math.cos(headAngle) * lift);
   ctx.rotate(headAngle);
   ctx.scale(HEAD_SCALE, HEAD_SCALE);
-  const hatCovers = look.hat === "beanie" || look.hat === "chef";
-  drawHairBack(ctx, look.hair, hair);
+  const tucked = look.hat !== "none" && look.hat !== "sunglasses";
+  const hatCovers = look.hair === "tuft" ? look.hat === "beanie" || look.hat === "chef" : tucked;
+  drawHairBack(ctx, look.hair, hair, tucked);
   drawEar(ctx, skin);
   cel(ctx, headPath(), skin, { gloss: selfie ? null : ellipse(22, -24, 12, 7, 0.5), shift: 0.9 });
   if (selfie) {
     drawSelfie(ctx, selfie, skin);
     if (look.hat === "sunglasses") drawShades(ctx);
-    // Hair frames the photo: it may fringe the forehead but never covers the face.
+    // Keep the entire circular photo clear, including the forehead.
     ctx.save();
     const keep = new Path2D();
     keep.rect(-120, -140, 240, 240);
-    keep.addPath(faceCutout());
+    keep.addPath(selfieWindow());
     ctx.clip(keep, "evenodd");
     drawHairFront(ctx, look.hair, hair, hatCovers);
     ctx.restore();
