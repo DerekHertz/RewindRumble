@@ -41,7 +41,15 @@ export default async function bobblehead(s) {
       for (const [label, g] of [["2. Shirt color", colorGroup], ["3. Skin tone", skinGroup], ["4. Hair style", hairGroup], ["5. Hair color", hairColorGroup], ["6. Pick a hat", hatGroup]]) {
         proof.check(`"${label}" radiogroup has exactly one selected option`, (await g().locator('[role="radio"][aria-checked="true"]').count()) === 1);
       }
-      proof.check("all 8 hats and 6 hair styles are offered", (await hatGroup().getByRole("radio").count()) === 8 && (await hairGroup().getByRole("radio").count()) === 6);
+      for (const [label, g, expected] of [
+        ["skin tones", skinGroup, 12],
+        ["hair styles", hairGroup, 16],
+        ["hair colors", hairColorGroup, 10],
+        ["hats", hatGroup, 8],
+      ]) {
+        const actual = await g().getByRole("radio").count();
+        proof.check(`all ${expected} ${label} are offered`, actual === expected, { actual, expected });
+      }
       await proof.capture("maker-initial");
     });
 
