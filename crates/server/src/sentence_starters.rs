@@ -163,9 +163,14 @@ impl SentenceStarterBook {
 }
 
 /// A starter as [`validate_starter`] normalizes it, or `None` when a
-/// hand-edited file holds one the show can't play.
+/// hand-edited file holds one the show can't play. A saved starter of 136–140
+/// typed characters is over the limit once its " ____" is appended, so that
+/// blank doesn't count here.
 pub fn playable_starter(text: &str) -> Option<String> {
-    validate_starter(text).ok()
+    validate_starter(text).ok().or_else(|| {
+        let typed = text.strip_suffix(BLANK)?.strip_suffix(' ').filter(|s| !s.contains(BLANK))?;
+        validate_starter(typed).ok()
+    })
 }
 
 /// One line, 10–140 characters as typed. A starter without a `____` blank
@@ -434,6 +439,25 @@ mod tests {
         assert_eq!(back, book, "the switch is saved");
         book.include_builtins = true;
         assert!(ids(&book).len() > 1, "back on");
+    }
+
+    #[test]
+    fn a_saved_starter_past_the_limit_by_its_own_blank_still_plays() {
+        for typed in [136, MAX_STARTER_CHARS] {
+            let saved = validate_starter(&"x".repeat(typed)).unwrap();
+            assert_eq!(saved.chars().count(), typed + 5);
+            assert_eq!(playable_starter(&saved).as_deref(), Some(saved.as_str()));
+            let book = SentenceStarterBook { starters: vec![pitch("long", &saved, "m1", true)], include_builtins: false, ..Default::default() };
+            let show = book.show_starters(SpiceLevel::Cozy);
+            assert_eq!(show.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), [saved.as_str()]);
+            // The show deck normalizes the picks a second time.
+            assert_eq!(playable_starter(&show[0].text).as_deref(), Some(saved.as_str()));
+        }
+        assert_eq!(playable_starter(&"x".repeat(141)), None);
+        assert_eq!(playable_starter(&format!("{} {BLANK}", "x".repeat(141))), None);
+        let two_blanks = format!("{BLANK}{} {BLANK}", "x".repeat(136));
+        assert_eq!(two_blanks.chars().count(), 145);
+        assert_eq!(playable_starter(&two_blanks), None);
     }
 
     #[test]

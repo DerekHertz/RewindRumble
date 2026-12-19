@@ -179,21 +179,24 @@ const QUESTION: SurveyQuestion = { id: "q1", kind: "wyr", prompt: "Pie OR cake?"
 const ANSWER = { questionId: "q1", memberId: "d-rose", memberName: "Grandma Rose", selectedChoice: 0 } as unknown as SurveyAnswer;
 
 describe("DER-181: SurveyPanel Clear all", () => {
-  const mount = async (surveyQuestions: SurveyQuestion[], surveyAnswers: SurveyAnswer[] = [], fail = false) => {
-    let overview = { members: [], surveyQuestions, surveyAnswers, blindBoxMode: false } as unknown as GmStudioOverview;
-    const saved: unknown[] = [];
+  const mount = async (surveyQuestions: SurveyQuestion[], surveyAnswers: SurveyAnswer[] = [], { blindBoxMode = false } = {}) => {
+    let overview = { members: [], surveyQuestions, surveyAnswers, blindBoxMode } as unknown as GmStudioOverview;
+    const saved: { questions: SurveyQuestion[] }[] = [];
+    /** What the next save waits on; a throw fails it. */
+    const net = { gate: async () => {} };
     const api = {
       gm: {
-        saveSurveyQuestions: async (req: unknown) => {
+        saveSurveyQuestions: async (req: { questions: SurveyQuestion[] }) => {
           saved.push(req);
-          if (fail) throw new Error("offline");
-          return { ...overview, surveyQuestions: [], surveyAnswers: [] };
+          await net.gate();
+          return { ...overview, surveyQuestions: req.questions, surveyAnswers: req.questions.length ? surveyAnswers : [] };
         },
+        loadSurveyPreset: async () => ({ ...overview, surveyQuestions, surveyAnswers }),
       },
     } as unknown as ApiClient;
     const s = screen(() => SurveyPanel({ api, overview, setOverview: (o: GmStudioOverview) => void (overview = o), refresh: async () => {} } as unknown as Parameters<typeof SurveyPanel>[0]));
     await s.settle();
-    return { s, saved, questions: () => overview.surveyQuestions };
+    return { s, saved, net, questions: () => overview.surveyQuestions };
   };
 
   it("asks before clearing a saved deck, then saves an empty one", async () => {
@@ -239,11 +242,64 @@ describe("DER-181: SurveyPanel Clear all", () => {
   });
 
   it("keeps the deck when the save fails", async () => {
-    const { s, questions } = await mount([QUESTION], [], true);
+    const { s, net, questions } = await mount([QUESTION]);
+    net.gate = () => Promise.reject(new Error("offline"));
     await s.click("gm-survey-clear-all");
     await s.click("Yes, clear all");
     expect(questions()).toHaveLength(1);
     expect(s.text()).toContain("Question editor (1)");
     expect(rt.played).toEqual([]);
+  });
+
+  it("closes an open confirm when a save starts, and locks one opened during the save", async () => {
+    const { s, saved, net } = await mount([QUESTION], [ANSWER]);
+    await s.click("Would You Rather");
+    let finish = () => {};
+    net.gate = () => new Promise<void>((r) => (finish = r));
+    await s.click("gm-survey-clear-all");
+    // Taps that were already on their way when the save started.
+    const lateClear = s.find("gm-survey-clear-all")?.props.onClick as () => void;
+    const latePreset = s.find("Load Cozy Deck")?.props.onClick as () => void;
+    await s.click("💾 Save questions");
+    expect(s.find("gm-survey-clear-confirm")).toBeUndefined();
+    lateClear();
+    for (const button of ["Yes, clear all", "Keep my questions"]) expect(s.find(button)?.props.disabled, button).toBe(true);
+    latePreset();
+    for (const button of ["Yes, load it", "Keep my deck"]) expect(s.find(button)?.props.disabled, button).toBe(true);
+    finish();
+    await s.settle();
+    expect(s.find("Yes, load it")?.props.disabled).toBe(false);
+    expect(saved).toHaveLength(1);
+  });
+
+  it("dropping an unsaved deck closes the starter deck confirm too", async () => {
+    const { s } = await mount([]);
+    await s.click("Would You Rather");
+    await s.click("Load Cozy Deck");
+    expect(s.find("Yes, load it")).toBeDefined();
+    await s.click("gm-survey-clear-all");
+    expect(s.find("Yes, load it")).toBeUndefined();
+  });
+
+  it("a failed clear replaces an earlier save's success toast with the error", async () => {
+    const { s, net } = await mount([QUESTION]);
+    const banners = () => s.ids("tone");
+    await s.click("Would You Rather");
+    await s.click("💾 Save questions");
+    expect(banners()).toEqual(["success"]);
+    net.gate = () => Promise.reject(new Error("offline"));
+    await s.click("gm-survey-clear-all");
+    await s.click("Yes, clear all");
+    expect(banners()).toEqual(["error"]);
+  });
+
+  it("hides peeked answers again once the deck is cleared and reloaded", async () => {
+    const { s } = await mount([QUESTION], [ANSWER], { blindBoxMode: true });
+    await s.click("👀 Peek");
+    expect(s.ids("data-blurred")).toEqual(["false"]);
+    await s.click("gm-survey-clear-all");
+    await s.click("Yes, clear all");
+    await s.click("Load Cozy Deck");
+    expect(s.ids("data-blurred")).toEqual(["true"]);
   });
 });

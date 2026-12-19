@@ -259,11 +259,12 @@ fn default_demo_path() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../content/demo/family.json")
 }
 
-/// If a listener is on all interfaces, advertise this machine's LAN IP;
-/// otherwise advertise the bound address as-is.
+/// If a listener is on all IPv4 interfaces, advertise this machine's LAN IP;
+/// otherwise advertise the bound address as-is. `[::]` counts as "otherwise":
+/// an IPv6-only socket (the Windows default) doesn't answer on the IPv4 address.
 pub fn default_lan_base(addr: SocketAddr) -> String {
     let port = addr.port();
-    if addr.ip().is_unspecified() {
+    if addr.is_ipv4() && addr.ip().is_unspecified() {
         // Connecting a UDP socket sends no packets; it just picks the outbound interface.
         let lan_ip = std::net::UdpSocket::bind("0.0.0.0:0")
             .and_then(|s| s.connect("192.168.0.1:9").map(|_| s))
@@ -284,7 +285,7 @@ pub fn default_lan_base(addr: SocketAddr) -> String {
 /// submit port, so links use the GM listener, which also serves `/submit` and
 /// `/api/submit/*`. Otherwise they use the submit listener itself.
 pub fn default_lan_submit_base(gm_addr: SocketAddr, submit_addr: SocketAddr, lan_app_base_url: &str) -> String {
-    if submit_addr.ip().is_loopback() && gm_addr.ip().is_unspecified() {
+    if submit_addr.ip().is_loopback() && gm_addr.is_ipv4() && gm_addr.ip().is_unspecified() {
         return lan_app_base_url.trim_end_matches('/').to_string();
     }
     default_lan_base(submit_addr)
@@ -825,6 +826,13 @@ mod tests {
         let base = default_lan_submit_base(addr("0.0.0.0:3001"), open, "http://10.11.12.9:3001");
         assert_eq!(base, default_lan_base(open));
         assert!(base.ends_with(":3002"), "{base}");
+    }
+
+    #[test]
+    fn an_ipv6_wildcard_bind_never_advertises_an_ipv4_address() {
+        let gm = addr("[::]:3001");
+        assert_eq!(default_lan_base(gm), "http://[::]:3001");
+        assert_eq!(default_lan_submit_base(gm, addr("[::1]:3002"), "http://10.11.12.9:3001"), "http://[::1]:3002");
     }
 
     /// Puts the two variables back when the test ends, pass or fail.
