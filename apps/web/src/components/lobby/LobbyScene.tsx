@@ -30,6 +30,8 @@ import { ChibiCrowd } from "./ChibiCrowd";
 import { SHADOW_CAPACITY, writeContactShadows } from "./contactShadows";
 import { crowdCapacity } from "./crowdSlots";
 import { CHIBI_RADIUS, LobbyChibi, type AvatarRegistry, type AvatarRuntime, type FallFx, type FallSample, type StageRuntime } from "./LobbyChibi";
+import { LobbyIsland } from "../../kit3d/LobbyIsland";
+import { lobbyIslandColliders, insidePlaza } from "../../kit3d/lobbyIslandColliders";
 import { LobbyPlayground, toyBlocks, type Playground } from "./LobbyPlayground";
 import { SkyWorld } from "../../kit3d/SkyWorld";
 import { LooseProps, toyRadii, type PropBodies } from "./LooseProps";
@@ -108,6 +110,23 @@ function SlabBody({ joinUrl, snapped, still }: { joinUrl: string; snapped: boole
           <CuboidCollider key={`${c.position[0]},${c.position[2]}`} ref={ref} args={[...c.half]} position={[...c.position]} friction={0.6} />
         );
       })}
+    </RigidBody>
+  );
+}
+
+function LobbyIslandBody({ deck, def }: { deck: DeckLayout; def: SetDef }) {
+  const { boxes, discs, slopes } = useMemo(() => lobbyIslandColliders(deck, def.ledge), [deck, def]);
+  return (
+    <RigidBody type="fixed" colliders={false}>
+      {boxes.map((c, i) => (
+        <CuboidCollider key={"box" + i} {...c} />
+      ))}
+      {discs.map((c, i) => (
+        <CylinderCollider key={"disc" + i} {...c} friction={0.8} />
+      ))}
+      {slopes.map((c, i) => (
+        <CuboidCollider key={"ramp" + i} {...c} friction={0.18} />
+      ))}
     </RigidBody>
   );
 }
@@ -404,7 +423,14 @@ function World({
       for (const a of registry.values()) add(a.body(), CHIBI_RADIUS);
       const { footprints: fp, radii, deck: dk } = stageRef.current;
       propBodies.current.forEach((b, i) => add(b, radii[i] ?? 0.6));
-      const spot = respawnPoint({ radius: radius + SPAWN_MARGIN, occupied, clear: (x, z, m) => clearOf(fp, x, z, m), bounds: dk.bounds });
+      const spot = respawnPoint({
+        radius: radius + SPAWN_MARGIN,
+        occupied,
+        ...(stageRef.current.def.id === "lobby" ? { center: [1.72, 2.14] as const } : {}),
+        clear: (x, z, m) =>
+          (stageRef.current.def.id !== "lobby" || (insidePlaza(dk, x, z, Math.max(m, radius)) && x > 0.92 && z > 0.98)) && clearOf(fp, x, z, m),
+        bounds: dk.bounds,
+      });
       reservedDrops.current.push({ x: spot.x, y: spot.y, z: spot.z, r: radius + SPAWN_MARGIN, at: now });
       return spot;
     },
@@ -759,23 +785,25 @@ function World({
 
   return (
     <>
-      {def.id === "lobby" && (
-        <>
-          <SkyWorld center={CAMERA_TARGET} />
-          <LobbyPlayground play={play} deck={deck} />
-          <directionalLight
-            castShadow
-            position={[6, 14, 8]}
-            shadow-mapSize={[1024, 1024]}
-            shadow-camera-left={-18}
-            shadow-camera-right={18}
-            shadow-camera-bottom={-18}
-            shadow-camera-top={18}
-            shadow-normalBias={0.025}
-          />
-        </>
-      )}
-      <Island position={ORIGIN} room={def.id === "lobby" || !baked} deck={deck} />
+      <group name="platform-slot">
+        {def.id === "lobby" && (
+          <>
+            <SkyWorld center={CAMERA_TARGET} />
+            <LobbyPlayground play={play} />
+            <directionalLight
+              castShadow
+              position={[6, 14, 8]}
+              shadow-mapSize={[1024, 1024]}
+              shadow-camera-left={-18}
+              shadow-camera-right={18}
+              shadow-camera-bottom={-18}
+              shadow-camera-top={18}
+              shadow-normalBias={0.025}
+            />
+          </>
+        )}
+        {def.id === "lobby" ? <LobbyIsland deck={deck} /> : <Island position={ORIGIN} room={false} deck={deck} />}
+      </group>
       {/* A stable parent for the swappable set: R3F leaves keyed root-level siblings in the scene on unmount. */}
       <group name="stage-slot">
         {def.id === "lobby" || !baked ? (
@@ -794,7 +822,7 @@ function World({
         )}
       </group>
       <CloudLedge position={[def.ledge.x, def.ledge.top, def.ledge.z]} hx={def.ledge.hx} hz={def.ledge.hz} pulse={cloudPulse} />
-      <IslandBody key={`${def.id === "lobby" ? "lobby" : "act"}@${deck.scale}`} def={def} deck={deck} />
+      {def.id === "lobby" ? <LobbyIslandBody key={deck.scale} def={def} deck={deck} /> : <IslandBody key={deck.scale} def={def} deck={deck} />}
       <group visible={!qrTucked}>
         <QrSlab url={joinUrl} snapped={slabSnapped} chaos={SLAB_POSE} onProgress={onProgress} still={still} quake={hold === "windup"} />
       </group>

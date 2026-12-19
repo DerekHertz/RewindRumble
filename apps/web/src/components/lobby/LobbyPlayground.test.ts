@@ -1,3 +1,4 @@
+import { insidePlaza } from "../../kit3d/lobbyIslandColliders";
 import { spawnPoint } from "./layout";
 import { expect, it } from "vitest";
 import { toyBlocks, landing, orbit, restack, trigger } from "./LobbyPlayground";
@@ -9,8 +10,8 @@ it("only springs a hard couch landing", () => {
   expect(landing(-4, 1.5, 1.09, -3.5, 0)).toBe(0);
 });
 it("catapults once per 1200ms", () => {
-  expect(landing(-4.6, -1.85, 0.12, 0, 0)).toBe(10.5);
-  expect(landing(-4.6, -1.85, 0.12, 0, 1)).toBe(0);
+  expect(landing(-3.35, -3.1, 0.12, 0, 0)).toBe(10.5);
+  expect(landing(-3.35, -3.1, 0.12, 0, 1)).toBe(0);
 });
 it("orbits tangentially", () => {
   expect(orbit(-0.6, 6.9)).toEqual({ x: 0, z: 1.6 });
@@ -30,6 +31,7 @@ it("keeps routes open", () => {
   expect(LOOSE_PROPS).toHaveLength(13);
   for (let i = 0; i < 12; i++) {
     const { x, z } = spawnPoint(i);
+    expect(insidePlaza(BASE_DECK, x, z, 0.42)).toBe(true);
     for (const [a, , b, w, , d] of toyBlocks(BASE_DECK)) expect(Math.max(Math.abs(x - a) - w, Math.abs(z - b) - d)).toBeGreaterThan(0.42);
   }
   for (const [x, z] of [

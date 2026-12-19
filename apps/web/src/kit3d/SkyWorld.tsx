@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { useMemo, useRef, useEffect } from "react";
 import { useFrame } from "@react-three/fiber";
 import { fromRef, CAMERA_QUAT } from "./stage";
-import { makeToonMaterial, merge, part, sceneTimeUniform } from "./toon";
+import { hullGeometry, makeOutlineMaterial, makeToonMaterial, merge, part, sceneTimeUniform } from "./toon";
 
 function skyArt() {
   const stars = [],
@@ -29,7 +29,14 @@ function skyArt() {
     part(new THREE.CylinderGeometry(0.95, 1, 0.23, 8), "#95B566", [0, 0, 0]),
     ...[-0.35, 0.23].map((x) => part(new THREE.ConeGeometry(0.4, x + 0.9, 7), "#418A70", [x, 0.45, 0])),
   ]);
-  return { rock, mat: makeToonMaterial(), stars: new THREE.BufferGeometry().setFromPoints(stars), lines: new THREE.BufferGeometry().setFromPoints(lines) };
+  return {
+    rock,
+    hull: hullGeometry(rock),
+    ink: makeOutlineMaterial(1.6),
+    mat: makeToonMaterial(),
+    stars: new THREE.BufferGeometry().setFromPoints(stars),
+    lines: new THREE.BufferGeometry().setFromPoints(lines),
+  };
 }
 
 export function SkyWorld({ center }: { center: readonly [number, number, number] }) {
@@ -63,8 +70,9 @@ export function SkyWorld({ center }: { center: readonly [number, number, number]
  `}
             fragmentShader={`
  varying float h;
- void main(){vec3 dusk=mix(vec3(1.,.81,.48),vec3(.76,.52,.56),smoothstep(.05,.57,h));
- gl_FragColor=vec4(mix(dusk,vec3(.115,.15,.31),smoothstep(.33,1.,h)),1.);}
+ void main(){vec3 dusk=mix(vec3(155.,107.,124.),vec3(88.,72.,126.),smoothstep(0.,.23,h));
+ dusk=mix(dusk,vec3(47.,49.,98.),smoothstep(.22,.63,h));
+ gl_FragColor=vec4(mix(dusk,vec3(24.,26.,56.),smoothstep(.63,1.,h))/255.,1.);}
  `}
           />
         </mesh>
@@ -93,7 +101,11 @@ export function SkyWorld({ center }: { center: readonly [number, number, number]
             [126, 238],
           ].map(([x = 0, y = 0], i) => {
             const p = fromRef(x, y, -62, 16 / 9);
-            return <mesh key={i} geometry={art.rock} material={art.mat} position={p} scale={1 - i * 0.22} userData={{ base: p.y }} />;
+            return (
+              <mesh key={i} geometry={art.rock} material={art.mat} position={p} scale={1 - i * 0.22} userData={{ base: p.y }}>
+                <mesh geometry={art.hull} material={art.ink} />
+              </mesh>
+            );
           })}
         </group>
       </group>

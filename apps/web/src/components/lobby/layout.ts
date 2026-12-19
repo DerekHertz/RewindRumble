@@ -98,7 +98,7 @@ export const OPEN_DECK: readonly [number, number] = [0.9, 1.3];
  * line up side by side across the open deck instead of hiding behind each other along the view axis.
  */
 const SPAWNS: ReadonlyArray<readonly [number, number]> = [
-  [-4.2, 1.6], [-1.4, 1.6], [1.4, 1.6], [4.2, 0.4],
+  [-4.2, 1.6], [-1.4, 1.6], [1.4, 1.6], [3.98, -0.5],
   [0, -1.2], [2.8, -1.6], [-4.4, -0.2],
   [-2.4, 3.6], [0, 3.6], [2.2, 2.6],
   [0.7, -3.4], [2.6, -3.6],

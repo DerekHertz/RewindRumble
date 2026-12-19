@@ -193,7 +193,11 @@ export function LooseProps({
           key={prop.name}
           ref={(b) => void (bodies.current[i] = b)}
           colliders={false}
-          position={[prop.at[0], DECK_TOP + prop.y + 0.02, prop.at[1]]}
+          position={[
+            prop.at[0] + (play && i === 6 ? play.room[0] : 0),
+            DECK_TOP + prop.y + 0.02 + (play && i === 6 ? 1.35 : 0),
+            prop.at[1] + (play && i === 6 ? play.room[1] : 0),
+          ]}
           linearDamping={0.55}
           angularDamping={0.9}
           ccd

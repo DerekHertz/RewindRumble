@@ -41,7 +41,7 @@ export const LOOSE_PROPS: readonly LooseProp[] = [
     restitution: 0.35,
     friction: 0.7,
   },
-  { name: "mint cushion", at: [-2.8, -4.1], y: 0.22, collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] }, mass: 0.25, restitution: 0.35, friction: 0.7 },
+  { name: "mint cushion", at: [4.58, 4.45], y: 0.22, collider: { kind: "cuboid", half: [0.55, 0.2, 0.55] }, mass: 0.25, restitution: 0.35, friction: 0.7 },
   { name: "beach ball", at: [-0.2, 5.8], y: BALL_R, collider: { kind: "ball", radius: BALL_R }, mass: 0.14, restitution: 0.78, friction: 0.5 },
   // Front-right of the open deck: nearer the camera than the first arrivals, so nobody stands in front of it.
   { name: "party die", at: [4.15, 2.75], y: 0.42, collider: { kind: "cuboid", half: [0.42, 0.42, 0.42] }, mass: 0.35, restitution: 0.25, friction: 0.6 },

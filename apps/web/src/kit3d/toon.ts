@@ -56,7 +56,7 @@ const TOON_BANDS = /* glsl */ `
     float rim = pow(1.-clamp(dot(N,eye),0.,1.),3.)*smoothstep(-.4,.6,N.y);
     float gloss = step(.976,dot(N,normalize(eye+uLight)));
     float occlusion = mix(.15,1.,smoothstep(.0,.35,vDeckDistance)) * smoothstep(-1.,.2,N.y);
-    return base*(band+.1*bounce)*mix(.78,1.,occlusion)+vec3(1.,.69,.32)*(.32*rim+.16*gloss);
+    return base*(band+.1*bounce)*mix(.78,1.,occlusion)+vec3(1.,.69,.32)*(.16*rim+.16*gloss);
   }
 `;
 

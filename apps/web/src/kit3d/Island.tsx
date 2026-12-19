@@ -312,7 +312,7 @@ export function buildLobbyRoom(): RoomBuild {
   }
   const leather = "#904734";
   const chair = (g: THREE.BufferGeometry, c: string, x: number, y: number, z: number, tilt = 0) =>
-    outlined.push(part(g, c, [-4.6 + x, y0 + y, -3.1 + z], [tilt, 0, 0]));
+    outlined.push(part(g, c, [-4.6 + z, y0 + y, -3.1 - x], [0, Math.PI / 2, -tilt]));
   chair(rbox(1.66, 0.72, 1.48, 0.18), leather, 0, 0.41, 0);
   chair(rbox(1.38, 0.33, 1.27, 0.14), "#BC6944", 0, 0.77, 0.12);
   chair(rbox(1.75, 1.55, 0.47, 0.18), leather, 0, 1.17, -0.62, -0.18);

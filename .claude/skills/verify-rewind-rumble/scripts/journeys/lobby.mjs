@@ -193,6 +193,7 @@ const seatOnline = async (s, id) => (await roomInfo(s)).players.find((p) => p.me
 
 export default async function lobby(s) {
   const proof = new Proof(s, "lobby");
+  const gpuMemory = {};
   const stamp = Date.now().toString(36);
   const alice = await setupMember(s, `Lobby Lou ${stamp}`, "");
   const bob = await setupMember(s, `Lobby Bea ${stamp}`, "");
@@ -289,9 +290,9 @@ export default async function lobby(s) {
       await shot(tv, "tv-lobby-chaos");
     });
 
-    await proof.step("all seven loose props rest on the deck at load; the party die sits front-right in view", async () => {
+    await proof.step("all thirteen loose props rest on the deck at load; the party die sits front-right in view", async () => {
       const props = await tv.evaluate(() => window.__rrLobby?.props ?? []);
-      const onDeck = props.filter((p) => p && p[1] > 0 && p[1] < 2.5 && p[0] > -6.3 && p[0] < 5.3 && p[2] > -5.3 && p[2] < 7.3);
+      const onDeck = props.filter((p) => p && p[1] > 0 && p[1] < 4.2 && p[0] > -6.3 && p[0] < 5.3 && p[2] > -5.3 && p[2] < 7.3);
       proof.check("TV: 13 prop bodies, all resting on the deck", props.length === 13 && onDeck.length === 13, props.map((p) => p?.map((v) => +v.toFixed(2))));
       const die = props[4];
       proof.check("TV: the party die rests front-right of the open deck (≈ 4.15, 2.75), not behind the crowd", !!die && die[0] > 3 && die[2] > 1.8, die?.map((v) => +v.toFixed(2)));
@@ -630,6 +631,7 @@ export default async function lobby(s) {
       proof.check("TV: 👑 QR Moon Monarch names a chibi standing on the slab (the longest rider; Kai when alone)", v.ok, { crowned: v.crowned, riders: v.riders, at: v.at });
       proof.check("the chibi is standing on the slab (the TV's own rider rule)", hop?.outcome === "aboard", { attempts: hop?.attempt, outcome: hop?.outcome, landed: hop?.sample.me?.p.map((x) => +x.toFixed(2)) });
       await shot(tv, "tv-qr-moon-monarch");
+      gpuMemory.before = await tv.evaluate(() => window.__rrLobby?.memory);
     });
 
     await proof.step("GM SNAP QR FLAT released inside the 330 ms wind-up: nobody is launched, the slab stops rumbling", async () => {
@@ -748,6 +750,7 @@ export default async function lobby(s) {
       await tv.getByText("⏸ Paused by the Game Master").waitFor();
       proof.check("TV: paused banner", (await tvAttr("data-paused")) === "true");
       await shot(tv, "tv-stage-paused");
+      gpuMemory.act = await tv.evaluate(() => window.__rrLobby?.memory);
       proof.check("phone 2 stays connected during the show", (await phoneConnected(phone2)));
       await gm.getByRole("button", { name: "▶️ RESUME" }).click();
       const reset = producer.locator('[data-pace="reset"]');
@@ -779,7 +782,7 @@ export default async function lobby(s) {
       const pos = () => tv.evaluate((id) => window.__rrLobby?.positions?.[id] ?? null, kai.member.id);
       const falls = async () => (await tv.evaluate(() => window.__rrLobby?.falls ?? [])).filter((f) => f.id === kai.member.id);
       const before = (await falls()).length;
-      // Walk to the front-left deck, then straight off the +z edge (deck ends at z 7.3).
+      // Walk to the front-left deck, then straight off the +z edge (past the curved rim).
       for (let i = 0; i < 300; i++) {
         const p = await pos();
         if (p && Math.hypot(-2.4 - p[0], 5.2 - p[2]) < 0.5 && p[1] > -0.1) break;
@@ -885,6 +888,8 @@ export default async function lobby(s) {
       await sleep(1200);
       const k = await tv.evaluate(() => window.__kit3d ?? null);
       proof.writeJson("tv-budget.json", k);
+      gpuMemory.after = await tv.evaluate(() => window.__rrLobby?.memory);
+      proof.writeJson("tv-memory.json", gpuMemory);
       proof.check("TV: __kit3d.maxCalls ≤ 65", !!k && k.maxCalls > 0 && k.maxCalls <= 65, k?.maxCalls);
       proof.check("TV: __kit3d.maxTriangles ≤ 75,000", !!k && k.maxTriangles > 0 && k.maxTriangles <= 75_000, k?.maxTriangles);
     });

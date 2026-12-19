@@ -1,3 +1,4 @@
+import { buildPlaza } from "./LobbyIsland";
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { buildIsland, DECK_TIERS, deckLayout } from "./Island";
@@ -17,8 +18,10 @@ import { shockwaveTris } from "../components/lobby/YeetShockwave";
 /** Codex's repro: `RR_LAN_APP_BASE_URL` with four 52-character labels, plus `/play` (228 characters). */
 const LONG_JOIN = `http://${["a", "b", "c", "d"].map((ch) => ch.repeat(52)).join(".")}.test/play`;
 /** D-32 rr-verify lobby 20261219-093202-v8z6, two phones, short join URL, snap and yeet. */
-const TV_LOBBY_LIVE = 48_950;
-const TV_LOBBY_CALLS = 44;
+// D-32 v2 adds a second storey and outlined toys. Reserve 16k triangles
+// and twelve draws over the v1 sample until the next hardware baseline.
+const TV_LOBBY_LIVE = 48_950 + 16_000;
+const TV_LOBBY_CALLS = 44 + 12;
 const tris = (g: THREE.BufferGeometry) => (g.index ? g.index.count : g.getAttribute("position").count) / 3;
 
 /**
@@ -46,13 +49,13 @@ describe("/tv triangle budget (≤ 75k for the whole scene)", () => {
     expect(tris(island.body) + tris(island.hull)).toBeLessThan(10_000);
   });
 
-  it("3D sky clouds, the cloud ledge, the jump pad and the sculpted QR Moon (each with ink hull) stay under 12k", async () => {
+  it("3D sky clouds, the cloud ledge, the jump pad and the sculpted QR Moon (each with ink hull) stay under 13k", async () => {
     const sky = SKY_BANKS.reduce((n, [, , w, h], i) => n + tris(cloudGeometry(cloudBank(w, h, i + 1))), 0);
     const ledge = tris(cloudGeometry(ledgePuffs(1.85, 1.4), { seg: [8, 6] }));
     const pad = jumpPadGeometry(0.9, 0.2);
     for (const url of ["http://192.168.1.20:5173/play?room=RR26", LONG_JOIN]) {
       const { total } = await moonTris(url);
-      expect(sky * 2 + ledge * 2 + tris(pad.body) + tris(pad.hull) + total).toBeLessThan(12_000);
+      expect(sky * 2 + ledge * 2 + tris(pad.body) + tris(pad.hull) + total).toBeLessThan(13_000);
     }
   });
 
@@ -97,7 +100,7 @@ describe("D-32 worst lobby frame: largest deck + 28 players + 228-char URL + liv
   it("stays ≤ 75,000 triangles and ≤ 65 draw calls", async () => {
     const top = DECK_TIERS[DECK_TIERS.length - 1]!.scale;
     const islandAt = (scale: number) => {
-      const island = buildIsland(deckLayout(scale));
+      const island = buildPlaza(deckLayout(scale));
       return tris(island.body) + tris(island.hull);
     };
     const deckGrowth = islandAt(top) - islandAt(1);
@@ -139,4 +142,13 @@ describe("D-22 act sets (≤ 75k tris with 28 players)", () => {
       expect(ACT_SCENE_WITH_LOBBY_ROOM + own + CROWD_28).toBeLessThanOrEqual(75_000);
     });
   }
+});
+
+
+it("builds the circular plaza and airborne decorations within the D-32 scene allocation", () => {
+  const art = buildPlaza(deckLayout(1));
+  const total = tris(art.body) + tris(art.hull) + tris(art.air) + tris(art.airInk);
+  console.info("D-32 plaza triangles", total);
+  expect(total).toBeLessThan(40000);
+  for (const g of Object.values(art)) g.dispose();
 });

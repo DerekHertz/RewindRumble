@@ -21,11 +21,14 @@ No passing check grants deployment, publication, owner policy approval or visual
 Automated geometry and GPU checks do not replace Derek's visual acceptance. Owner gadget-policy
 approval remains separate.
 
-## D-32 Sky-Terrace
+## D-32 circular Sky-Plaza
 
 The lobby pairs teal upholstery and saddle leather with honey oak, brass and emerald ivy.
 Keep the three cel bands and #1F1D36 outlines legible against the dusk gradient.
-Use local additive light and emissive details so the snapped QR stays sharp.
+Keep the circular compass plaza distinct from the raised oak veranda and floating launch pier.
+Use plum and sandstone facets on both spires. Outline foreground silhouettes at 2.2 to 2.6 px
+and distant islets at 1.6 px. Reserve tight halos for lanterns and bulbs. Brass and wood
+define the record rim against the twilight backdrop. Keep the snapped QR sharp.
 Batch the thirteen rigid toys into one body and one ink hull. Each ambient or burst pool
 uses a single instanced draw. The live TV ceiling across every set is 75,000 triangles
 and 65 draw calls, targeting 60 FPS. Check both peaks and QR decoding with the lobby journey.

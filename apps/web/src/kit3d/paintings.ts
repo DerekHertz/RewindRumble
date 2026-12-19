@@ -561,3 +561,35 @@ export function cellQuad(cell: AtlasCell, height: number, anchor: "center" | "bo
   }
   return g;
 }
+
+/** Radially cut oak boards with a terrazzo compass rose and two brass stringers. */
+export function paintCircularPlaza(){
+ const [c,g]=canvas(1536,1536),rand=rng(32);
+ g.translate(768,768);
+ const tau=Math.PI*2;
+ for(let i=0;i<36;i++){
+ g.save();g.rotate(tau*i/36);
+ for(let j=0;j<4;j++){
+ const a=140+j*148,b=a+148;
+ g.beginPath();g.arc(0,0,b,0,tau/36);g.arc(0,0,a,tau/36,0,true);g.closePath();
+ g.fillStyle=["#DC9959","#DA9052","#E5AA68","#E8AB67"][Math.floor(rand()*4)]!;g.fill();
+ g.strokeStyle="#945330";g.lineWidth=3;g.stroke();
+ for(let n=0;n<6;n++){g.rotate(.022);g.fillStyle="rgba(114,61,40,.13)";g.fillRect(a+rand()*64,0,25+rand()*42,2);}
+ g.rotate(-.132);
+ }
+ g.restore();
+ }
+ for(const r of [165,552,713]){
+ g.beginPath();g.arc(0,0,r,0,tau);g.lineWidth=29;g.strokeStyle="#8A5038";g.stroke();g.lineWidth=20;g.strokeStyle="#FFE0A1";g.stroke();
+ }
+ g.fillStyle="#FFF0C6";g.beginPath();g.arc(0,0,151,0,tau);g.fill();
+ for(let i=0;i<320;i++){
+ const a=rand()*tau,r=Math.sqrt(rand())*150;
+ g.fillStyle=i%2?"#DB9973":"#A6AAA2";g.fillRect(r*Math.cos(a),r*Math.sin(a),5,4);
+ }
+ for(let i=0;i<16;i++){
+ g.rotate(tau/16);g.beginPath();g.moveTo(0,-29);g.lineTo(i%2?136:304,0);g.lineTo(0,29);g.closePath();
+ g.fillStyle=i%2?"#CA654B":"#FFF3CC";g.fill();g.strokeStyle="#915937";g.lineWidth=4;g.stroke();
+ }
+ return c;
+}

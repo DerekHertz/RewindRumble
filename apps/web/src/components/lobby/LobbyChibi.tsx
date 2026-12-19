@@ -1,3 +1,4 @@
+import { DRUM, RISE } from "../../kit3d/lobbyIslandColliders";
 import { landing, orbit, trigger, type Playground } from "./LobbyPlayground";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useFrame } from "@react-three/fiber";
@@ -423,12 +424,18 @@ export function LobbyChibi({
     toy.turn = null;
     if (play && grounded && now >= launchUntil.current && v.y < 1) {
       const h = p.y - DECK_TOP;
-      const lift = landing(p.x - play.room[0], p.z - play.room[1], h, prevVy.current, toy.chair - now);
-      if (lift) {
+      const lift = landing(p.x - play.room[0], p.z - play.room[1], h - RISE, prevVy.current, toy.chair - now);
+      if (Math.abs(h) < 0.16 && Math.hypot(p.x - play.room[0] - DRUM.x, p.z - play.room[1] - DRUM.z) < DRUM.r) {
+        b.setLinvel({ x: -3.6, y: 10, z: -2.25 }, true);
+        launchUntil.current = now + 720;
+        runtime.bubble("🥁 BOING!");
+        play.sound("boing");
+        play.spawn("stars", p.x, p.y, p.z);
+      } else if (lift) {
         const chair = lift === 10.5;
         if (chair) toy.chair = now + 1200;
 
-        b.setLinvel({ x: v.x, y: lift, z: chair ? 4.5 : v.z }, true);
+        b.setLinvel({ x: chair ? 5.5 : v.x, y: lift, z: v.z }, true);
         launchUntil.current = now + 160;
         runtime.bubble(chair ? "🛋️ RECLINED!" : "🛋️ BOING!");
         play.sound("boing");
