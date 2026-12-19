@@ -8,7 +8,7 @@ import { hullGeometry, MAX_RIGID_BODIES } from "./toon";
 import { cloudBank, cloudGeometry, ledgePuffs, SKY_BANKS } from "./Clouds";
 import { jumpPadGeometry } from "./JumpPad";
 import { cityMatrix, linkDna, planCity } from "./qrCity";
-import { HULL_GRID, HULL_SEGMENTS, MOON_GRID, MOON_SEGMENTS, moonDioramaGeometry, moonMorphGeometry, moonMorphTris, starShape } from "./QrSlab";
+import { buildModules, HULL_GRID, HULL_SEGMENTS, MOON_GRID, MOON_SEGMENTS, moonDioramaGeometry, moonMorphGeometry, moonMorphTris, starShape } from "./QrSlab";
 import { STAGE_SET_IDS } from "./sets/cue";
 import { SET_DEFS } from "./sets/defs";
 import { bakeRig, bakeSet } from "./sets/StageSet";
@@ -35,13 +35,23 @@ async function moonTris(url: string) {
   const hull = moonMorphGeometry(city.moon, HULL_GRID, HULL_SEGMENTS);
   const diorama = moonDioramaGeometry(city);
   const star = starShape();
+  const layer = buildModules(city);
+  const modules = tris(layer.geometry);
+  expect(modules).toBeLessThanOrEqual(2600);
+  expect(layer.geometry.groups).toHaveLength(0);
+  const disposed: string[] = [];
+  layer.geometry.addEventListener("dispose", () => disposed.push("geometry"));
+  layer.material.addEventListener("dispose", () => disposed.push("material"));
+  layer.dispose();
+  expect(disposed).toEqual(["geometry", "material"]);
   const parts = {
+    modules,
     moon: tris(moon),
     hull: tris(hull),
     diorama: tris(diorama) + tris(hullGeometry(diorama)),
     stars: city.stars.length * (tris(star) + tris(hullGeometry(star))),
   };
-  return { ...parts, total: parts.moon + parts.hull + parts.diorama + parts.stars };
+  return { ...parts, total: parts.modules + parts.moon + parts.hull + parts.diorama + parts.stars };
 }
 
 describe("/tv triangle budget (≤ 75k for the whole scene)", () => {
@@ -50,34 +60,35 @@ describe("/tv triangle budget (≤ 75k for the whole scene)", () => {
     expect(tris(island.body) + tris(island.hull)).toBeLessThan(10_000);
   });
 
-  it("3D sky clouds, the cloud ledge, the jump pad and the sculpted QR Moon (each with ink hull) stay under 13k", async () => {
+  it("3D sky clouds, the cloud ledge, the jump pad and the sculpted QR Moon (each with ink hull) stay under 13k before the separately capped modules", async () => {
     const sky = SKY_BANKS.reduce((n, [, , w, h], i) => n + tris(cloudGeometry(cloudBank(w, h, i + 1))), 0);
     const ledge = tris(cloudGeometry(ledgePuffs(1.85, 1.4), { seg: [8, 6] }));
     const pad = jumpPadGeometry(0.9, 0.2);
     for (const url of ["http://192.168.1.20:5173/play?room=RR26", LONG_JOIN]) {
-      const { total } = await moonTris(url);
-      expect(sky * 2 + ledge * 2 + tris(pad.body) + tris(pad.hull) + total).toBeLessThan(13_000);
+      const { total, modules } = await moonTris(url);
+      expect(sky * 2 + ledge * 2 + tris(pad.body) + tris(pad.hull) + total - modules).toBeLessThan(13_000);
     }
   });
 
   it("the moon morph mesh triangle counts are the real geometry's, fixed per resolution (not per link)", async () => {
     for (const url of ["http://192.168.1.20:5173/play?room=RR26", LONG_JOIN]) {
-      const { moon, hull, total } = await moonTris(url);
+      const { moon, hull, total, modules } = await moonTris(url);
       expect(moon).toBe(moonMorphTris(MOON_GRID, MOON_SEGMENTS));
       expect(hull).toBe(moonMorphTris(HULL_GRID, HULL_SEGMENTS));
       // D-26's sculpted moon (finer relief mesh, terraces, chunky boulders). Measured with WebCrypto Link DNA:
       // the 39-char fixture is 6,992 triangles and the 228-char URL is 7,144 (moon 3,632 + hull 864 + landmarks).
-      expect(total).toBeLessThanOrEqual(7_500);
+      expect(total - modules).toBeLessThanOrEqual(7_500);
     }
   });
 
   it("the 228-character join URL: the whole /tv scene with the moon stays ≤ 75k", async () => {
     const short = await moonTris("http://192.168.1.20:5173/play?room=RR26");
     const long = await moonTris(LONG_JOIN);
-    // Only the diorama and star count vary per link; the morph mesh is the same size for any URL.
+    console.info("Module triangles (short, 228-char)", short.modules, long.modules);
+    // Include the module layer in the link-dependent growth.
     expect(Math.abs(long.total - short.total)).toBeLessThan(1_500);
     // The live scene minus its (short-link) moon, plus the longest link's moon.
-    expect(TV_LOBBY_LIVE - short.total + long.total).toBeLessThanOrEqual(75_000);
+    expect(TV_LOBBY_LIVE + short.modules - short.total + long.total).toBeLessThanOrEqual(75_000);
   });
 
   it("all loose props (body + ink hull) cost under 4k triangles in one rigid mesh", () => {
@@ -110,14 +121,14 @@ describe("D-32 worst lobby frame: largest deck + 28 players + 228-char URL + liv
     // on top of the measured frame (which already drew two), so this over- rather than under-counts.
     const crowd = 2 * crowdCapacity(28) + 2 * SHADOW_CAPACITY;
     // The shockwave is charged in full even though the measured frame may already include it.
-    const worst = TV_LOBBY_LIVE + deckGrowth + Math.max(0, moonGrowth) + crowd + shockwaveTris() + 96 * 36; // Full 10-vertex extruded star pool.
+    const worst = TV_LOBBY_LIVE + 2600 + deckGrowth + Math.max(0, moonGrowth) + crowd + shockwaveTris() + 96 * 36; // Full 10-vertex extruded star pool.
     expect(deckGrowth).toBeGreaterThanOrEqual(0);
     expect(worst).toBeLessThanOrEqual(LOBBY_TRI_CAP);
     // Draw calls don't scale with the deck, the roster (instanced) or the link (same meshes); the shockwave is
-    // one ring + one spark mesh. Reserve a third draw for a simultaneous toy burst.
-    expect(TV_LOBBY_CALLS + 3).toBeLessThanOrEqual(LOBBY_CALL_CAP);
+    // one ring + one spark mesh. Reserve one draw each for a simultaneous toy burst and the modules.
+    expect(TV_LOBBY_CALLS + 4).toBeLessThanOrEqual(LOBBY_CALL_CAP);
     console.info(
-      `D-32 worst lobby frame: ${worst} tris (deck +${deckGrowth}, moon +${moonGrowth}, crowd +${crowd}, shockwave +${shockwaveTris()}), ≤ ${TV_LOBBY_CALLS + 3} calls`,
+      `D-32 worst lobby frame: ${worst} tris (deck +${deckGrowth}, moon +${moonGrowth}, crowd +${crowd}, shockwave +${shockwaveTris()}), ≤ ${TV_LOBBY_CALLS + 4} calls`,
     );
   });
 });

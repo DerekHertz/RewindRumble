@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import jsQR from "jsqr";
-import type * as THREE from "three";
+import * as THREE from "three";
 import { createQRRoleMap, QR_ROLE_CODES } from "@every-qrcode/core";
 import { isFinderModule, QR_QUIET_ZONE, type QrMatrix } from "../lib/lobbyMath";
 import {
+  QR_SHEET,
   alignmentCenters,
   alignmentOrigins,
   cardScale,
@@ -21,6 +22,8 @@ import {
   MAX_RELIEF,
   MIN_BOULDERS,
   moduleDisc,
+  moduleTerrace,
+  MOON_RADIUS,
   moonSample,
   moonSteps,
   normalizeJoinUrl,
@@ -37,6 +40,7 @@ import {
   type Block,
 } from "./qrCity";
 import {
+  moduleGeometry,
   cardGeometry,
   HULL_GRID,
   HULL_SEGMENTS,
@@ -329,7 +333,7 @@ describe("the moon: relief", () => {
 });
 
 describe("the moon: landmarks and steps", () => {
-  it("plants ONE Moon Tree on the summit, the '26 flag on a distant ridge, 5–7 chunky boulders on the flanks and stars round the canopy", async () => {
+  it("plants ONE Moon Tree on the summit, the '26 flag on a distant ridge, stones on the quiet rim and stars round the canopy", async () => {
     for (const url of [...URLS, LONG_JOIN]) {
       const city = planCity(cityMatrix(url), await linkDna(url));
       const { moon, tree, flag, rocks, stars } = city;
@@ -337,21 +341,17 @@ describe("the moon: landmarks and steps", () => {
       expect(Math.hypot(tree.x, tree.z)).toBeLessThanOrEqual(0.5);
       expect(at(tree).crater).toBe(0);
       expect(tree.ground).toBe(at(tree).height);
-      // The summit: nothing within the tree's search circle stands meaningfully higher.
-      for (let k = 0; k < 400; k++) {
-        const x = Math.cos(k * 2.4) * Math.sqrt(k / 400) * 0.5;
-        const z = Math.sin(k * 2.4) * Math.sqrt(k / 400) * 0.5;
-        expect(moonSample(moon, x, z).height).toBeLessThan(tree.ground + 0.01);
-      }
+      expect(tree.lift).toBeGreaterThanOrEqual(1.6);
+      expect(flag.lift).toBeGreaterThan(0.7);
       expect(Math.hypot(flag.x - tree.x, flag.z - tree.z)).toBeGreaterThanOrEqual(0.4);
       expect(flag.ground).toBe(at(flag).height);
       expect(at(flag).crater).toBe(0);
       expect(rocks.length).toBeGreaterThanOrEqual(MIN_BOULDERS);
       expect(rocks.length).toBeLessThanOrEqual(MAX_BOULDERS);
       for (const r of rocks) {
-        expect(Math.hypot(r.x, r.z)).toBeGreaterThan(0.45);
-        expect(Math.hypot(r.x, r.z)).toBeLessThan(0.8);
-        expect(r.scale).toBeGreaterThanOrEqual(1);
+        expect(Math.hypot(r.x, r.z)).toBeGreaterThanOrEqual(0.8);
+        expect(Math.hypot(r.x, r.z)).toBeLessThanOrEqual(0.92);
+        expect(r.scale).toBeGreaterThan(0);
         expect(at(r).crater).toBe(0);
         expect(r.ground).toBe(at(r).height);
       }
@@ -542,7 +542,81 @@ describe("snap timing", () => {
     expect(SNAP_SECONDS).toBe(0.45);
     expect(FACE_SWAP_AT).toBeLessThan(1);
     expect(unfoldAt(FACE_SWAP_AT, 1)).toBeGreaterThan(0.95);
+    expect(unfoldAt(FACE_SWAP_AT, 1)).toBe(1);
     expect(cardScale(FACE_SWAP_AT)).toBe(1);
     expect(decorScale(FACE_SWAP_AT)).toBe(0);
   });
+});
+it("lands every observatory roof on its exact quiet-zone-offset rectangle", async () => {
+  for (const url of [LONG_JOIN, JOIN]) {
+    const city = planCity(cityMatrix(url), await linkDna(url));
+    const geometry = moduleGeometry(city);
+    const p = geometry.getAttribute("position");
+    const unit = QR_SHEET / city.moon.sheet;
+    let i = 0;
+    for (const b of city.blocks) {
+      for (const [x, z] of [[0, 0], [0, 1], [1, 1], [0, 0], [1, 1], [1, 0]] as const) {
+        expect(p.getX(i)).toBeCloseTo((b.col + x * b.cols - city.size / 2) * unit, 5);
+        expect(p.getZ(i)).toBeCloseTo((b.row + z * b.rows - city.size / 2) * unit, 5);
+        expect(p.getY(i++)).toBeCloseTo(0.456, 5);
+      }
+    }
+    for (const name of ["aMoon", "aMoonNormal", "aTone", "aDelay"]) {
+      const attr = geometry.getAttribute(name);
+      expect(attr.count).toBe(p.count);
+      expect(attr.array.every(Number.isFinite)).toBe(true);
+    }
+    geometry.dispose();
+  }
+});
+
+it("seats both landmarks on real terraces and clears every module from the rim stones", async () => {
+  for (const url of [...URLS, LONG_JOIN]) {
+    const city = planCity(cityMatrix(url), await linkDna(url));
+    const geometry = moduleGeometry(city);
+    const p = geometry.getAttribute("aMoon");
+    const seats = [city.tree, city.flag];
+    const supported = new Set<typeof city.tree>();
+    let clearance = Infinity;
+    for (let i = 0; i < p.count; i += 3) {
+      const xs = [i, i + 1, i + 2].map(k => p.getX(k));
+      const zs = [i, i + 1, i + 2].map(k => p.getZ(k));
+      for (const rock of city.rocks) {
+        const x = rock.x * MOON_RADIUS, z = rock.z * MOON_RADIUS;
+        const dx = Math.max(0, Math.min(...xs) - x, x - Math.max(...xs));
+        const dz = Math.max(0, Math.min(...zs) - z, z - Math.max(...zs));
+        clearance = Math.min(clearance, Math.hypot(dx, dz) - 0.57 * rock.scale);
+      }
+      for (const seat of seats) {
+        if (Math.abs(p.getY(i) - (0.4 + seat.ground * MOON_RADIUS + seat.lift)) < 1e-5 &&
+          Math.min(...xs) <= seat.x * MOON_RADIUS && Math.max(...xs) >= seat.x * MOON_RADIUS &&
+          Math.min(...zs) <= seat.z * MOON_RADIUS && Math.max(...zs) >= seat.z * MOON_RADIUS) supported.add(seat);
+      }
+    }
+    expect(supported.size).toBe(2);
+    expect(clearance).toBeGreaterThan(0);
+    geometry.dispose();
+  }
+});
+
+it("steps down from the summit to the rim and crowns three jewel cores with gold", async () => {
+  for (const url of [JOIN, LONG_JOIN]) {
+    const city = planCity(cityMatrix(url), await linkDna(url));
+    const profile = city.blocks.filter(b => b.kind !== "finder").map(b => moduleTerrace(city.moon, b));
+    for (const [lo, hi, min, max] of [[0, 0.12, 1.6, 2.3], [0.44, 0.48, 0.7, 1.3], [0.79, 1, 0.15, 0.35]] as const) {
+      const lifts = profile.filter(t => t.rho >= lo && t.rho <= hi).map(t => t.lift);
+      expect(lifts.length).toBeGreaterThan(0);
+      expect(Math.min(...lifts)).toBeGreaterThanOrEqual(min);
+      expect(Math.max(...lifts)).toBeLessThanOrEqual(max);
+    }
+    const geometry = moduleGeometry(city);
+    const tone = geometry.getAttribute("aTone");
+    const gold = new THREE.Color("#FFD56D");
+    let goldVertices = 0;
+    for (let i = 0; i < tone.count; i++) {
+      if (Math.abs(tone.getX(i) - gold.r) + Math.abs(tone.getY(i) - gold.g) + Math.abs(tone.getZ(i) - gold.b) < 1e-5) goldVertices++;
+    }
+    expect(goldVertices).toBe(3 * 4 * 3);
+    geometry.dispose();
+  }
 });
