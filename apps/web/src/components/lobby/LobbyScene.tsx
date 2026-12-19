@@ -31,7 +31,7 @@ import { SHADOW_CAPACITY, writeContactShadows } from "./contactShadows";
 import { crowdCapacity } from "./crowdSlots";
 import { CHIBI_RADIUS, LobbyChibi, type AvatarRegistry, type AvatarRuntime, type FallFx, type FallSample, type StageRuntime } from "./LobbyChibi";
 import { LobbyIsland } from "../../kit3d/LobbyIsland";
-import { lobbyIslandColliders, insidePlaza } from "../../kit3d/lobbyIslandColliders";
+import { lobbyIslandColliders, insidePlaza, SLOPE_FRICTION } from "../../kit3d/lobbyIslandColliders";
 import { LobbyPlayground, toyBlocks, type Playground } from "./LobbyPlayground";
 import { SkyWorld } from "../../kit3d/SkyWorld";
 import { LooseProps, toyRadii, type PropBodies } from "./LooseProps";
@@ -125,7 +125,7 @@ function LobbyIslandBody({ deck, def }: { deck: DeckLayout; def: SetDef }) {
         <CylinderCollider key={"disc" + i} {...c} friction={0.8} />
       ))}
       {slopes.map((c, i) => (
-        <CuboidCollider key={"ramp" + i} {...c} friction={0.18} />
+        <CuboidCollider key={"ramp" + i} {...c} friction={SLOPE_FRICTION} />
       ))}
     </RigidBody>
   );

@@ -2,6 +2,8 @@ import { DECK_TOP as floor, lobbyColliders, type Cuboid, type DeckLayout } from 
 import { cuboidCollider, slickSkins, LEDGE_GRIP } from "./islandColliders";
 import type { Ledge } from "../components/lobby/layout";
 export const RISE = 1.35;
+// Rapier averages this with the capsule's 0.7. The result must exceed the stairs' 1.35 / 3 grade.
+export const SLOPE_FRICTION = 0.75;
 export const PLAZA_CENTER = [-1.7, 2.8] as const;
 export const PIER_RADIUS = 1.65;
 export const CANNON = { x: -0.35, z: -3.55 };

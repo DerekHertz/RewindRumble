@@ -285,29 +285,29 @@ export function disposeLobbyResources(resources: Record<string, { dispose(): voi
   for (const resource of Object.values(resources)) resource.dispose();
 }
 
+export function buildPlazaMaterials(floor: T.Texture, flags: T.Texture) {
+  return {
+    floor,
+    flags,
+    toon: makeToonMaterial(),
+    ink: makeOutlineMaterial(2.35),
+    lines: new T.LineBasicMaterial({ color: INK, transparent: true, opacity: 0.48 }),
+    bunting: new T.MeshBasicMaterial({ map: flags, side: T.DoubleSide, alphaTest: 0.5 }),
+    plaza: new T.MeshBasicMaterial({ map: floor }),
+    shadow: new T.ShadowMaterial({ transparent: true, depthWrite: false, color: "#281C44", opacity: 0.2 }),
+    glow: new T.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      blending: T.AdditiveBlending,
+      vertexShader: `void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_PointSize=20.;}`,
+      fragmentShader: `void main(){gl_FragColor=vec4(1.,.74,.35,.4*max(0.,1.-2.*length(gl_PointCoord-.5)));}`,
+    }),
+  };
+}
+
 export function LobbyIsland({ deck }: { deck: DeckLayout }) {
   const art = useMemo(() => buildPlaza(deck), [deck]);
-  const mats = useMemo(() => {
-    const floor = toTexture(paintCircularPlaza()),
-      flags = toTexture(paintBunting());
-    return {
-      floor,
-      flags,
-      toon: makeToonMaterial(),
-      ink: makeOutlineMaterial(2.35),
-      lines: new T.LineBasicMaterial({ color: INK, transparent: true, opacity: 0.48 }),
-      bunting: new T.MeshBasicMaterial({ map: flags, side: T.DoubleSide, alphaTest: 0.5 }),
-      plaza: new T.MeshBasicMaterial({ map: floor }),
-      shadow: new T.ShadowMaterial({ transparent: true, depthWrite: false, color: "#281C44", opacity: 0.2 }),
-      glow: new T.ShaderMaterial({
-        transparent: true,
-        depthWrite: false,
-        blending: T.AdditiveBlending,
-        vertexShader: `void main(){gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);gl_PointSize=20.;}`,
-        fragmentShader: `void main(){gl_FragColor=vec4(1.,.74,.35,.4*max(0.,1.-2.*length(gl_PointCoord-.5)));}`,
-      }),
-    };
-  }, []);
+  const mats = useMemo(() => buildPlazaMaterials(toTexture(paintCircularPlaza()), toTexture(paintBunting())), []);
   const floating = useRef<T.Group>(null);
   useFrame(({ clock }) => {
     if (floating.current) floating.current.position.y = 0.105 * Math.sin(clock.elapsedTime * 1.6);

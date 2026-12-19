@@ -1008,7 +1008,7 @@ describe("a deck-tier change never traps a standing chibi (#99 fix rounds 1-2)",
 });
 
 import * as THREE from "three";
-import { lobbyIslandColliders } from "../../kit3d/lobbyIslandColliders";
+import { lobbyIslandColliders, SLOPE_FRICTION } from "../../kit3d/lobbyIslandColliders";
 
 describe("D-32 physical routes", () => {
   function route(x: number, z: number, y = DECK_TOP + 0.03) {
@@ -1027,16 +1027,44 @@ describe("D-32 physical routes", () => {
         R.ColliderDesc.cuboid(...args)
           .setTranslation(...position)
           .setRotation(q)
-          .setFriction(0.18),
+          .setFriction(SLOPE_FRICTION),
         body.ground,
       );
     }
     return body;
   }
+  it("stays put when idle on the middle of the stairs", () => {
+    const { world, run, at } = route(0.8, -0.78, DECK_TOP + 0.75);
+    try {
+      const start = at();
+      run(1000, null);
+      const drift = moved(start, at());
+      console.info("Mid-stair idle drift over 1000 ms:", drift);
+      expect(drift).toBeLessThan(0.05);
+    } finally {
+      world.free();
+    }
+  });
+
+  it("stops after releasing Down from the veranda", () => {
+    const { world, run, at } = route(-1.41, -1.24, DECK_TOP + 1.35);
+    try {
+      run(250, { x: Math.SQRT1_2, z: Math.SQRT1_2 });
+      run(450, null);
+      const start = at();
+      run(700, null);
+      const drift = moved(start, at());
+      console.info("Release drift over 700 ms:", drift);
+      expect(drift).toBeLessThan(0.2);
+    } finally {
+      world.free();
+    }
+  });
+
   it("walks all six stairs without jumping", () => {
     const { world, run, at } = route(2.55, -0.78);
     try {
-      run(1750, { x: -1, z: 0 });
+      run(3000, { x: -1, z: 0 });
       expect(at().x).toBeLessThan(-0.9);
       expect(at().y).toBeCloseTo(DECK_TOP + 1.35, 1);
     } finally {

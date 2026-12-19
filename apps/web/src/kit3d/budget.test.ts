@@ -1,5 +1,5 @@
 import { skyArt } from "./SkyWorld";
-import { buildPlaza, disposeLobbyResources } from "./LobbyIsland";
+import { buildPlaza, buildPlazaMaterials, disposeLobbyResources } from "./LobbyIsland";
 import { describe, expect, it } from "vitest";
 import * as THREE from "three";
 import { buildIsland, DECK_TIERS, deckLayout } from "./Island";
@@ -153,11 +153,23 @@ it("builds the circular plaza and airborne decorations within the D-32 scene all
   for (const g of Object.values(art)) g.dispose();
 });
 
-it("disposes every plaza and sky geometry and material when the lobby unmounts", () => {
-  for (const bundle of [buildPlaza(deckLayout(1)), skyArt()]) {
-    const disposed = new Set();
-    for (const resource of Object.values(bundle)) resource.addEventListener("dispose", () => disposed.add(resource));
+it("disposes the lobby geometry, materials and both painted textures exactly once", () => {
+  const floor = new THREE.Texture();
+  const flags = new THREE.Texture();
+  const materials = buildPlazaMaterials(floor, flags);
+  expect(materials.plaza.map).toBe(floor);
+  expect(materials.bunting.map).toBe(flags);
+
+  for (const bundle of [buildPlaza(deckLayout(1)), skyArt(), materials]) {
+    const resources: (THREE.BufferGeometry | THREE.Material | THREE.Texture)[] = Object.values(bundle);
+    const disposed: typeof resources = [];
+    for (const resource of resources) resource.addEventListener("dispose", () => disposed.push(resource));
     disposeLobbyResources(bundle);
-    expect(disposed.size).toBe(Object.values(bundle).length);
+    expect(disposed).toHaveLength(resources.length);
+    for (const resource of resources) expect(disposed).toContain(resource);
+    if (bundle === materials) {
+      expect(disposed).toContain(floor);
+      expect(disposed).toContain(flags);
+    }
   }
 });
