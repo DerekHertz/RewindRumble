@@ -54,6 +54,7 @@ export default async function submitPortal(s) {
       const drops = page.getByRole("region", { name: /My Drops/ });
       await drops.getByRole("img", { name: CAPTION }).waitFor({ timeout: 20_000 });
       await drops.getByText(`🧠 ${TRIVIA}`).waitFor();
+      await drops.getByText("📅 2026-05-19").waitFor();
       await proof.capture("my-drops", drops);
     });
 
@@ -62,7 +63,6 @@ export default async function submitPortal(s) {
       item = media.find((m) => m.memberId === me.member.id);
       proof.check("media.json has the drop: caption, trivia, pending, exifStripped", item?.caption === CAPTION && item?.triviaPrompt === TRIVIA && item?.status === "pending" && item?.exifStripped === true, item && { id: item.id, status: item.status, exifStripped: item.exifStripped });
       proof.check("media.json keeps the edited date", item?.happenedAt === "2026-05-19");
-      await drops.getByText("📅 2026-05-19").waitFor();
       const stored = path.join(s.dataDir, "submissions", me.member.id, item.fileName);
       const bytes = fs.readFileSync(stored);
       fs.copyFileSync(stored, proof.file("stored-on-server.jpg"));
