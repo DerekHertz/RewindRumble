@@ -1152,7 +1152,7 @@ async fn sentence_pick(state: &AppState, r: &Run, c: usize, own: bool) -> String
 /// SH17: the Finish the Sentence round on screen, if a `finish_sentence` round is up.
 fn sentence_of(s: &ShowStateSnapshot) -> Option<&SentencePublicState> {
     let q = s.view.quiz()?;
-    q.prompt.as_ref().filter(|p| p.kind == RoundKind::FinishSentence)?;
+    q.prompt.as_ref().filter(|p| matches!(p.kind, RoundKind::FinishSentence | RoundKind::FreezeFrame | RoundKind::OpenWall))?;
     q.sentence.as_ref()
 }
 
@@ -3104,6 +3104,7 @@ fn seat_pick_mismatch(recorded: &[LiveAnswer], picks: &BTreeMap<String, RevealSe
         .map(|a| {
             let pick = match &a.answer {
                 AnswerView::Choice { choice_id } => RevealSeatPick::Choice { choice_id: choice_id.clone() },
+                AnswerView::Date { day_of_year } => RevealSeatPick::Date { day_of_year: *day_of_year },
                 AnswerView::Text { .. } => RevealSeatPick::Text,
             };
             (a.seat_id.clone(), pick)
@@ -5011,6 +5012,9 @@ async fn self_check(world: &World) -> Vec<String> {
     fails.extend(board_self_check(world).await);
     fails.extend(jeopardy_self_check(world).await);
     fails.extend(sentence_self_check(world).await);
+    if let Err(e) = playback_control() {
+        fails.push(format!("SH17 playback control: {e}"));
+    }
 
     // Non-vacuity of SH3.
     *state.lobby.state.lock().await = LobbyState::default();
@@ -6025,4 +6029,85 @@ mod tests {
         let found = rt.block_on(scenario(&world, &ops));
         assert!(found.is_none(), "{found:?}");
     }
+}
+
+/// Exercise the real engine on a dated receipt, a fallback clip and a surveyed wall.
+/// Keep these inputs independent of the classic-deck sequence alphabet.
+fn playback_control() -> Result<(), String> {
+    use rewind_rumble_server::model::{AssignedAct, MediaKind, SubmissionItem, SubmissionStatus, SurveyAnswer, SurveyQuestion, SurveyQuestionKind};
+    use rewind_rumble_server::show::{AnswerInput, DeckSource, SeatRef, ShowCtx, ShowEngine, ShowError, ShowGmCommand};
+    let seats = ["a", "b"].map(|id| SeatRef { id: id.into(), name: format!("Player {id}") });
+    let ctx = ShowCtx { seats: &seats, now_ms: 1000, timers: TimerConfig::default() };
+    let src = DeckSource {
+        members: seats.iter().map(|s| (s.id.clone(), s.name.clone())).collect(),
+        media: vec![SubmissionItem {
+            id: "photo".into(), member_id: "a".into(), member_name: "Player a".into(), kind: MediaKind::Photo,
+            mime_type: "image/jpeg".into(), size_bytes: 1, media_url: "/photo".into(), happened_at: Some("2026-07-01".into()),
+            caption: "summer story".into(), trivia_prompt: None, freeze_at_sec: None, status: SubmissionStatus::Approved,
+            assigned_act: AssignedAct::Receipts, exif_stripped: true, created_at: "2026-12-01".into(),
+        }],
+        survey_questions: vec![SurveyQuestion { id: "wall".into(), kind: SurveyQuestionKind::Open, prompt: "Best line?".into(), choices: vec![], allow_custom_answer: false }],
+        survey_answers: seats.iter().map(|s| SurveyAnswer {
+            question_id: "wall".into(), member_id: s.id.clone(), member_name: s.name.clone(), selected_choice: None,
+            custom_answer: Some(format!("line {}", s.id)), target_member_id: None, note: None, updated_at: "x".into(),
+        }).collect(),
+        ..Default::default()
+    };
+    let mut e = ShowEngine::default();
+    let gm = |e: &mut ShowEngine, cmd| e.gm(&cmd, Some(&src), &ctx).map_err(|err| format!("{err:?}"));
+    let next = |e: &mut ShowEngine| gm(e, ShowGmCommand::ShowNext { expect_version: None });
+    for phase in [ShowPhase::Act1Receipts, ShowPhase::Act2FreezeFrame, ShowPhase::Act3HotSeat] {
+        for replay in [false, true] {
+            gm(&mut e, ShowGmCommand::ShowJumpAct { phase })?;
+            next(&mut e)?;
+            let open = e.public_snapshot();
+            let rid = round_of(&open).ok_or("no round")?;
+            if phase == ShowPhase::Act1Receipts {
+                let public = serde_json::to_string(&open).unwrap();
+                if public.contains("2026-07-01") || public.contains("summer story") || public.contains("actualValue") || e.host_cues().actual_value != Some(182) {
+                    return Err("date privacy or host cue".into());
+                }
+                for day in 0..=366 {
+                    let input = AnswerInput { day_of_year: Some(day), ..Default::default() };
+                    if e.submit_answer(&seats[0], &rid, input).is_ok() != (1..=365).contains(&day) {
+                        return Err(format!("date range {day}"));
+                    }
+                }
+                for (s, day) in seats.iter().zip([182, 122]) {
+                    e.submit_answer(s, &rid, AnswerInput { day_of_year: Some(day), ..Default::default() }).map_err(|err| format!("{err:?}"))?;
+                }
+                next(&mut e)?;
+                let shown = e.public_snapshot();
+                let rd = shown.view.quiz().and_then(|q| q.reveal_data.as_ref()).ok_or("missing date reveal")?;
+                if rd.actual_date.as_deref() != Some("2026-07-01") || rd.already_scored != replay || shown.scores.get("a") != Some(&1300) || shown.scores.get("b") != Some(&500) {
+                    return Err("date scoring or replay".into());
+                }
+                continue;
+            }
+            if phase == ShowPhase::Act2FreezeFrame {
+                for s in &seats {
+                    e.sentence_submit(s, &rid, &s.id, &ctx).map_err(|err| format!("{err:?}"))?;
+                }
+                next(&mut e)?;
+            }
+            let voting = e.public_snapshot();
+            let play = sentence_of(&voting).ok_or("missing vote")?;
+            if play.stage != SentenceStage::Voting || play.entries.len() != 2 || play.entries.iter().any(|x| x.name.is_some() || x.seat_id.is_some() || x.votes.is_some() || x.crowned) {
+                return Err("invalid anonymous ballot".into());
+            }
+            let mine = e.sentence_mine(&seats);
+            if mine.len() != 2 || e.sentence_vote(&seats[0], &rid, &mine[0].2, &ctx) != Err(ShowError::SelfVote) {
+                return Err("own entry".into());
+            }
+            e.sentence_vote(&seats[1], &rid, &mine[0].2, &ctx).map_err(|err| format!("{err:?}"))?;
+            let board = e.host_cues().sentence_board.ok_or("missing host board")?;
+            next(&mut e)?;
+            let shown = e.public_snapshot();
+            let rd = shown.view.quiz().and_then(|q| q.reveal_data.as_ref()).ok_or("missing reveal")?;
+            if let Some(err) = sentence_reveal_error(&board, sentence_of(&shown).ok_or("missing authors")?, rd, replay) {
+                return Err(err);
+            }
+        }
+    }
+    Ok(())
 }

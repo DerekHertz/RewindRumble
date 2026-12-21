@@ -373,7 +373,7 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
     let mut steps = std::collections::BTreeSet::new();
     let (mut d18_done, mut act1_checked, mut goal_guess_checked, mut bingo_checked, mut coop_checked) = (false, false, false, false, false);
     let (mut feud_checked, mut jeopardy_checked, mut sentence_checked) = (false, false, false);
-    let hosted = |s: &serde_json::Value| matches!(s["prompt"]["kind"].as_str(), Some("family_feud" | "personal_jeopardy" | "finish_sentence"));
+    let hosted = |s: &serde_json::Value| matches!(s["prompt"]["kind"].as_str(), Some("family_feud" | "personal_jeopardy" | "finish_sentence" | "freeze_frame"));
     for _ in 0..300 {
         let phase = show["phase"].as_str().unwrap().to_string();
         let step = show["step"].as_str().unwrap().to_string();
@@ -430,7 +430,7 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                     show = tv.show_where(|s| s["jeopardy"]["phase"] == "revealed").await;
                     assert_eq!(show["jeopardy"]["revealedAnswer"], answer.as_str());
                     jeopardy_checked = true;
-                } else if show["prompt"]["kind"] == "finish_sentence" {
+                } else if show["sentence"].is_object() {
                     // DER-79: both phones write, the GM opens the vote, each votes for the other.
                     assert!(show["roundTimer"].is_null() && show["livePicks"].is_null(), "{show}");
                     assert_eq!(show["sentence"]["stage"], "writing");
@@ -455,7 +455,7 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                         phone.recv_type("show-answer-accepted").await;
                     }
                     show = tv.show_where(|s| s["sentence"]["votedSeatIds"].as_array().is_some_and(|a| a.len() == 2)).await;
-                    sentence_checked = true;
+                    sentence_checked |= show["prompt"]["kind"] == "finish_sentence";
                 } else if cues["correctChoiceId"].is_string() && phase == "act1_receipts" {
                     // Grandpa knows his own quote; Grandma guesses wrong.
                     let right = cues["correctChoiceId"].clone();
@@ -1073,27 +1073,33 @@ async fn reveal_seat_picks_map_final_choices_and_omit_abstainers() {
     }
 }
 
-/// Act 2 write-ins reveal as `{kind: "text"}` (never the text itself), next to
-/// a choice pick; the reveal comes from `show-unfreeze`.
+/// Predictions stay anonymous until the second unfreeze.
 #[tokio::test]
-async fn write_in_answers_reveal_as_text_picks() {
+async fn predictions_vote_before_unfreezing() {
     let s = server().await;
     let mut tv = Client::connect(s.gm, "/ws/room").await;
     let mut rose = seated(s.gm, "grandma-rose").await;
     let mut hal = seated(s.gm, "grandpa-hal").await;
     let mut gm = Client::connect(s.gm, "/ws/gm").await;
     let show = open_round_in(&mut gm, &mut tv, "act2_freeze_frame").await;
-    assert_eq!((show["step"].as_str(), show["prompt"]["allowText"].as_bool()), (Some("frozen"), Some(true)), "{show}");
+    assert_eq!(show["sentence"]["maxChars"], 140);
+    assert_eq!(show["prompt"]["choices"], json!([]));
     let round_id = show["prompt"]["roundId"].clone();
-    submit(&mut rose, json!({"type": "show-submit-answer", "roundId": round_id, "text": "the dog ate the remote"})).await;
-    submit(&mut hal, json!({"type": "show-submit-answer", "roundId": round_id, "choiceId": choice_id(&show, 0)})).await;
+    for (phone, text) in [(&mut rose, "the dog ate the remote"), (&mut hal, "a splash")] {
+        submit(phone, json!({"type": "show-sentence-submit", "roundId": round_id, "text": text})).await;
+    }
     assert_open_round_private(&s, &mut tv, 2).await;
     gm.send(json!({"type": "show-unfreeze"})).await;
+    let voting = tv.show_where(|s| s["sentence"]["stage"] == "voting").await;
+    assert_eq!(voting["step"], "frozen");
+    assert!(!has_key(&voting["sentence"]["entries"], "seatId"));
+    let own = rose.recv_type("show-sentence-mine").await;
+    submit(&mut hal, json!({"type":"show-sentence-vote","roundId":round_id,"entryId":own["entryId"]})).await;
+    gm.send(json!({"type": "show-unfreeze"})).await;
     let revealed = tv.show_where(|s| s["step"] == "unfrozen_reveal").await;
-    assert_eq!(
-        revealed["revealData"]["seatPicks"],
-        json!({"grandma-rose": {"kind": "text"}, "grandpa-hal": {"kind": "choice", "choiceId": choice_id(&show, 0)}})
-    );
+    assert_eq!(revealed["revealData"]["points"]["grandma-rose"], 500);
+    assert_eq!(revealed["sentence"]["stage"], "revealed");
+    assert!(has_key(&revealed["sentence"]["entries"], "seatId"));
     rose.drain();
     hal.drain();
 }
@@ -1176,7 +1182,7 @@ async fn round_timer_runs_only_on_open_rounds() {
             break;
         }
         // DER-76: a Family Feud board is host-paced, so it never carries a countdown.
-        let open = matches!(show["step"].as_str(), Some("prompt" | "frozen" | "vote" | "goal_guess")) && !matches!(show["prompt"]["kind"].as_str(), Some("family_feud" | "personal_jeopardy"));
+        let open = show["sentence"].is_null() && matches!(show["step"].as_str(), Some("prompt" | "frozen" | "vote" | "goal_guess")) && !matches!(show["prompt"]["kind"].as_str(), Some("family_feud" | "personal_jeopardy"));
         let t = &show["roundTimer"];
         if open {
             seen_open += 1;

@@ -28,7 +28,7 @@ export const HOW_TO_PLAY: Record<HowToPlayPhase, HowToPlayGuide> = {
     title: "Act 1 — Receipts!",
     steps: [
       { emoji: "📸", title: "Watch the TV", line: "A real 2026 photo, stat, or quote drops on screen." },
-      { emoji: "📱", title: "Tap your answer", line: "Pick who or what it is on your phone before the clock runs out." },
+      { emoji: "📱", title: "Tap your answer", line: "Slide to a date or pick your answer before time runs out." },
       { emoji: "🏆", title: "Score points", line: "Right answers win points and trigger live reveals." },
     ],
   },
@@ -36,8 +36,8 @@ export const HOW_TO_PLAY: Record<HowToPlayPhase, HowToPlayGuide> = {
     title: "Act 2 — Freeze Frame",
     steps: [
       { emoji: "🎞️", title: "Catch the freeze", line: "A 2026 photo or clip pauses right before the punchline." },
-      { emoji: "🤔", title: "Guess what happened", line: "Lock in your call on your phone before the clock runs out." },
-      { emoji: "🎬", title: "Watch the reveal", line: "See the full moment and who nailed it!" },
+      { emoji: "🤔", title: "Guess what happened", line: "Write your prediction, then vote for your favorite." },
+      { emoji: "🎬", title: "Watch the reveal", line: "Watch the clip roll and see who won the vote!" },
     ],
   },
   act4_save_2026: {

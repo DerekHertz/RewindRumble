@@ -16,6 +16,8 @@ export const KIND_HINT: Record<RoundKind, string> = {
   guess_caption: "Guess the caption",
   funny_prompt: "Whose words are these?",
   crowd_pick: "Crowd pick",
+  open_wall: "Vote for the funniest answer — no self-voting!",
+  photo_date: "When in 2026?",
   freeze_frame: "What happens next?",
   wyr: "Would you rather",
   scenario: "Scenario",

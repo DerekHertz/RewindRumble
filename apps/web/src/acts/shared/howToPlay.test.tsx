@@ -20,7 +20,7 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
     steps: [
       ["Watch the TV", "A real 2026 photo, stat, or quote drops on screen."],
       // Answers are taps on the phone (stepping onto a rug never submits a pick).
-      ["Tap your answer", "Pick who or what it is on your phone before the clock runs out."],
+      ["Tap your answer", "Slide to a date or pick your answer before time runs out."],
       ["Score points", "Right answers win points and trigger live reveals."],
     ],
   },
@@ -28,8 +28,8 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
     title: "Act 2 — Freeze Frame",
     steps: [
       ["Catch the freeze", "A 2026 photo or clip pauses right before the punchline."],
-      ["Guess what happened", "Lock in your call on your phone before the clock runs out."],
-      ["Watch the reveal", "See the full moment and who nailed it!"],
+      ["Guess what happened", "Write your prediction, then vote for your favorite."],
+      ["Watch the reveal", "Watch the clip roll and see who won the vote!"],
     ],
   },
   act4_save_2026: {

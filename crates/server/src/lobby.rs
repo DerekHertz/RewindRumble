@@ -1183,8 +1183,8 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             }
             return;
         }
-        ShowRoomCommand::ShowSubmitAnswer { round_id, choice_id, text } => {
-            let mut r = l.show.submit_answer(&me, &round_id, AnswerInput { choice_id, text });
+        ShowRoomCommand::ShowSubmitAnswer { round_id, choice_id, text, day_of_year } => {
+            let mut r = l.show.submit_answer(&me, &round_id, AnswerInput { choice_id, text, day_of_year });
             if r.is_ok() {
                 if let Some(answer) = l.show.answer_of(&round_id, &me.id) {
                     l.send(conn_id, RoomServerMessage::ShowAnswerAccepted { round_id, answer });

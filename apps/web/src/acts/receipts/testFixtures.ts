@@ -86,9 +86,10 @@ export const act1Intro = (): ShowStateSnapshot => ({ phase: "act1_receipts", ste
 export const act2Frozen = (p: Partial<ShowPrompt> = {}): ShowStateSnapshot => ({
   phase: "act2_freeze_frame",
   step: "frozen",
+  sentence: { stage: "writing", maxChars: 140, submittedSeatIds: [], votedSeatIds: [], entries: [] },
   roundIndex: 0,
   totalRounds: 3,
-  prompt: prompt({ roundId: "a2-0", kind: "freeze_frame", title: "What happens next?", allowText: true, ...p }),
+  prompt: prompt({ roundId: "a2-0", kind: "freeze_frame", title: "What happens next?", allowText: false, choices: [], ...p }),
   answeredSeatIds: [],
   version: 9,
   scores: {},
@@ -97,11 +98,13 @@ export const act2Frozen = (p: Partial<ShowPrompt> = {}): ShowStateSnapshot => ({
 export const act2Reveal = (p: Partial<ShowPrompt> = {}): ShowStateSnapshot => ({
   phase: "act2_freeze_frame",
   step: "unfrozen_reveal",
+  sentence: { stage: "revealed", submittedSeatIds: ["m-jo"], votedSeatIds: ["m-mia"],
+    entries: [{ id: "e0", number: 1, seatId: "m-jo", name: "Jo", votes: 1, crowned: true, text: "The dog steals the cake" }] },
   roundIndex: 0,
   totalRounds: 3,
-  prompt: prompt({ roundId: "a2-0", kind: "freeze_frame", title: "What happens next?", allowText: true, ...p }),
+  prompt: prompt({ roundId: "a2-0", kind: "freeze_frame", title: "What happens next?", allowText: false, choices: [], ...p }),
   answeredSeatIds: ["m-mia"],
-  revealData: reveal({ correctChoiceId: undefined, majorityChoiceIds: ["c0"], textAnswers: [{ seatId: "m-jo", text: "The dog steals the cake" }] }),
+  revealData: reveal({ note: "Clip from Jo", correctChoiceId: undefined, majorityChoiceIds: [], textAnswers: [{ seatId: "m-jo", text: "The dog steals the cake" }] }),
   version: 10,
   scores: {},
 });

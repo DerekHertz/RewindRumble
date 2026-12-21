@@ -116,6 +116,7 @@ export function destOf(pick: RevealSeatPick): DestKey {
   switch (pick.kind) {
     case "choice":
       return `choice:${pick.choiceId}`;
+    case "date":
     case "text":
       return "text";
     default: {

@@ -110,7 +110,7 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
       ) : show.sentence ? (
         <>
           <Marquee prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
-          <SentenceStage title={show.prompt.title} sentence={show.sentence} snapshot={snapshot} members={members} />
+          <SentenceStage kind={show.prompt.kind} title={show.prompt.title} sentence={show.sentence} snapshot={snapshot} members={members} />
           {show.step === "reveal" ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
         </>
       ) : show.jeopardy ? (
@@ -982,18 +982,25 @@ function FeudTeamCard({ team, feud, members }: { team: FeudTeam; feud: FeudBoard
  * numbered grid of the endings, nobody's name on them. Revealed: the same grid, most votes first, every author's face,
  * name and votes, and a crown on the winner.
  */
-function SentenceStage({
+export function SentenceStage({
+  kind,
   title,
   sentence,
   snapshot,
   members,
 }: {
+  kind: ShowPrompt["kind"];
   title: string;
   sentence: SentencePublicState;
   snapshot: HotSeatTvProps["snapshot"];
   members: Record<string, HotSeatMember>;
 }) {
   const { done, total } = sentenceProgress(sentence, snapshot);
+  const writing = sentence.stage === "writing";
+  const tip = kind === "freeze_frame"
+    ? writing ? "✍️ Write what happens next on your phone!" : "Vote for your favorite prediction!"
+    : kind === "open_wall" ? "Vote for the funniest answer — no self-voting!"
+    : writing ? "✍️ Type your funniest ending on your phone!" : "🗳️ Vote for the funniest ending on your phone!";
   const revealed = sentence.stage === "revealed";
   const all = revealed ? sentenceStandings(sentence) : sentence.entries;
   // PR #161: long ballots page (auto-cycling) instead of clipping: every ending is read in full. The server holds
@@ -1065,7 +1072,7 @@ function SentenceStage({
             <span key={i} className={`rr-hs-fs-dot${i === at ? " is-on" : ""}`} aria-hidden="true" />
           ))}
           <span>
-            Endings {at * size + 1}–{at * size + entries.length} of {all.length}
+            {kind === "open_wall" ? "Answers" : kind === "freeze_frame" ? "Predictions" : "Endings"} {at * size + 1}–{at * size + entries.length} of {all.length}
           </span>
         </p>
       ) : null}
@@ -1075,7 +1082,7 @@ function SentenceStage({
             <b>{done}</b> / {total} {sentence.stage === "writing" ? "submitted" : "voted"}
           </span>
           <span className="rr-hs-fs-tip" data-testid="hotseat-sentence-tip">
-            {sentence.stage === "writing" ? "✍️ Type your funniest ending on your phone!" : "🗳️ Vote for the funniest ending on your phone!"}
+            {tip}
           </span>
         </footer>
       )}

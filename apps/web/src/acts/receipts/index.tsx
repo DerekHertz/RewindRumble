@@ -2,15 +2,17 @@
  * Act 1 — Receipts! The witness stand: a family photo, video or quote goes up as evidence and the room
  * votes on who sent it in, what the caption was, or (with no receipts submitted) the crowd's pick.
  */
-import type { CSSProperties } from "react";
-import type { ShowMedia, ShowPrompt } from "@rewind-rumble/protocol";
+import { useState, type CSSProperties } from "react";
+import type { RevealData, ShowMedia, ShowPrompt } from "@rewind-rumble/protocol";
 import { Gavel, Receipt } from "lucide-react";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import { HowToPlay } from "../shared/howToPlay";
 import type { RoomyScale } from "../shared/roomyFit";
 import { roomyReceiptsFit } from "./roomyFit";
-import { AnsweredCounter, ChoiceBoard, KIND_HINT, PointsStrip, QuizAnswerPad, RoundPlate, TallyBoard, TextAnswers, winningChoiceIds } from "./quiz";
+import { dayOfYearPercent, dayOfYearToLabel, MONTH_TICKS } from "./timelineDate";
+import "./timeline.css";
+import { Face, faceOf, AnsweredCounter, ChoiceBoard, KIND_HINT, PointsStrip, QuizAnswerPad, RoundPlate, TallyBoard, TextAnswers, winningChoiceIds } from "./quiz";
 
 function Exhibit({ media }: { media: ShowMedia }) {
   return (
@@ -82,17 +84,17 @@ export function ReceiptsTvStage({ show, snapshot }: TvActProps<"act1_receipts">)
         <div className="rr-receipts-case">
           <h2 className="rr-act-title">{prompt.title}</h2>
           {prompt.body && <p className="rr-act-body">{prompt.body}</p>}
-          {reveal ? <TallyBoard prompt={prompt} reveal={reveal} snapshot={snapshot} /> : <ChoiceBoard prompt={prompt} snapshot={snapshot} />}
+          {prompt.kind === "photo_date" ? <Timeline snapshot={snapshot} reveal={reveal} /> : reveal ? <TallyBoard prompt={prompt} reveal={reveal} snapshot={snapshot} /> : <ChoiceBoard prompt={prompt} snapshot={snapshot} />}
         </div>
       </div>
       {reveal ? (
         <footer className="rr-act-reveal">
-          <p className="rr-act-verdict" data-testid="act-verdict">
+          {prompt.kind !== "photo_date" && <p className="rr-act-verdict" data-testid="act-verdict">
             <Gavel aria-hidden size={26} strokeWidth={2.5} />
             <span>
               {reveal.correctChoiceId ? "The receipts say" : "The crowd says"}: <b>{winnerLabels.join(" & ") || "nobody!"}</b>
             </span>
-          </p>
+          </p>}
           {reveal.note && <p className="rr-act-note">{reveal.note}</p>}
           <TextAnswers reveal={reveal} />
           <PointsStrip reveal={reveal} snapshot={snapshot} />
@@ -113,6 +115,7 @@ export function ReceiptsPlayView({ show, snapshot, simpleMode, sendShow }: PlayA
       </p>
     );
   }
+  if (show.prompt.kind === "photo_date") return <TimelineSliderPad key={show.prompt.roundId} roundId={show.prompt.roundId} sendShow={sendShow} />;
   return <QuizAnswerPad key={show.prompt.roundId} prompt={show.prompt} snapshot={snapshot} simpleMode={simpleMode} sendShow={sendShow} />;
 }
 
@@ -122,3 +125,56 @@ export const receiptsModule: ActModule<"act1_receipts"> = {
   TvStage: ReceiptsTvStage,
   PlayView: ReceiptsPlayView,
 };
+
+export function TimelineSliderPad({ roundId, sendShow }: Pick<PlayActProps, "sendShow"> & { roundId: string }) {
+  const [day, setDay] = useState(182);
+  const label = dayOfYearToLabel(day);
+  return (
+    <section className="rr-quiz rr-date-pad" data-testid="quiz-pad">
+      <h2 className="rr-quiz-title">When in 2026 did this happen?</h2>
+      <output htmlFor="photo-day">📅 {label}, 2026</output>
+      <input id="photo-day" type="range" aria-label="Date in 2026" aria-valuetext={label}
+        min={1} max={365} value={day} onChange={(event) => setDay(event.target.valueAsNumber)} />
+      <div>Jan 1 → Dec 31, 2026</div>
+      <div className="rr-date-steps">
+        <button disabled={day === 1} onClick={() => setDay(Math.max(1, day - 7))}>-7d</button>
+        <button disabled={day === 365} onClick={() => setDay(Math.min(365, day + 7))}>+7d</button>
+      </div>
+      <button onClick={() => sendShow({ type: "show-submit-answer", roundId, dayOfYear: day })}>Lock in {label} 📅</button>
+    </section>
+  );
+}
+
+function Timeline({ snapshot, reveal }: Pick<TvActProps, "snapshot"> & { reveal: RevealData | null }) {
+  const actual = reveal?.actualValue;
+  const pins = Object.entries(reveal?.seatPicks ?? {}).flatMap(([id, pick]) =>
+    pick.kind === "date" ? [{ id, day: pick.dayOfYear }] : []).sort((a, b) => a.day - b.day);
+  return (
+    <div className="rr-timeline">
+      {actual ? <strong data-testid="act-verdict">🎯 {dayOfYearToLabel(actual)}, 2026</strong> : "Drag your phone slider to guess!"}
+      <div className="rr-date-track">
+        {MONTH_TICKS.map(({ day, label }) => <span key={day}>{label}</span>)}
+        {actual && <i style={{ left: dayOfYearPercent(actual) + "%" }} />}
+      </div>
+      {actual && <div className="rr-date-pins">
+        {pins.map(({ id, day }, i) => {
+          const diff = Math.abs(day - actual);
+          const face = faceOf(snapshot, id) ?? reveal?.departedSeats?.[id] ?? { name: id };
+          const x = dayOfYearPercent(day);
+          const row = i % 3;
+          const col = Math.floor(i / 3);
+          const columns = Math.ceil(pins.length / 3);
+          // Keep labels in separate lanes even when every player picked the same day.
+          const width = Math.min(25, 100 / columns);
+          const center = Math.min(100 - (columns - col - 0.5) * width, Math.max((col + 0.5) * width, x));
+          return <div key={id} className="rr-date-pin" style={{ left: center + "%", top: row * 33.33 + "%", width: width + "%" }}>
+            <svg aria-hidden viewBox="0 0 100 100" preserveAspectRatio="none" style={{height: (row + 0.2) * 100 + "%"}}>
+              <line x1={50 + (x - center) * 100 / width} y1="0" x2="50" y2="100" stroke="currentColor" vectorEffect="non-scaling-stroke" />
+            </svg>
+            <Face face={face} size={28} /><span>{face.name}<br />{diff ? diff + "d off" : "🎯 BULLSEYE!"}</span>
+          </div>;
+        })}
+      </div>}
+    </div>
+  );
+}

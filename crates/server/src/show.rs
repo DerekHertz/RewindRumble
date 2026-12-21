@@ -299,6 +299,7 @@ pub enum ShowReaction {
 #[serde(rename_all = "snake_case")]
 pub enum RoundKind {
     WhoSubmitted,
+    PhotoDate,
     GuessCaption,
     FunnyPrompt,
     CrowdPick,
@@ -326,6 +327,7 @@ pub enum RoundKind {
     /// DER-79 Act 3: everyone finishes a starter sentence on their phone,
     /// then votes for the funniest ending.
     FinishSentence,
+    OpenWall,
 }
 
 /// DER-110: Act 3 plays its rounds grouped into these phases, in this order
@@ -364,6 +366,8 @@ pub enum ShowRoomCommand {
         choice_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        day_of_year: Option<u16>,
     },
     ShowCoopInput {
         stage: CoopStageId,
@@ -403,8 +407,7 @@ pub enum ShowRoomCommand {
         round_id: String,
         clue_seq: u64,
     },
-    /// DER-79 Finish the Sentence: write (or rewrite) your 1–100 character
-    /// ending while the round is writing.
+    /// Write or revise a prediction or ending within the current character limit.
     ShowSentenceSubmit {
         round_id: String,
         text: String,
@@ -721,6 +724,7 @@ fn is_false(b: &bool) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RevealSeatPick {
+    Date { #[serde(rename = "dayOfYear")] day_of_year: u16 },
     Choice {
         #[serde(rename = "choiceId")]
         choice_id: String,
@@ -747,6 +751,8 @@ pub struct RevealData {
     pub correct_side: Option<OverUnderSide>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actual_value: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actual_date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     /// Live votes cast in the room.
@@ -1131,8 +1137,7 @@ pub struct QuizView {
     /// only). Never an unrevealed answer, nor who a clue is about.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jeopardy: Option<JeopardyPublicState>,
-    /// DER-79: the Finish the Sentence round (a `finish_sentence` round
-    /// only). Never who wrote an ending before the reveal.
+    /// Anonymous predictions, endings or survey answers. Authors appear at reveal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sentence: Option<SentencePublicState>,
 }
@@ -1277,6 +1282,7 @@ pub struct RoundTimerView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
 pub enum AnswerView {
+    Date { day_of_year: u16 },
     Choice { choice_id: String },
     Text { text: String },
 }
@@ -1495,6 +1501,7 @@ pub struct ShowCtx<'a> {
 /// One `show-submit-answer` payload.
 #[derive(Debug, Clone, Default)]
 pub struct AnswerInput {
+    pub day_of_year: Option<u16>,
     pub choice_id: Option<String>,
     pub text: Option<String>,
 }
@@ -1629,9 +1636,9 @@ enum AnswerKey {
     /// (`actual`) pays in full; the brackets either side of it (`close`) pay
     /// a "Close!" consolation.
     GoalCount { correct: String, close: Vec<String>, actual: u64 },
-    /// DER-79 Finish the Sentence: who pitched the starter, and the secret
-    /// seed of the ballot's shuffle.
-    Sentence { author_name: Option<String>, seed: u64 },
+    /// An anonymous ballot, either written live or populated from survey responses.
+    Sentence { author_name: Option<String>, seed: u64, max_chars: usize, preloaded: Vec<(String, String, String)> },
+    Date2026 { day_of_year: u16, iso: String },
 }
 
 /// Round-robins `a` and `b`, so a big pool of one never crowds out the other.
@@ -1676,12 +1683,12 @@ impl ChoiceRound {
     fn hot_seat_phase(&self) -> Option<HotSeatPhase> {
         Some(match self.kind {
             RoundKind::Wyr | RoundKind::Scenario | RoundKind::ReadTheRoom | RoundKind::SpotTheMinority => HotSeatPhase::WouldYouRather,
-            RoundKind::FinishSentence | RoundKind::WhoWroteThat => HotSeatPhase::FinishSentence,
+            RoundKind::OpenWall | RoundKind::FinishSentence | RoundKind::WhoWroteThat => HotSeatPhase::FinishSentence,
             RoundKind::MostLikely => HotSeatPhase::MostLikely,
             RoundKind::FamilyFeud if matches!(self.key, AnswerKey::Board { most_likely: true, .. }) => HotSeatPhase::MostLikely,
             RoundKind::FamilyFeud | RoundKind::SurveySays => HotSeatPhase::FamilyFeud,
             RoundKind::PersonalJeopardy => HotSeatPhase::PersonalJeopardy,
-            RoundKind::WhoSubmitted | RoundKind::GuessCaption | RoundKind::FunnyPrompt | RoundKind::CrowdPick | RoundKind::FreezeFrame | RoundKind::GoalGuess => {
+            RoundKind::PhotoDate | RoundKind::WhoSubmitted | RoundKind::GuessCaption | RoundKind::FunnyPrompt | RoundKind::CrowdPick | RoundKind::FreezeFrame | RoundKind::GoalGuess => {
                 return None
             }
         })
@@ -1880,16 +1887,24 @@ fn survey_says_decoys(spice: SpiceLevel) -> &'static [&'static str; 8] {
     }
 }
 
-const FREEZE_DECOYS: [&str; 8] = [
-    "Someone trips over absolutely nothing",
-    "The dog steals the show",
-    "Everyone screams at once",
-    "Nothing. Absolutely nothing happens.",
-    "A surprise cameo from Grandpa",
-    "The cake does not survive",
-    "Somebody yells \"I'm FINE\"",
-    "Dramatic slow-motion fall",
-];
+fn photo_date(m: &SubmissionItem) -> Option<(u16, String)> {
+    use chrono::Datelike;
+    let iso = m.happened_at.as_deref()?;
+    let date = chrono::NaiveDate::parse_from_str(iso, "%Y-%m-%d").ok()?;
+    (m.kind == MediaKind::Photo && date.year() == 2026 && date.to_string() == iso).then(|| (date.ordinal() as u16, iso.to_owned()))
+}
+
+fn media_note(prefix: &str, name: &str, caption: &str) -> Option<String> {
+    Some(if caption.is_empty() { format!("{prefix} {name}") } else { format!("{prefix} {name}: “{caption}”") })
+}
+
+fn date_points(diff: u16) -> i64 {
+    match diff {
+        0 => 1300,
+        1..=120 => (i64::from(120 - diff) * 1000 / 120 / 50 * 50).max(50),
+        _ => 0,
+    }
+}
 
 const FALLBACK_SCENES: [(&str, &str); 2] = [
     ("Freeze! The family is lighting the birthday candles…", "Built-in scene: no clips this year, so use your imagination."),
@@ -2286,6 +2301,7 @@ impl ShowDeck {
         let captions: Vec<String> = {
             let mut seen = BTreeSet::new();
             act1.iter()
+                .filter(|m| photo_date(m).is_none())
                 .map(|m| clean_text(&m.caption, MAX_TEXT_ANSWER_CHARS))
                 .filter(|c| !c.is_empty() && seen.insert(c.clone()))
                 .collect()
@@ -2295,6 +2311,15 @@ impl ShowDeck {
             let id = rid("a1", receipts.len());
             let seed = mix(nonce, &id);
             let caption = clean_text(&m.caption, MAX_TEXT_ANSWER_CHARS);
+            if let Some((day_of_year, iso)) = photo_date(m) {
+                receipts.push(ChoiceRound {
+                    id, kind: RoundKind::PhotoDate, title: "When in 2026 did this happen?".into(),
+                    body: None, media: Some(media_of(m, false)), choices: vec![], allow_text: false,
+                    key: AnswerKey::Date2026 { day_of_year, iso }, note: media_note("Submitted by", &m.member_name, &caption),
+                    quote: None, sit_out: vec![], respondents: None,
+                });
+                continue;
+            }
             let note = Some(format!("Submitted by {}", m.member_name));
             if i % 2 == 1 && !caption.is_empty() && captions.len() >= 2 {
                 let others: Vec<String> = shuffled(captions.iter().filter(|c| **c != caption).cloned().collect(), seed);
@@ -2396,29 +2421,17 @@ impl ShowDeck {
             let id = rid("a2", freeze.len());
             let seed = mix(nonce, &id);
             let caption = clean_text(&m.caption, MAX_TEXT_ANSWER_CHARS);
-            let decoys: Vec<String> = shuffled(FREEZE_DECOYS.iter().map(|s| s.to_string()).filter(|d| *d != caption).collect(), seed);
-            let (picks, key_label) = if caption.is_empty() {
-                (decoys.into_iter().take(4).map(|d| (d, None)).collect::<Vec<_>>(), None)
-            } else {
-                let mut p = vec![(caption.clone(), None)];
-                p.extend(decoys.into_iter().take(3).map(|d| (d, None)));
-                (p, Some(caption.clone()))
-            };
-            let choices = make_choices(shuffled(picks, seed.rotate_left(5)));
-            let key = match key_label.and_then(|k| choice_id_where(&choices, |c| c.label == k)) {
-                Some(c) => AnswerKey::Correct(c),
-                None => AnswerKey::Majority,
-            };
+            let key = AnswerKey::Sentence { author_name: None, seed, max_chars: MAX_TEXT_ANSWER_CHARS, preloaded: vec![] };
             freeze.push(ChoiceRound {
                 id,
                 kind: RoundKind::FreezeFrame,
                 title: m.trivia_prompt.as_deref().map(|t| clean_text(t, 280)).filter(|t| !t.is_empty()).unwrap_or_else(|| "What happens next?".into()),
                 body: None,
                 media: Some(media_of(m, true)),
-                choices,
-                allow_text: true,
+                choices: vec![],
+                allow_text: false,
                 key,
-                note: Some(format!("Clip from {}", m.member_name)),
+                note: media_note("Clip from", &m.member_name, &caption),
                 quote: None,
                 sit_out: vec![],
                 respondents: None,
@@ -2427,16 +2440,16 @@ impl ShowDeck {
         if freeze.is_empty() {
             for (i, (title, body)) in FALLBACK_SCENES.iter().enumerate() {
                 let id = rid("a2", i);
-                let picks = shuffled(FREEZE_DECOYS.iter().map(|s| (s.to_string(), None)).collect(), mix(nonce, &id)).into_iter().take(4).collect();
+                let seed = mix(nonce, &id);
                 freeze.push(ChoiceRound {
                     id,
                     kind: RoundKind::FreezeFrame,
                     title: (*title).into(),
                     body: Some((*body).into()),
                     media: None,
-                    choices: make_choices(picks),
-                    allow_text: true,
-                    key: AnswerKey::Majority,
+                    choices: vec![],
+                    allow_text: false,
+                    key: AnswerKey::Sentence { author_name: None, seed, max_chars: MAX_TEXT_ANSWER_CHARS, preloaded: vec![] },
                     note: Some("Roll the imaginary tape!".into()),
                     quote: None,
                     sit_out: vec![],
@@ -2622,6 +2635,22 @@ impl ShowDeck {
         let mut feud = interleave(who_wrote, survey_says);
         feud.truncate(MAX_FEUD_HOT_SEAT_ROUNDS);
         let mut classic = hot_from(&src.survey_questions);
+        let mut open_walls = Vec::new();
+        for q in src.survey_questions.iter().filter(|q| q.kind == SurveyQuestionKind::Open) {
+            let mut seen = BTreeSet::new();
+            let preloaded: Vec<_> = src.survey_answers.iter().filter(|a| a.question_id == q.id).filter_map(|a| {
+                let name = name_of_member(&a.member_id)?;
+                let text = clean_text(a.custom_answer.as_deref()?, MAX_TEXT_ANSWER_CHARS);
+                (!text.is_empty() && seen.insert(&a.member_id)).then(|| (a.member_id.clone(), name, text))
+            }).collect();
+            if preloaded.len() < 2 { continue; }
+            open_walls.push(ChoiceRound {
+                id: rid("a3", open_walls.len()), kind: RoundKind::OpenWall, title: clean_text(&q.prompt, 280),
+                body: None, media: None, choices: vec![], allow_text: false, respondents: Some(preloaded.len() as u32),
+                key: AnswerKey::Sentence { author_name: None, seed: mix(nonce, &format!("open:{}", q.id)), max_chars: MAX_TEXT_ANSWER_CHARS, preloaded },
+                note: None, quote: None, sit_out: vec![],
+            });
+        }
         // DER-76: the pitched / GM / built-in Family Feud boards.
         let pitched: Vec<ChoiceRound> = src
             .feud_boards
@@ -2667,7 +2696,7 @@ impl ShowDeck {
                     choices: vec![],
                     allow_text: false,
                     note: author_name.as_ref().map(|n| format!("Submitted by {n}")),
-                    key: AnswerKey::Sentence { author_name, seed: mix(nonce, &format!("sentence:{}", s.id)) },
+                    key: AnswerKey::Sentence { author_name, max_chars: MAX_SENTENCE_ENDING_CHARS, preloaded: vec![], seed: mix(nonce, &format!("sentence:{}", s.id)) },
                     quote: None,
                     sit_out: vec![],
                     respondents: None,
@@ -2676,7 +2705,7 @@ impl ShowDeck {
             .collect();
         // DER-181: the starter deck only fills an Act 3 with nothing else to play,
         // so a GM who cleared the survey never gets its questions back mid-show.
-        if classic.is_empty() && feud.is_empty() && pitched.is_empty() && sentences.is_empty() {
+        if open_walls.is_empty() && classic.is_empty() && feud.is_empty() && pitched.is_empty() && sentences.is_empty() {
             let preset = match src.spice {
                 SpiceLevel::Cozy => SurveyPresetId::Clean,
                 SpiceLevel::Unhinged => SurveyPresetId::Unhinged,
@@ -2693,7 +2722,8 @@ impl ShowDeck {
         // Master's safety cap: imports + classics fill at most 15 rounds,
         // and DER-180: Most Likely To plays at most two boards.
         ml_boards.truncate(MAX_MOST_LIKELY_FEUD_BOARDS.min(MAX_HOT_SEAT_ROUNDS - feud.len()));
-        classic.truncate(MAX_HOT_SEAT_ROUNDS - feud.len() - ml_boards.len());
+        open_walls.truncate(MAX_OPEN_WALL_ROUNDS.min(MAX_HOT_SEAT_ROUNDS.saturating_sub(feud.len() + ml_boards.len())));
+        classic.truncate(MAX_HOT_SEAT_ROUNDS.saturating_sub(feud.len() + ml_boards.len() + open_walls.len()));
         // Imported Most Likely To polls (fewer than 2 people named) that still play, as live votes or verdicts.
         let ml_polls_playing = imported_ml(&classic);
         let ml_boards_playing = imported_ml(&ml_boards);
@@ -2717,6 +2747,7 @@ impl ShowDeck {
             classic.into_iter().partition(|r| r.hot_seat_phase() == Some(HotSeatPhase::MostLikely));
         let mut hot_seat = wyr;
         hot_seat.extend(interleave(sentences, interleave(written, imported_quotes)));
+        hot_seat.extend(open_walls);
         hot_seat.extend(interleave(ml_live, ml_boards));
         hot_seat.extend(interleave(pitched, survey_says));
         hot_seat.sort_by_key(ChoiceRound::hot_seat_phase);
@@ -2831,6 +2862,7 @@ impl QuizAct {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum AnswerValue {
+    Date2026(u16),
     Choice(String),
     Text(String),
 }
@@ -2839,6 +2871,7 @@ impl AnswerValue {
     fn view(&self) -> AnswerView {
         match self {
             AnswerValue::Choice(c) => AnswerView::Choice { choice_id: c.clone() },
+            AnswerValue::Date2026(day) => AnswerView::Date { day_of_year: *day },
             AnswerValue::Text(t) => AnswerView::Text { text: t.clone() },
         }
     }
@@ -2939,6 +2972,7 @@ impl RoundState {
                 let pick = match &a.value {
                     AnswerValue::Choice(c) => RevealSeatPick::Choice { choice_id: c.clone() },
                     AnswerValue::Text(_) => RevealSeatPick::Text,
+                    AnswerValue::Date2026(day) => RevealSeatPick::Date { day_of_year: *day },
                 };
                 (s.clone(), pick)
             })
@@ -3904,8 +3938,26 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
     let mut correct = BTreeSet::new();
     let mut majority = BTreeSet::new();
     let mut text_answers = Vec::new();
+    let mut closest = u16::MAX;
+    let mut date_winners = BTreeSet::new();
     for (&seat, a) in &answers {
         match &a.value {
+            AnswerValue::Date2026(day) => {
+                if let AnswerKey::Date2026 { day_of_year, .. } = &round.key {
+                    let diff = day.abs_diff(*day_of_year);
+                    let pts = date_points(diff);
+                    if pts > 0 {
+                        points.insert(seat.clone(), pts);
+                        if diff < closest {
+                            closest = diff;
+                            date_winners.clear();
+                        }
+                        if diff == closest {
+                            date_winners.insert(seat.clone());
+                        }
+                    }
+                }
+            }
             AnswerValue::Choice(c) => match &round.key {
                 AnswerKey::Correct(k) if k == c => {
                     correct.insert(seat.clone());
@@ -3934,7 +3986,7 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
             }
         }
     }
-    let winners: BTreeSet<String> = correct.union(&majority).cloned().collect();
+    let winners: BTreeSet<String> = correct.union(&majority).cloned().chain(date_winners).collect();
     if let Some((seat, _)) = answers.iter().filter(|(s, _)| correct.contains(**s)).min_by_key(|(_, a)| a.order) {
         *points.entry((*seat).clone()).or_default() += points::FASTEST_BONUS;
     }
@@ -3975,8 +4027,10 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
             correct_side: None,
             actual_value: match &round.key {
                 AnswerKey::GoalCount { actual, .. } => Some(*actual),
+                AnswerKey::Date2026 { day_of_year, .. } => Some(u64::from(*day_of_year)),
                 _ => None,
             },
+            actual_date: match &round.key { AnswerKey::Date2026 { iso, .. } => Some(iso.clone()), _ => None },
             note,
             tally: live,
             survey_tally,
@@ -4229,7 +4283,13 @@ impl Run {
             match kind {
                 RoundKind::FamilyFeud => rs.feud = Some(feud.unwrap_or_default()),
                 RoundKind::PersonalJeopardy => rs.jeopardy = Some(jeopardy.unwrap_or_default()),
-                RoundKind::FinishSentence => rs.sentence = Some(Box::default()),
+                RoundKind::FinishSentence | RoundKind::FreezeFrame | RoundKind::OpenWall => {
+                    if let AnswerKey::Sentence { preloaded, seed, .. } = &self.deck.quiz_rounds(act)[index].key {
+                        for (id, name, _) in preloaded { self.names.insert(id.clone(), name.clone()); }
+                        rs.sentence = Some(Box::new(if preloaded.is_empty() { SentencePlay::default() }
+                            else { SentencePlay::from_preloaded(preloaded, *seed, ctx.now_ms) }));
+                    }
+                }
                 _ => {}
             }
             if rs.teams() {
@@ -4780,6 +4840,10 @@ impl Run {
                         }
                         AnswerKey::Jeopardy(_) => cues.jeopardy_board = rs.jeopardy.as_ref().map(|p| self.jeopardy_host_board(r, p)),
                         AnswerKey::Sentence { .. } => cues.sentence_board = rs.sentence.as_ref().map(|p| self.sentence_host_board(p)),
+                        AnswerKey::Date2026 { day_of_year, iso } => {
+                            cues.actual_value = Some(u64::from(*day_of_year));
+                            cues.correct_label = chrono::NaiveDate::parse_from_str(iso, "%Y-%m-%d").ok().map(|d| d.format("%b %-d, %Y").to_string());
+                        }
                         AnswerKey::Majority => {}
                     }
                 }
@@ -5388,9 +5452,9 @@ impl ShowEngine {
     pub fn submit_answer(&mut self, seat: &SeatRef, round_id: &str, input: AnswerInput) -> Result<Outcome, ShowError> {
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
         let text = input.text.as_deref().map(|t| clean_text(t, MAX_TEXT_ANSWER_CHARS + 1));
-        let given = usize::from(input.choice_id.is_some()) + usize::from(text.is_some());
+        let given = usize::from(input.choice_id.is_some()) + usize::from(text.is_some()) + usize::from(input.day_of_year.is_some());
         if given != 1 {
-            return Err(ShowError::InvalidAnswer("Send exactly one of choiceId or text"));
+            return Err(ShowError::InvalidAnswer("Send exactly one of choiceId, text or dayOfYear"));
         }
         // D-26: a changed pick moves that chibi on every TV (not while the picks are secret).
         let live = matches!(run.stage, Stage::Quiz(QuizAct::HotSeat, _)) && run.sitting_out().is_empty();
@@ -5408,6 +5472,7 @@ impl ShowEngine {
                     return Err(ShowError::AuthorLocked);
                 }
                 let value = match (&input.choice_id, text) {
+                    (None, None) if round.kind == RoundKind::PhotoDate => AnswerValue::Date2026(input.day_of_year.filter(|d| (1..=365).contains(d)).ok_or(ShowError::InvalidAnswer("Choose a day in 2026"))?),
                     (Some(c), _) if round.choices.iter().any(|x| &x.id == c) => AnswerValue::Choice(c.clone()),
                     (Some(_), _) => return Err(ShowError::InvalidAnswer("Unknown choice")),
                     (None, Some(t)) if round.allow_text => {
@@ -6033,6 +6098,16 @@ mod tests {
             let hosted = |k: RoundKind| matches!(k, RoundKind::FamilyFeud | RoundKind::PersonalJeopardy);
             if let Some(p) = e.public_snapshot().view.quiz().and_then(|q| q.prompt.clone()).filter(|p| open && !hosted(p.kind)) {
                 for (k, s) in seats.iter().enumerate() {
+                    if let Some(play) = e.public_snapshot().view.quiz().and_then(|q| q.sentence.clone()) {
+                        if play.stage == SentenceStage::Writing {
+                            e.sentence_submit(s, &p.round_id, &s.name, &ctx(&seats)).unwrap();
+                        } else {
+                            let mine = e.sentence_mine(&seats);
+                            let other = mine.iter().find(|(id, _, _)| id != &s.id).unwrap();
+                            e.sentence_vote(s, &p.round_id, &other.2, &ctx(&seats)).unwrap();
+                        }
+                        continue;
+                    }
                     let input = match (p.kind, p.choices.get((i + k) % p.choices.len().max(1))) {
                         (_, Some(c)) => AnswerInput { choice_id: Some(c.id.clone()), ..Default::default() },
                         (_, None) => AnswerInput { text: Some("x".into()), ..Default::default() },
@@ -6076,6 +6151,87 @@ mod tests {
     }
 
     #[test]
+    fn timeline_dates_are_private_and_score_by_distance_once() {
+        let mut src = rich_source();
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        for invalid in ["2026-02-29", "2025-12-31", "2026-1-1"] {
+            src.media[0].happened_at = Some(invalid.into());
+            assert!(photo_date(&src.media[0]).is_none());
+        }
+        src.media[0].happened_at = Some("2026-07-01".into());
+        let mut e = ShowEngine::default();
+        for replay in [false, true] {
+            gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act1Receipts }, &src, &seats).unwrap();
+            next(&mut e, &src, &seats);
+            let rid = round_id(&e);
+            let public = serde_json::to_string(&e.public_snapshot()).unwrap();
+            assert!(!public.contains("Beach day") && !public.contains("2026-07-01"));
+            assert_eq!(e.host_cues().actual_value, Some(182));
+            let day = |n| AnswerInput { day_of_year: Some(n), ..Default::default() };
+            for bad in [day(0), day(366), AnswerInput { choice_id: Some("c0".into()), ..day(1) }, AnswerInput { text: Some("date".into()), ..Default::default() }] {
+                assert!(e.submit_answer(&seats[0], &rid, bad).is_err());
+            }
+            for (seat, guess) in seats.iter().zip([182, 181, 62, 61]) {
+                e.submit_answer(seat, &rid, day(guess)).unwrap();
+            }
+            next(&mut e, &src, &seats);
+            let rd = reveal_data(&e);
+            assert_eq!(rd.actual_date.as_deref(), Some("2026-07-01"));
+            assert_eq!(rd.already_scored, replay);
+            assert_eq!(rd.winner_seat_ids, ["ann"]);
+            assert!(e.run.as_ref().unwrap().stats.values().all(|stats| stats.majority == 0));
+            assert_eq!(rd.seat_picks["dee"], RevealSeatPick::Date { day_of_year: 61 });
+            assert_eq!((e.scores()["ann"], e.scores()["bob"], e.scores()["cy"]), (1300, 950, 50));
+            assert_eq!(e.scores().get("dee").copied().unwrap_or_default(), 0);
+            next(&mut e, &src, &seats);
+            assert!(e.submit_answer(&seats[0], &round_id(&e), day(1)).is_err());
+        }
+    }
+
+    #[test]
+    fn eighteen_question_deck_keeps_four_walls_and_names_offline_authors() {
+        let mut src = DeckSource { members: members(), survey_questions: wyr_polls(3), ..Default::default() };
+        for i in 0..15 {
+            let id = format!("q{i}");
+            let kind = if i < 7 { SurveyQuestionKind::MostLikely } else { SurveyQuestionKind::Open };
+            src.survey_questions.push(SurveyQuestion { id: id.clone(), kind, prompt: format!("Question {i}?"), choices: vec![], allow_custom_answer: false });
+            for (author, target) in [("ann", "bob"), ("dee", "cy")] {
+                let mut answer = ml_answer(&id, author, target);
+                if i >= 7 {
+                    answer.target_member_id = None;
+                    answer.custom_answer = Some(format!("answer {target}"));
+                }
+                src.survey_answers.push(answer);
+            }
+        }
+        let deck = ShowDeck::build(&src, 1, 9);
+        let count = |kind| deck.hot_seat.iter().filter(|r| r.kind == kind).count();
+        assert_eq!((count(RoundKind::Wyr), count(RoundKind::FamilyFeud), count(RoundKind::OpenWall), deck.hot_seat.len()), (3, 2, 4, 10));
+        let seats = [seat("ann")];
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
+        for replay in [false, true] {
+            gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: 3, expect_version: None }, &src, &seats).unwrap();
+            let rid = round_id(&e);
+            let play = e.public_snapshot().view.quiz().unwrap().sentence.clone().unwrap();
+            assert_eq!(play.stage, SentenceStage::Voting);
+            assert!(play.entries.iter().all(|entry| entry.name.is_none() && entry.seat_id.is_none()));
+            let mine = &e.sentence_mine(&seats)[0].2;
+            assert_eq!(e.sentence_vote(&seats[0], &rid, mine, &ctx(&seats)), Err(ShowError::SelfVote));
+            let other = play.entries.iter().find(|entry| entry.id != *mine).unwrap();
+            e.sentence_vote(&seats[0], &rid, &other.id, &ctx(&seats)).unwrap();
+            next(&mut e, &src, &seats);
+            let play = e.public_snapshot().view.quiz().unwrap().sentence.clone().unwrap();
+            assert!(play.entries.iter().any(|entry| entry.name.as_deref() == Some("DEE") && entry.crowned));
+            assert_eq!(reveal_data(&e).already_scored, replay);
+            assert_eq!(e.scores()["dee"], 500);
+        }
+        src.survey_answers.retain(|a| a.member_id == "ann");
+        src.survey_answers.extend(src.survey_answers.clone());
+        assert!(!ShowDeck::build(&src, 1, 9).hot_seat.iter().any(|r| r.kind == RoundKind::OpenWall));
+    }
+
+    #[test]
     fn freeze_frame_unfreeze_and_text_answers() {
         let src = rich_source();
         let a = seat("ann");
@@ -6087,19 +6243,27 @@ mod tests {
         assert_eq!(s.view.step(), ShowStep::Frozen);
         let p = s.view.quiz().unwrap().prompt.clone().unwrap();
         assert_eq!(p.media.as_ref().and_then(|m| m.freeze_at_sec), Some(4.5));
-        assert!(p.allow_text);
+        assert!(!p.allow_text && p.choices.is_empty());
         let text = serde_json::to_string(&s).unwrap();
         assert!(!text.contains("Clip from"), "{text}");
         let rid = p.round_id;
-        assert!(e.submit_answer(&a, &rid, AnswerInput { text: Some("x".repeat(141)), ..Default::default() }).is_err());
-        e.submit_answer(&a, &rid, AnswerInput { text: Some("  the pool wins \u{7} ".into()), ..Default::default() }).unwrap();
+        let seats = [a.clone(), seat("bob")];
+        assert!(e.sentence_submit(&a, &rid, &"x".repeat(141), &ctx(&seats)).is_err());
+        e.sentence_submit(&a, &rid, &"x".repeat(140), &ctx(&seats)).unwrap();
+        e.sentence_submit(&seats[1], &rid, "splash", &ctx(&seats)).unwrap();
+        gm(&mut e, ShowGmCommand::ShowUnfreeze { expect_version: None }, &src, &seats).unwrap();
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::Frozen);
+        let mine = e.sentence_mine(&seats);
+        let id = &mine[0].2;
+        assert_eq!(e.sentence_vote(&a, &rid, id, &ctx(&seats)), Err(ShowError::SelfVote));
+        e.sentence_vote(&seats[1], &rid, id, &ctx(&seats)).unwrap();
         assert_eq!(gm(&mut e, ShowGmCommand::ShowUnfreeze { expect_version: None }, &src, &[]), Ok(Outcome::Changed));
         let s = e.public_snapshot();
         assert_eq!(s.view.step(), ShowStep::UnfrozenReveal);
         let rd = s.view.quiz().unwrap().reveal_data.clone().unwrap();
-        assert_eq!(rd.text_answers, vec![TextAnswer { seat_id: "ann".into(), text: "the pool wins".into() }]);
-        assert!(rd.correct_choice_id.is_some());
-        assert_eq!(s.scores.get("ann"), Some(&points::PARTICIPATION));
+        assert_eq!(rd.text_answers.len(), 2);
+        assert!(rd.note.unwrap().contains("He fell in the pool"));
+        assert_eq!(s.scores.get("ann"), Some(&500));
     }
 
     #[test]
@@ -6667,14 +6831,7 @@ mod tests {
             })
             .collect();
         assert!(slots.len() > 1, "same round id, same slot every time: {slots:?}");
-        let freeze: BTreeSet<String> = decks
-            .iter()
-            .filter_map(|d| match &d.freeze[0].key {
-                AnswerKey::Correct(c) => Some(c.clone()),
-                _ => None,
-            })
-            .collect();
-        assert!(freeze.len() > 1, "{freeze:?}");
+        assert!(decks.iter().all(|d| d.freeze[0].choices.is_empty()));
         // Production engines draw the nonce from the OS: same id, varying slot.
         let live: BTreeSet<Option<String>> = (0..24)
             .map(|_| {
@@ -8277,8 +8434,12 @@ mod tests {
             gm(&mut e, ShowGmCommand::ShowJumpAct { phase }, &src, &seats).unwrap();
             next(&mut e, &src, &seats);
             let rid = round_id(&e);
-            let choice = e.public_snapshot().view.quiz().unwrap().prompt.clone().unwrap().choices[0].id.clone();
-            e.submit_answer(&a, &rid, AnswerInput { choice_id: Some(choice), ..Default::default() }).unwrap();
+            if phase == ShowPhase::Act2FreezeFrame {
+                e.sentence_submit(&a, &rid, "splash", &ctx(&seats)).unwrap();
+            } else {
+                let choice = e.public_snapshot().view.quiz().unwrap().prompt.clone().unwrap().choices[0].id.clone();
+                e.submit_answer(&a, &rid, AnswerInput { choice_id: Some(choice), ..Default::default() }).unwrap();
+            }
             assert!(e.public_snapshot().live_picks.is_none(), "{phase:?}");
             assert!(!serde_json::to_string(&e.public_snapshot()).unwrap().contains("livePicks"));
         }

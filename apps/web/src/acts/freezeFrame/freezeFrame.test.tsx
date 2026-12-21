@@ -24,7 +24,7 @@ describe("Freeze Frame TV stage", () => {
     expect(html).toMatch(/<video[^>]*src="\/api\/gm\/media\/v\/file"/);
     expect(html).toContain('data-playing="false"');
     expect(html).toContain("PAUSED AT 4.5s — WHAT HAPPENS NEXT?");
-    expect(html).toContain('data-answered="0" data-total="3"');
+    expect(html).toContain('Write what happens next on your phone!');
   });
 
   it("frozen: a photo or a built-in scene still gets a frame and a badge", () => {
@@ -42,13 +42,14 @@ describe("Freeze Frame TV stage", () => {
     expect(html).not.toContain("ROLLING!");
   });
 
-  it("unfrozen reveal: says ROLLING! only once the clip plays, and shows the winner, vote bars and write-ins", () => {
+  it("unfrozen reveal: says ROLLING! only once the clip plays, and shows the winner, authors and votes", () => {
     const html = tv(asAct2(act2Reveal({ media: clip })));
     expect(html).toContain('data-playing="true"');
     expect(html).toContain("UNFREEZING…");
     expect(html).not.toContain("ROLLING!");
-    expect(html).toMatch(/data-choice="c0" data-winner="true" data-votes="1"/);
-    expect(html).toContain("The crowd called it");
+    expect(html).toContain('data-crowned="true"');
+    expect(html).toContain("1 vote");
+    expect(html).toContain("Clip from Jo");
     expect(html).toContain("The dog steals the cake");
   });
 });
@@ -59,12 +60,13 @@ describe("Freeze Frame phone view", () => {
     return renderToStaticMarkup(<FreezeFramePlayView show={show} snapshot={room(show)} seatId="m-sam" simpleMode={simpleMode} acceptedRoundId={null} sendShow={() => true} />);
   };
 
-  it("takes a choice or a write-in, in either mode", () => {
+  it("takes only predictions, in either mode", () => {
     for (const simple of [true, false]) {
       const html = phone(simple);
       expect(html).toContain(`data-simple="${simple}"`);
-      expect(html).toContain("rr-quiz-text");
-      expect(html.match(/rr-choices__cell/g)).toHaveLength(3);
+      expect(html).toMatch(/<input[^>]*maxLength="140"/i);
+      expect(html).not.toContain("rr-choices__cell");
+      expect(html).toContain("0 / 140");
     }
   });
 });
