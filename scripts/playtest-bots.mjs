@@ -469,6 +469,10 @@ class PlaytestBot {
 
   onMessage(msg) {
     switch (msg.type) {
+      case "show-sentence-mine":
+        this.mine = msg;
+        this.onShow();
+        break;
       case "snapshot":
         this.room = msg.room;
         this.show = msg.room?.showState ?? this.show;
@@ -662,15 +666,27 @@ class PlaytestBot {
     const show = this.show;
     if (!answerable(show, this.seatId)) return;
     const { roundId } = show.prompt;
-    if (this.answered.has(roundId)) return;
-    this.answered.add(roundId);
+    const stage = show.sentence?.stage;
+    const key = stage ? `${roundId}#${stage}` : roundId;
+    if (this.answered.has(key) || show.sentence?.spectatorSeatIds?.includes(this.seatId)) return;
+    const mine = this.mine?.roundId === roundId ? this.mine.entryId : null;
+    if (stage === "voting" && show.sentence.submittedSeatIds.includes(this.seatId) && !mine) return;
+    this.answered.add(key);
     const prompt = show.prompt;
     const writeIn = !prompt.choices?.length && prompt.allowText;
     const delay = rand(1500, writeIn ? 9000 : 6000) + this.index * rand(150, 400);
     this.later(delay, () => {
       const now = this.show;
       if (!this.seatId || now?.prompt?.roundId !== roundId || OPEN_STEPS[now.phase] !== now.step) return;
-      if (prompt.choices?.length) {
+      if (now.sentence?.stage !== stage) return;
+      if (prompt.kind === "photo_date") {
+        this.send({ type: "show-submit-answer", roundId, dayOfYear: Math.floor(rand(1, 366)) });
+      } else if (stage === "writing") {
+        this.send({ type: "show-sentence-submit", roundId, text: pick(QUIPS) });
+      } else if (stage === "voting") {
+        const other = pick(now.sentence.entries.filter((entry) => entry.id !== mine));
+        if (other) this.send({ type: "show-sentence-vote", roundId, entryId: other.id });
+      } else if (prompt.choices?.length) {
         const others = prompt.choices.filter((c) => c.memberId !== this.seatId);
         const choice = pick(others.length ? others : prompt.choices);
         this.send({ type: "show-submit-answer", roundId, choiceId: choice.id });
@@ -717,6 +733,25 @@ export function selfTest(out = console.log) {
   const assert = (cond, msg) => {
     if (!cond) throw new Error(msg);
   };
+
+  check("dates and ballots use their own payloads and never vote for the writer", () => {
+    const bot = new PlaytestBot(0, { roster: false, moonClimbers: 0, url: "http://127.0.0.1:1" }, new SeatLedger(), { info() {}, join() {} });
+    const sent = [];
+    bot.seatId = "ann";
+    bot.send = (m) => sent.push(m);
+    bot.later = (_, fn) => fn();
+    bot.show = { phase: "act1_receipts", step: "prompt", prompt: { kind: "photo_date", roundId: "p" } };
+    bot.onShow();
+    bot.show = { phase: "act2_freeze_frame", step: "frozen", prompt: { kind: "freeze_frame", roundId: "f" }, sentence: { stage: "writing" } };
+    bot.onShow();
+    bot.show.sentence = { stage: "voting", submittedSeatIds: ["ann"], entries: [{ id: "e0" }, { id: "e1" }] };
+    bot.onShow();
+    bot.onMessage({ type: "show-sentence-mine", roundId: "f", entryId: "e0" });
+    bot.show = { phase: "act3_hot_seat", step: "vote", prompt: { kind: "open_wall", roundId: "w" }, sentence: bot.show.sentence };
+    bot.onMessage({ type: "show-sentence-mine", roundId: "w", entryId: "e1" });
+    assert(sent.length === 4 && sent[0].dayOfYear >= 1 && sent[0].dayOfYear <= 365 && sent[1].type === "show-sentence-submit" &&
+      sent[2].entryId === "e1" && sent[3].entryId === "e0", JSON.stringify(sent));
+  });
 
   const squadFrame = (visit, squads, extra = {}) => ({
     phase: "act4_save_2026",

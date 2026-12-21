@@ -14,6 +14,25 @@ const phone = (show: PlayActProps<"act1_receipts">["show"], simpleMode: boolean)
 const asAct1 = <S,>(s: S) => s as unknown as TvActProps<"act1_receipts">["show"];
 
 describe("Receipts TV stage", () => {
+  it("shows the month track before revealing the real date and each pin", () => {
+    const photo = prompt({ kind: "photo_date", choices: [], title: "When in 2026 did this happen?" });
+    const open = asAct1(act1Prompt([], photo));
+    expect(tv(open)).toContain("Drag your phone slider");
+    expect(tv(open)).not.toContain("Jul 1");
+    for (const simple of [true, false]) {
+      const pad = phone(open, simple);
+      expect(pad).toContain('type="range"');
+      expect(pad).toContain('min="1" max="365"');
+      expect(pad).toContain("Lock in Jul 1");
+    }
+    const shown = tv(asAct1({ ...act1Reveal(reveal({ actualValue: 182, actualDate: "2026-07-01",
+      seatPicks: { "m-mia": { kind: "date", dayOfYear: 182 }, "m-jo": { kind: "date", dayOfYear: 177 } }
+    })), prompt: photo }));
+    expect(shown).toContain("Jul 1, 2026");
+    expect(shown).toContain("BULLSEYE!");
+    expect(shown).toContain("5d off");
+  });
+
   it("intro names the act and the number of exhibits", () => {
     const html = tv(asAct1(act1Intro()));
     expect(html).toContain('data-step="intro"');

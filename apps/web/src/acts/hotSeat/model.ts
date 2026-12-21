@@ -37,6 +37,8 @@ export const KIND_LABEL: Partial<Record<RoundKind, string>> = {
   spot_the_minority: "Spot the Minority!",
   family_feud: "Family Feud",
   personal_jeopardy: "Personal Jeopardy",
+  open_wall: "Quiplash Wall",
+  freeze_frame: "Freeze Frame!",
   finish_sentence: "Finish the Sentence",
 };
 
@@ -767,6 +769,8 @@ export function jeopardySfx(prev: JeopardyCue | null, next: JeopardyCue | null):
 export const HOW_IT_WORKS: Partial<Record<RoundKind, string>> = {
   read_the_room: "Bet on the side most of the family picked in the survey",
   spot_the_minority: "Find who sided against the rest of the family",
+  open_wall: "Vote for the funniest answer — no self-voting!",
+  freeze_frame: "Predict what happens next, then vote for your favorite",
   finish_sentence: "Write an ending, then vote for the funniest one",
   family_feud: "Reps buzz in, name the top answers. 3 strikes and the other team steals",
   personal_jeopardy: "Pick a square, your rep buzzes, then answer out loud",
@@ -870,8 +874,8 @@ export function shrinkSentenceFit(fit: number): number {
 }
 
 /** `null` when the ending is empty after trimming; clipped to the server cap otherwise. */
-export function sentenceSubmit(roundId: string, raw: string): Extract<ShowRoomClientMessage, { type: "show-sentence-submit" }> | null {
-  const text = Array.from(raw.trim()).slice(0, MAX_ENDING_CHARS).join("");
+export function sentenceSubmit(roundId: string, raw: string, maxChars = MAX_ENDING_CHARS): Extract<ShowRoomClientMessage, { type: "show-sentence-submit" }> | null {
+  const text = Array.from(raw.trim()).slice(0, maxChars).join("");
   return text ? { type: "show-sentence-submit", roundId, text } : null;
 }
 
@@ -893,11 +897,11 @@ export function sentenceStandings(sentence: SentencePublicState): SentenceEntryV
 }
 
 /** The phone's reveal line on a Finish the Sentence round. */
-export function sentenceRevealLine(sentence: SentencePublicState | undefined, seatId: string, points: number, alreadyScored: boolean): string {
+export function sentenceRevealLine(sentence: SentencePublicState | undefined, seatId: string, points: number, alreadyScored: boolean, noun = "ending"): string {
   const mine = sentence?.entries.find((e) => e.seatId === seatId);
   const pts = points > 0 ? ` +${points.toLocaleString("en-US")} points!` : "";
-  if (mine?.crowned) return `👑 Your ending won!${pts}`;
+  if (mine?.crowned) return `👑 Your ${noun} won!${pts}`;
   if (alreadyScored) return "Replay: points already counted.";
-  if (mine) return mine.votes ? `Your ending got ${mine.votes} ${mine.votes === 1 ? "vote" : "votes"}!${pts}` : "No votes this time. Results are on the TV!";
+  if (mine) return mine.votes ? `Your ${noun} got ${mine.votes} ${mine.votes === 1 ? "vote" : "votes"}!${pts}` : "No votes this time. Results are on the TV!";
   return "Results are on the TV!";
 }

@@ -658,6 +658,7 @@ impl Run {
             correct_choice_id: None,
             correct_side: None,
             actual_value: None,
+            actual_date: None,
             note: Some(note),
             tally: vec![],
             survey_tally: None,

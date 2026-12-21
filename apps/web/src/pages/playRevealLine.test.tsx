@@ -5,7 +5,8 @@
  */
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { PlayShowStatus } from "./PlayController";
+import { act1Prompt, prompt } from "../acts/receipts/testFixtures";
+import { answerLabel, PlayShowStatus } from "./PlayController";
 import { phoneHandoff, type ActShow } from "../acts/registry";
 import { LONG_TIE, makeDemoSnapshot, makeSnapshot, mostLikelyReveal, surveySaysReveal, whoWroteReveal } from "../acts/hotSeat/hotSeat.fixtures";
 import type { HotSeatRevealShow, HotSeatShow } from "../acts/hotSeat/types";
@@ -97,4 +98,9 @@ describe("#78: the live /play phone shows this seat's own reveal line", () => {
   it("the line replaces the generic `Answer's on the TV!`", () => {
     for (const simple of [true, false]) expect(livePhone(whoWroteReveal, "d-hal", simple)).not.toContain("Answer&#x27;s on the TV!");
   });
+});
+
+it("acknowledges a timeline date on its own round", () => {
+  const show = act1Prompt([], prompt({ kind: "photo_date", choices: [] }));
+  expect(answerLabel(show, { seatId: "m-sam", roundId: "a1-0", answer: { kind: "date", dayOfYear: 182 } })).toBe("Jul 1");
 });

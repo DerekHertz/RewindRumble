@@ -47,6 +47,8 @@ export type RoundKind =
   | "guess_caption"
   | "funny_prompt"
   | "crowd_pick"
+  | "photo_date"
+  | "open_wall"
   | "freeze_frame"
   | "wyr"
   | "scenario"
@@ -92,8 +94,9 @@ export const HOT_SEAT_PHASE_TITLES: Record<HotSeatPhase, string> = {
 // ---------------------------------------------------------------------------
 
 export type ShowAnswerPayload =
-  | { choiceId: string; text?: never }
-  | { text: string; choiceId?: never };
+  | { choiceId: string; text?: never; dayOfYear?: never }
+  | { dayOfYear: number; choiceId?: never; text?: never }
+  | { text: string; choiceId?: never; dayOfYear?: never };
 
 /**
  * Player show messages on `/ws/room` (seated sockets only; otherwise `not_seated`).
@@ -142,14 +145,14 @@ export type ShowRoomClientMessage =
   | { type: "show-jeopardy-player-pick"; roundId: string; category: number; row: number }
   | { type: "show-jeopardy-buzz"; roundId: string; clueSeq: number }
   /**
-   * DER-79 Finish the Sentence: write (or rewrite) your 1–100 character ending while the
+   * Write or revise a prediction or ending within the given maxChars while the
    * round is `writing`. Answered with `show-answer-accepted` (`{ kind: "text" }`). Never
    * changes `version`.
    */
   | { type: "show-sentence-submit"; roundId: string; text: string }
   /**
-   * DER-79: vote for one ending on the ballot while `voting` (a later vote replaces it).
-   * Your own ending is `self_vote`. Answered with `show-answer-accepted` (`{ kind: "choice" }`).
+   * Vote for one entry on the ballot while `voting` (a later vote replaces it).
+   * Your own entry is `self_vote`. Answered with `show-answer-accepted` (`{ kind: "choice" }`).
    */
   | { type: "show-sentence-vote"; roundId: string; entryId: string }
   /**
@@ -250,8 +253,9 @@ export interface SentenceEntryView {
   crowned?: true;
 }
 
-/** `QuizView.sentence` on a `finish_sentence` round. */
+/** `QuizView.sentence` on a `finish_sentence`, `open_wall` or `freeze_frame` round. */
 export interface SentencePublicState {
+  maxChars?: number;
   stage: SentenceStage;
   /** "Submitted by [Name]": who pitched the starter (absent for a built-in). */
   starterBy?: string;
@@ -492,6 +496,7 @@ export interface ChoiceTally {
 
 /** Where one seat's final accepted answer sends its chibi at the reveal (D-22). */
 export type RevealSeatPick =
+  | { kind: "date"; dayOfYear: number }
   | { kind: "choice"; choiceId: string }
   | { kind: "text" };
 
@@ -513,6 +518,7 @@ export interface RevealMember {
 }
 
 export interface RevealData {
+  actualDate?: string;
   correctChoiceId?: string;
   /** DER-78 Goal Count Guess: the card's real crushed-goal count. */
   actualValue?: number;
@@ -832,6 +838,7 @@ export interface GoalWalk {
 export type ShowStep = ShowView["step"];
 
 export type AnswerView =
+  | { kind: "date"; dayOfYear: number }
   | { kind: "choice"; choiceId: string }
   | { kind: "text"; text: string };
 

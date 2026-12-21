@@ -366,8 +366,9 @@ export function SentencePlay({
   seatId,
   simpleMode,
   sendShow,
-}: Omit<HotSeatPlayProps, "show"> & { show: HotSeatOpenShow; sentence: SentencePublicState }) {
+}: Omit<HotSeatPlayProps, "show"> & { show: Pick<HotSeatOpenShow, "prompt" | "roundIndex" | "totalRounds">; sentence: SentencePublicState }) {
   const { prompt } = show;
+  const limit = sentence.maxChars ?? MAX_ENDING_CHARS;
   const mine = useSentenceMine(seatId, prompt.roundId);
   const writeKey = `${prompt.roundId}#write`;
   const voteKey = `${prompt.roundId}#vote`;
@@ -400,14 +401,17 @@ export function SentencePlay({
           data-testid="hotseat-sentence-write"
           onSubmit={(e) => {
             e.preventDefault();
-            const msg = sentenceSubmit(prompt.roundId, draft);
+            const msg = sentenceSubmit(prompt.roundId, draft, limit);
             if (msg) sendPick(sendShow, seatId, writeKey, msg, { choiceId: null, label: msg.text });
           }}
         >
           <label className="rr-hsp-write-label" htmlFor="rr-hsp-fs-text">
-            {written ? "Your ending (you can still change it)" : "✍️ Type your funniest ending"}
+            {prompt.kind === "freeze_frame" ? "What happens next?" : written ? "Your ending (you can still change it)" : "✍️ Type your funniest ending"}
           </label>
-          <textarea
+          {prompt.kind === "freeze_frame" ? (
+            <input id="rr-hsp-fs-text" className="rr-hsp-textarea" maxLength={limit} value={draft}
+              aria-describedby="rr-hsp-fs-count" onChange={(e) => setDraft(e.target.value)} />
+          ) : <textarea
             id="rr-hsp-fs-text"
             className="rr-hsp-textarea"
             value={draft}
@@ -415,16 +419,16 @@ export function SentencePlay({
             placeholder="…and that's why I'm banned from Costco"
             aria-describedby="rr-hsp-fs-count"
             onChange={(e) => setDraft(clipEnding(e.target.value))}
-          />
+          />}
           <span id="rr-hsp-fs-count" className="rr-hsp-fs-count" data-testid="hotseat-sentence-count">
-            {Array.from(draft).length} / {MAX_ENDING_CHARS}
+            {Array.from(draft).length} / {limit}
           </span>
           <button type="submit" className="rr-hsp-send" disabled={!ready} data-testid="hotseat-sentence-send">
             {written ? "Update it" : "Send it"}
           </button>
         </form>
       ) : (
-        <div className="rr-hsp-choices rr-hsp-fs-ballot" role="group" aria-label="Vote for the funniest ending" data-testid="hotseat-sentence-ballot">
+        <div className="rr-hsp-choices rr-hsp-fs-ballot" role="group" aria-label={prompt.kind === "finish_sentence" ? "Vote for the funniest ending" : "Vote for the funniest answer"} data-testid="hotseat-sentence-ballot">
           {sentence.entries.map((e, i) => {
             const own = e.id === mine;
             const picked = voted?.choiceId === e.id;
@@ -450,7 +454,7 @@ export function SentencePlay({
           })}
           {sentence.entries.length > 5 ? (
             <p className="rr-hsp-fs-scroll-cue" data-testid="hotseat-sentence-scroll-cue" aria-hidden="true">
-              ↓ {sentence.entries.length} endings: scroll to see them all
+              ↓ {sentence.entries.length} {prompt.kind === "finish_sentence" ? "endings" : "answers"}: scroll to see them all
             </p>
           ) : null}
         </div>
@@ -724,7 +728,7 @@ export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   const { prompt, revealData } = show;
   const pts = revealData.points[seatId] ?? 0;
   const scored = pts > 0 ? `${pointsLabel(pts)}!` : null;
-  if (prompt.kind === "finish_sentence") return sentenceRevealLine(show.sentence, seatId, pts, !!revealData.alreadyScored);
+  if (prompt.kind === "finish_sentence" || prompt.kind === "open_wall") return sentenceRevealLine(show.sentence, seatId, pts, !!revealData.alreadyScored, prompt.kind === "open_wall" ? "answer" : "ending");
   if (prompt.kind === "personal_jeopardy") {
     // Every member of a team gets its Jeopardy total; `winnerSeatIds` is the leading team (both on a dead heat).
     if (scored) return revealData.winnerSeatIds.includes(seatId) ? `Your team won Jeopardy! ${scored}` : `Your team scored ${scored}`;

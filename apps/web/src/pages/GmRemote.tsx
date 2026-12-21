@@ -1,3 +1,4 @@
+import { dayOfYearToLabel } from "../acts/receipts/timelineDate";
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from "react";
 import { Link } from "react-router-dom";
 import type {
@@ -100,7 +101,8 @@ export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
     return [{ id: "next", label: "🏁 WRAP UP → LOBBY", variant: "coral", primary: true, msg: { type: "show-next", expectVersion } }];
   }
   if (show.phase === "act2_freeze_frame" && show.step === "frozen") {
-    return [{ id: "unfreeze", label: "▶ UNFREEZE CLIP!", variant: "sky", primary: true, msg: { type: "show-unfreeze", expectVersion } }, skip];
+    const label = show.sentence?.stage === "writing" && show.sentence.submittedSeatIds.length >= 2 ? "🗳️ START VOTING" : "▶ UNFREEZE CLIP!";
+    return [{ id: "unfreeze", label, variant: "sky", primary: true, msg: { type: "show-unfreeze", expectVersion } }, skip];
   }
   if (isOpenStep(show)) {
     // DER-76: on a Family Feud board REVEAL ends the board now (the team in control keeps its bank).
@@ -235,6 +237,7 @@ export function liveAnswerGroups(show: ShowStateSnapshot, cues: HostCues, room: 
   // Every accepted answer (two secret minority pickers are two right answers), else the one key.
   const correctIds = new Set(cues.correctChoiceIds?.length ? cues.correctChoiceIds : cues.correctChoiceId ? [cues.correctChoiceId] : []);
   const describe = (a: AnswerView): { key: string; label: string; correct: boolean } => {
+    if (a.kind === "date") return { key: `d:${a.dayOfYear}`, label: dayOfYearToLabel(a.dayOfYear), correct: a.dayOfYear === cues.actualValue };
     if (a.kind === "choice") {
       return { key: `c:${a.choiceId}`, label: choices.find((c) => c.id === a.choiceId)?.label ?? a.choiceId, correct: correctIds.has(a.choiceId) };
     }
@@ -648,7 +651,7 @@ export function BingoControls({ show, cues, sendShow }: { show: BingoShow; cues:
 
 /** The open Finish the Sentence round on this show step, if any. */
 export function sentenceOf(show: ShowStateSnapshot): SentencePublicState | null {
-  return show.phase === "act3_hot_seat" && "sentence" in show && show.sentence ? show.sentence : null;
+  return "sentence" in show && show.sentence ? show.sentence : null;
 }
 
 /** REVEAL's label on a Finish the Sentence round: what the next tap does. */
@@ -658,18 +661,18 @@ export function sentencePaceLabel(sentence: SentencePublicState): string {
 }
 
 /** The host's private view of the endings: who wrote what, and the votes so far. */
-export function SentenceHostPanel({ sentence, cues }: { sentence: SentencePublicState; cues: HostCues | null }) {
+export function SentenceHostPanel({ sentence, cues, title = "Finish the Sentence" }: { sentence: SentencePublicState; cues: HostCues | null; title?: string }) {
   const board = cues?.sentenceBoard;
   const line =
     sentence.stage === "writing"
       ? `${sentence.submittedSeatIds.length} in. START VOTING when the room is done (it moves on by itself once everyone's in).`
       : sentence.stage === "voting"
-        ? `${sentence.votedSeatIds.length} voted. REVEAL WINNER crowns the funniest.`
+        ? `${sentence.votedSeatIds.length} voted. ${title === "Freeze Frame" ? "UNFREEZE CLIP!" : "REVEAL WINNER"} crowns the funniest.`
         : "Crowned! NEXT when the room is done laughing.";
   return (
-    <section className="rr-gm-feud rr-gm-sentence" aria-label="Finish the Sentence host" data-testid="gm-sentence" data-stage={sentence.stage}>
+    <section className="rr-gm-feud rr-gm-sentence" aria-label={`${title} host`} data-testid="gm-sentence" data-stage={sentence.stage}>
       <p className="rr-gm-feud-title">
-        <strong>✍️ Finish the Sentence</strong>
+        <strong>✍️ {title}</strong>
         {sentence.starterBy ? <span>Submitted by {sentence.starterBy}</span> : null}
       </p>
       <p className="rr-gm-feud-line" data-testid="gm-sentence-line">
@@ -699,6 +702,7 @@ const ROUND_CHIP: Partial<Record<RoundKind, string>> = {
   survey_says: "📊 Survey",
   read_the_room: "🎯 Read Room",
   spot_the_minority: "🔍 Minority",
+  open_wall: "Quiplash Wall",
   finish_sentence: "✍️ Finish",
   family_feud: "🔔 Feud",
   personal_jeopardy: "💎 Jeopardy",
@@ -1300,7 +1304,7 @@ export function ShowProducer({
       {show.phase === "act5_wrapped_bingo" && show.step === "bingo_spotlight" && <BingoControls show={show} cues={cues} sendShow={sendShow} />}
       {feud && <FeudHostPanel show={show} feud={feud} cues={cues} room={room} sendShow={judge} locked={paceLocked} />}
       {jeopardy && <JeopardyHostPanel show={show} jeopardy={jeopardy} cues={cues} room={room} sendShow={judge} locked={paceLocked} />}
-      {sentence && <SentenceHostPanel sentence={sentence} cues={cues} />}
+      {sentence && <SentenceHostPanel sentence={sentence} cues={cues} title={show.phase === "act2_freeze_frame" ? "Freeze Frame" : "prompt" in show && show.prompt.kind === "open_wall" ? "Quiplash Wall" : undefined} />}
       {show.phase === "act5_wrapped_bingo" && "bingoCards" in show && show.bingoCards === 0 && (
         <p className="rr-gm-bingo-skipped" role="note" data-testid="gm-bingo-skipped">
           No goal cards uploaded. Goal Bingo will be skipped. Cards added in GM Studio's 2026 Bingo tab count from the next show.

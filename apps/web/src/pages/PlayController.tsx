@@ -49,6 +49,7 @@ import {
 import { RoundTimerPill } from "../acts/roundTimer";
 import { hasHowToPlay, PhoneHowToPlay } from "../acts/shared/howToPlay";
 import { noteJeopardySubject } from "../acts/hotSeat/jeopardySubject";
+import { dayOfYearToLabel } from "../acts/receipts/timelineDate";
 import { noteSentenceMine } from "../acts/hotSeat/sentenceMine";
 import { noteJoinedLate, noteSittingOut, useJoinedLate } from "../acts/hotSeat/sittingOut";
 import { buzzRefusalNotice, sentenceRefusalNotice } from "../acts/hotSeat/model";
@@ -200,6 +201,7 @@ export function answerLabel(show: ShowStateSnapshot, accepted: AcceptedAnswer | 
   const round = openRound(show) ?? revealOf(show);
   if (!accepted || !round || accepted.roundId !== round.prompt.roundId) return null;
   const a = accepted.answer;
+  if (a.kind === "date") return dayOfYearToLabel(a.dayOfYear);
   if (a.kind === "choice") {
     // DER-79: a Finish the Sentence vote names a ballot entry, not a prompt choice.
     const ending = "sentence" in show ? show.sentence?.entries.find((e) => e.id === a.choiceId)?.text : undefined;

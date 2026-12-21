@@ -177,6 +177,8 @@ describe("paceButtons (host pacing)", () => {
 
   it("Act 2's frozen clip is released with UNFREEZE CLIP!", () => {
     const frozen = { ...act1Prompt(), phase: "act2_freeze_frame", step: "frozen", version: 12 } as ShowStateSnapshot;
+    const writing = { ...frozen, sentence: { stage: "writing", submittedSeatIds: ["a", "b"], votedSeatIds: [], entries: [] } } as ShowStateSnapshot;
+    expect(paceButtons(writing)[0]).toMatchObject({ label: "🗳️ START VOTING", msg: { type: "show-unfreeze", expectVersion: 12 } });
     expect(paceButtons(frozen)[0]).toMatchObject({ id: "unfreeze", label: "▶ UNFREEZE CLIP!", msg: { type: "show-unfreeze", expectVersion: 12 } });
   });
 

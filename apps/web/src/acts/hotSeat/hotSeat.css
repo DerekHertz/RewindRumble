@@ -5,6 +5,7 @@
    Ink #1F1D36 on paper #FFF8EE is 15.5:1; every text colour below is ink or cream on a ≥4.5:1 fill.
    ========================================================================== */
 
+.rr-cinema .rr-hs-fs,
 .rr-hs-tv,
 .rr-hsp {
   --hs-ink: var(--rr-ink, #1f1d36);

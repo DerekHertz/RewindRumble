@@ -11,7 +11,10 @@ import { CLIP_SIGNAL_EVENT, type ClipSignal } from "../../kit3d/sets/cue";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import { HowToPlay } from "../shared/howToPlay";
-import { AnsweredCounter, ChoiceBoard, PointsStrip, QuizAnswerPad, TallyBoard, TextAnswers, winningChoiceIds } from "../receipts/quiz";
+import { SentencePlay } from "../hotSeat/HotSeatPlayView";
+import { SentenceStage } from "../hotSeat/HotSeatTvStage";
+import { memberIndex } from "../hotSeat/model";
+import { PointsStrip } from "../receipts/quiz";
 
 /** `4.5` → `"4.5s"`, `65` → `"1:05"`. */
 export function formatFreezeAt(sec: number): string {
@@ -322,7 +325,7 @@ function Marquee({ roundIndex, totalRounds }: { roundIndex?: number; totalRounds
   );
 }
 
-export function FreezeFrameTvStage({ show, snapshot }: TvActProps<"act2_freeze_frame">) {
+export function FreezeFrameTvStage({ show, snapshot, membersById }: TvActProps<"act2_freeze_frame">) {
   if (show.step === "intro") {
     return (
       <section className="rr-act rr-cinema is-intro" data-testid="act2-stage" data-step="intro">
@@ -338,9 +341,6 @@ export function FreezeFrameTvStage({ show, snapshot }: TvActProps<"act2_freeze_f
 
   const { prompt } = show;
   const reveal = show.step === "unfrozen_reveal" ? show.revealData : null;
-  const winners = reveal ? winningChoiceIds(reveal) : [];
-  const winnerLabels = prompt.choices.filter((c) => winners.includes(c.id)).map((c) => c.label);
-
   return (
     <section className="rr-act rr-cinema" data-testid="act2-stage" data-step={show.step} data-round={prompt.roundId}>
       <Marquee roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
@@ -348,22 +348,15 @@ export function FreezeFrameTvStage({ show, snapshot }: TvActProps<"act2_freeze_f
       <div className="rr-cinema-seats">
         {/* The question, tally and reveal scroll inside the card; the "Next in …" pill stays pinned below. */}
         <div className="rr-cinema-scroll">
-          <h2 className="rr-act-title">{prompt.title}</h2>
-          {reveal ? <TallyBoard prompt={prompt} reveal={reveal} snapshot={snapshot} /> : <ChoiceBoard prompt={prompt} snapshot={snapshot} />}
-          {reveal ? (
+          {show.sentence && (
+            <SentenceStage kind={prompt.kind} title={prompt.title} sentence={show.sentence} snapshot={snapshot}
+              members={memberIndex(snapshot, membersById, reveal ?? undefined)} />
+          )}
+          {reveal && (
             <footer className="rr-act-reveal">
-              <p className="rr-act-verdict" data-testid="act-verdict">
-                <Play aria-hidden size={24} strokeWidth={3} />
-                <span>
-                  {reveal.correctChoiceId ? "What really happened" : "The crowd called it"}: <b>{winnerLabels.join(" & ") || "nobody saw that coming"}</b>
-                </span>
-              </p>
-              {reveal.note && <p className="rr-act-note">{reveal.note}</p>}
-              <TextAnswers reveal={reveal} />
+              {reveal.note && <p className="rr-act-note" data-testid="act-verdict">{reveal.note}</p>}
               <PointsStrip reveal={reveal} snapshot={snapshot} />
             </footer>
-          ) : (
-            <AnsweredCounter snapshot={snapshot} answered={show.answeredSeatIds} />
           )}
         </div>
         {reveal && <AdvanceCountdown timer={show.advanceTimer} />}
@@ -372,15 +365,19 @@ export function FreezeFrameTvStage({ show, snapshot }: TvActProps<"act2_freeze_f
   );
 }
 
-export function FreezeFramePlayView({ show, snapshot, simpleMode, sendShow }: PlayActProps<"act2_freeze_frame">) {
-  if (show.step !== "frozen") {
+export function FreezeFramePlayView({ show, ...props }: PlayActProps<"act2_freeze_frame">) {
+  if (show.step !== "frozen" || !show.sentence) {
     return (
       <p className="rr-quiz-wait" data-testid="quiz-wait">
         Eyes on the TV!
       </p>
     );
   }
-  return <QuizAnswerPad key={show.prompt.roundId} prompt={show.prompt} snapshot={snapshot} simpleMode={simpleMode} sendShow={sendShow} />;
+  return (
+    <section className={`rr-hsp${props.simpleMode ? " is-simple" : ""}`} data-simple={props.simpleMode}>
+      <SentencePlay key={show.prompt.roundId} {...props} show={show} sentence={show.sentence} />
+    </section>
+  );
 }
 
 export const freezeFrameModule: ActModule<"act2_freeze_frame"> = {

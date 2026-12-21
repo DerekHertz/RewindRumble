@@ -70,6 +70,21 @@ function findAll(node: ReactNode, pick: (props: Record<string, unknown>, type: u
 
 afterEach(() => clearSentenceMine());
 
+it("opens the Quiplash Wall on a paged anonymous ballot and marks the phone's own entry", () => {
+  const entries = Array.from({ length: 7 }, (_, i) => ({ id: `e${i}`, number: i + 1, text: "W".repeat(140) }));
+  const show = { ...openShow({ ...voting, starterBy: undefined, entries, maxChars: 140 }),
+    prompt: { ...SENTENCE_PROMPT, kind: "open_wall", surveyRespondents: 7, allowText: false } } as HotSeatShow;
+  const html = tv(show);
+  expect(html).toContain("Quiplash Wall");
+  expect(html).toContain("Answers 1–3 of 7");
+  expect(html).not.toContain("hotseat-sentence-author");
+  noteSentenceMine("m-pops", { roundId: "a3-1", entryId: "e1" });
+  const phone = play(show, "m-pops");
+  expect(phone).toContain("Your entry");
+  expect(phone).not.toContain("hotseat-sentence-write");
+  expect(sentenceSubmit("clip", "x".repeat(141), 140)?.text).toHaveLength(140);
+});
+
 describe("DER-79 Finish the Sentence on the TV", () => {
   it("writing: the starter big, who pitched it, the submitted count and the phone tip; no endings", () => {
     const html = tv(openShow(writing, ["m-nana", "m-pops"]));

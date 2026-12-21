@@ -59,7 +59,7 @@ export const ACT3_PHASES = ["would_you_rather", "finish_sentence", "most_likely"
 /** The round kinds each phase holds (a Family Feud board of the family's Most Likely To picks plays in Most Likely To). */
 const PHASE_KINDS = {
   would_you_rather: ["wyr", "scenario", "read_the_room", "spot_the_minority"],
-  finish_sentence: ["finish_sentence", "who_wrote_that"],
+  finish_sentence: ["finish_sentence", "open_wall", "who_wrote_that"],
   most_likely: ["most_likely", "family_feud"],
   family_feud: ["family_feud", "survey_says"],
   personal_jeopardy: ["personal_jeopardy"],
@@ -139,14 +139,14 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
     // DER-79 Finish the Sentence: one ending while writing, then one vote while voting, for an ending that isn't this
     // bot's own (the first one for the first 14 bots, so the crowd crowns a winner). Keyed apart from `done`, which
     // `show-answer-accepted` fills with the round id after the ending lands.
-    if (p?.kind === "finish_sentence") {
+    if (p && show.sentence) {
       const fs = show.sentence;
-      if (show.step !== "vote" || !fs) return;
+      if (!["vote", "frozen"].includes(show.step) || !fs) return;
       if (fs.stage === "writing" && !done.has(`${p.roundId}#write`)) {
         done.add(`${p.roundId}#write`);
         // The first 12 bots write 100 wide characters, so the TV's fit is checked on the worst case.
         send({ type: "show-sentence-submit", roundId: p.roundId, text: i < 12 ? `bot ${i} blames the dog `.padEnd(100, "Ｗ") : `bot ${i} blames the dog` });
-      } else if (fs.stage === "voting" && !done.has(`${p.roundId}#vote`) && stats.mine[p.roundId]) {
+      } else if (fs.stage === "voting" && !done.has(`${p.roundId}#vote`) && (stats.mine[p.roundId] || !fs.submittedSeatIds.includes(stats.me))) {
         const others = fs.entries.filter((e) => e.id !== stats.mine[p.roundId]);
         const pick = others[i < 14 ? 0 : i % Math.max(1, others.length)];
         if (!pick) return;
@@ -176,7 +176,8 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
       }
       return;
     }
-    if (p.choices?.length) send({ type: "show-submit-answer", roundId: p.roundId, choiceId: p.choices[i < 14 ? 0 : i % p.choices.length].id });
+    if (p.kind === "photo_date") send({ type: "show-submit-answer", roundId: p.roundId, dayOfYear: 1 + (i * 17) % 365 });
+    else if (p.choices?.length) send({ type: "show-submit-answer", roundId: p.roundId, choiceId: p.choices[i < 14 ? 0 : i % p.choices.length].id });
     else if (p.allowText) send({ type: "show-submit-answer", roundId: p.roundId, text: `bot ${i}` });
   };
   ws.onmessage = (ev) => {
@@ -1104,10 +1105,23 @@ export default async function show(s) {
       await expectSet("act2_freeze_frame");
       await pace("NEXT →");
       await atStep("act2_freeze_frame", "frozen");
-      await pauseTimer("Act 2");
-      await answer(full).click();
-      await full.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
-      await waitAllAnswered("all Act 2 answers in");
+      for (const [phone, text] of [[full, "The dog takes the cake"], [simple, "A balloon pops"]]) {
+        await phone.locator("#rr-hsp-fs-text").fill(text);
+        await phone.getByTestId("hotseat-sentence-send").click();
+        await phone.locator('[data-testid="play-show-banner"][data-reason="locked"]').waitFor();
+      }
+      await full.getByTestId("hotseat-sentence-ballot").waitFor();
+      const frozen = await showOf(s);
+      proof.check("Predictions stay anonymous while the clip is frozen", frozen.step === "frozen" &&
+        frozen.sentence.entries.length === CROWD && frozen.sentence.entries.every((e) => !e.name && !e.seatId && e.votes === undefined));
+      for (const phone of [full, simple]) {
+        const ballot = phone.getByTestId("hotseat-sentence-ballot");
+        const own = ballot.locator("button[data-own]");
+        await own.waitFor();
+        proof.check("Own prediction is disabled", await own.isDisabled());
+        await ballot.locator("button:not([data-own])").first().click();
+      }
+      proof.check("All Act 2 votes in", !!(await waitAllAnswered("all Act 2 votes in")));
       proof.check("D-26 server: Freeze Frame stays blind — no livePicks while frozen", (await showOf(s)).livePicks === undefined);
       await sleep(800);
       await named(tv, D22_SHOTS.act2);
