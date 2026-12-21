@@ -327,6 +327,7 @@ function MediaCard({
 }) {
   const [editing, setEditing] = useState(false);
   const [freeze, setFreeze] = useState(false);
+  const [happenedAt, setHappenedAt] = useState(item.happenedAt ?? "");
   const [caption, setCaption] = useState(item.caption);
   const [trivia, setTrivia] = useState(item.triviaPrompt ?? "");
 
@@ -363,6 +364,10 @@ function MediaCard({
             Caption
             <input className="rr-input" value={caption} onChange={(e) => setCaption(e.target.value)} />
           </label>
+          <label className="rr-label">Date in 2026 (optional)
+            <input className="rr-input" type="date" min="2026-01-01" max="2026-12-31"
+              value={happenedAt} onChange={(e) => setHappenedAt(e.target.value)} />
+          </label>
           <label className="rr-label">
             Trivia prompt
             <input className="rr-input" value={trivia} placeholder="Where was this?" onChange={(e) => setTrivia(e.target.value)} />
@@ -372,7 +377,7 @@ function MediaCard({
               size="sm"
               variant="mint"
               onClick={async () => {
-                await onUpdate({ caption, triviaPrompt: trivia });
+                await onUpdate({ happenedAt: happenedAt || null, caption, triviaPrompt: trivia });
                 setEditing(false);
               }}
             >
@@ -385,6 +390,7 @@ function MediaCard({
         </div>
       ) : (
         <>
+          {item.happenedAt && <span>📅 {item.happenedAt}</span>}
           <p className="rr-quote">{item.caption || <span className="rr-muted">No caption</span>}</p>
           {item.triviaPrompt ? <p className="rr-hint">🧠 {item.triviaPrompt}</p> : null}
           <div className="rr-row rr-wrap">
@@ -392,6 +398,7 @@ function MediaCard({
               type="button"
               className="rr-link-button"
               onClick={() => {
+                setHappenedAt(item.happenedAt ?? "");
                 setCaption(item.caption);
                 setTrivia(item.triviaPrompt ?? "");
                 setEditing(true);

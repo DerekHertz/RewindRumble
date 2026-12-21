@@ -313,6 +313,24 @@ async fn get_selfie(State(state): State<AppState>, Path(token): Path<String>, re
     Ok(serve_upload(path, &mime, req).await)
 }
 
+pub fn validate_happened_at(raw: &str) -> ApiResult<String> {
+    use chrono::{Datelike, NaiveDate};
+    let t = raw.trim();
+    if t.len() == 10 && t.is_ascii() && NaiveDate::parse_from_str(t, "%Y-%m-%d")
+        .is_ok_and(|d| d.year() == 2026 && d.to_string() == t) {
+        return Ok(t.to_owned());
+    }
+    Err(ApiError::bad_request("invalid_date", "Date must be a valid YYYY-MM-DD date in 2026"))
+}
+
+#[test]
+fn strict_media_dates() {
+    assert_eq!(validate_happened_at(" 2026-12-31 ").unwrap(), "2026-12-31");
+    for bad in ["2026-02-29", "2026-02-30", "2025-12-31", "2027-01-01", "2026-1-01", ""] {
+        assert!(validate_happened_at(bad).is_err());
+    }
+}
+
 async fn upload_media(
     State(state): State<AppState>,
     Path(token): Path<String>,
@@ -340,6 +358,7 @@ async fn upload_media(
     };
 
     let mut upload = None;
+    let mut happened_at = None;
     let mut caption = String::new();
     let mut trivia: Option<String> = None;
     while let Some(field) = multipart.next_field().await? {
@@ -351,6 +370,10 @@ async fn upload_media(
                     quota_remaining,
                 };
                 upload = Some(receive_file(field, &tmp_dir, UploadPolicy::Media, lim).await?);
+            }
+            Some("happenedAt") => {
+                let raw = read_text_field(field, 256).await?;
+                happened_at = if raw.trim().is_empty() { None } else { Some(validate_happened_at(&raw)?) };
             }
             Some("caption") => caption = read_text_field(field, MAX_CAPTION_CHARS * 4).await?,
             Some("triviaPrompt") => {
@@ -394,6 +417,7 @@ async fn upload_media(
         mime_type: sniffed.mime.to_string(),
         size_bytes: size,
         file_name,
+        happened_at,
         caption,
         trivia_prompt: trivia,
         freeze_at_sec: None,

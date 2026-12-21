@@ -83,14 +83,14 @@ describe("submit endpoints", () => {
     const photo = new File([new Uint8Array([1, 2, 3])], "beach.jpg", { type: "image/jpeg" });
     await client.submit.uploadSelfie("tok", new Blob([new Uint8Array([9])], { type: "image/jpeg" }), "selfie.jpg");
     const onProgress = vi.fn();
-    await client.submit.uploadMedia("tok", { file: photo, caption: "  Beach day  ", triviaPrompt: "Where?" }, onProgress);
-    await client.submit.uploadMedia("tok", { file: photo, caption: "", triviaPrompt: "   " });
+    await client.submit.uploadMedia("tok", { file: photo, happenedAt: "2026-07-03", caption: "  Beach day  ", triviaPrompt: "Where?" }, onProgress);
+    await client.submit.uploadMedia("tok", { file: photo, happenedAt: " ", caption: "", triviaPrompt: "   " });
 
     expect(calls[0]).toMatchObject({ method: "POST", path: "/api/submit/tok/avatar/selfie" });
     expect(formEntries(calls[0].form)).toEqual({ file: "file:selfie.jpg" });
     expect(calls[1]).toMatchObject({ method: "POST", path: "/api/submit/tok/media" });
     expect(calls[1].onUploadProgress).toBe(onProgress);
-    expect(formEntries(calls[1].form)).toEqual({ file: "file:beach.jpg", caption: "Beach day", triviaPrompt: "Where?" });
+    expect(formEntries(calls[1].form)).toEqual({ file: "file:beach.jpg", happenedAt: "2026-07-03", caption: "Beach day", triviaPrompt: "Where?" });
     // Empty optional fields are omitted entirely.
     expect(formEntries(calls[2].form)).toEqual({ file: "file:beach.jpg" });
   });

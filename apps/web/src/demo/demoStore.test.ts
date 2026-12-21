@@ -78,7 +78,11 @@ describe("blind-drop isolation", () => {
 
   it("returns 404 when deleting someone else's drop, and for unknown tokens", () => {
     const store = makeStore();
-    const item = store.uploadMedia("demo-grandma-rose", { file: photo() });
+    const item = store.uploadMedia("demo-grandma-rose", { file: photo(), happenedAt: "2026-03-05" });
+    expect(item.happenedAt).toBe("2026-03-05");
+    expect(store.moderateMedia(item.id, { caption: "New" }).happenedAt).toBe("2026-03-05");
+    expect(store.moderateMedia(item.id, { happenedAt: "2026-04-04" }).happenedAt).toBe("2026-04-04");
+    expect(store.moderateMedia(item.id, { happenedAt: null }).happenedAt).toBeUndefined();
     const prompt = store.createPrompt("demo-grandma-rose", { category: "quote", promptText: "Q", answerText: "A" });
     expectNotFound(() => store.deleteOwnMedia("demo-cousin-sam", item.id));
     expectNotFound(() => store.deleteOwnPrompt("demo-cousin-sam", prompt.id));

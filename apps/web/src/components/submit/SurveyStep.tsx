@@ -15,11 +15,12 @@ import {
 } from "@rewind-rumble/design-system";
 import type { SpiceLevel, SubmitSessionResponse, SurveyAnswer, SurveyQuestion, UpsertSurveyAnswerRequest } from "@rewind-rumble/protocol";
 import { friendlyError, type SubmitApi } from "../../api/client";
-import { MAX_SURVEY_TEXT_CHARS, SURVEY_KIND_META } from "../../lib/survey";
+import { MAX_OPEN_ANSWER_CHARS, MAX_SURVEY_TEXT_CHARS, SURVEY_KIND_META } from "../../lib/survey";
 
 const ACCENT: Record<SurveyQuestion["kind"], ArcadeVariant> = {
   wyr: "sky",
   scenario: "lavender",
+  open: "sunbeam",
   "most-likely": "coral",
 };
 
@@ -229,7 +230,19 @@ function SurveyCard({
         {q.prompt}
       </h3>
 
-      {q.kind === "most-likely" ? (
+      {q.kind === "open" ? (
+        <form onSubmit={(e) => {
+          e.preventDefault();
+          if (!saving && customDirty && custom.trim()) void save({ customAnswer: custom.trim(), note: null }, true);
+        }}>
+          <input className="rr-input" maxLength={MAX_OPEN_ANSWER_CHARS} aria-label="Your answer"
+            value={custom} disabled={saving} onChange={(e) => setCustom(e.target.value)} />
+          <small>{[...custom].length} / {MAX_OPEN_ANSWER_CHARS}</small>
+          <ArcadeButton type="submit" variant="sunbeam" size="lg" fullWidth disabled={saving || !customDirty || !custom.trim()}>
+            {answer && !customDirty ? "✓ Saved" : "Save answer ✨"}
+          </ArcadeButton>
+        </form>
+      ) : q.kind === "most-likely" ? (
         <ChoiceGrid
           label="Tap a family member"
           options={memberOptions}
@@ -285,7 +298,7 @@ function SurveyCard({
         </div>
       ) : null}
 
-      <div className="rr-survey-note">
+      {q.kind !== "open" && <div className="rr-survey-note">
         <label className="rr-label">
           <span>
             {q.kind === "most-likely" ? "🔥 Roast them (optional)" : "🛡️ Defend yourself (optional)"}
@@ -307,7 +320,7 @@ function SurveyCard({
             Save note
           </ArcadeButton>
         ) : null}
-      </div>
+      </div>}
 
       <div className="rr-survey-foot">
         <span role="status" className="rr-survey-saved" data-visible={savedFlash || saving}>

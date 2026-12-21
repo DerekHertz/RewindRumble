@@ -459,6 +459,9 @@ async fn moderate_media(
         .iter_mut()
         .find(|m| m.id == item_id)
         .ok_or_else(ApiError::not_found)?;
+    if let Some(raw) = req.happened_at {
+        item.happened_at = raw.as_deref().filter(|s| !s.trim().is_empty()).map(crate::submit::validate_happened_at).transpose()?;
+    }
     if let Some(s) = req.status {
         item.status = s;
     }

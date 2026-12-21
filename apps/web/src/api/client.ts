@@ -83,6 +83,7 @@ export class ApiError extends Error {
 export interface UploadMediaInput {
   file: Blob;
   fileName?: string;
+  happenedAt?: string | null;
   caption?: string;
   triviaPrompt?: string;
 }
@@ -248,6 +249,7 @@ export function withVersion(url: string, version: string | number | undefined): 
 export function buildMediaForm(input: UploadMediaInput): FormData {
   const form = new FormData();
   form.append("file", input.file, input.fileName ?? fileNameOf(input.file, "upload"));
+  if (input.happenedAt?.trim()) form.append("happenedAt", input.happenedAt.trim());
   const caption = input.caption?.trim();
   if (caption) form.append("caption", caption);
   const trivia = input.triviaPrompt?.trim();

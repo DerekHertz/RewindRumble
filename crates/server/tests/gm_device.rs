@@ -614,6 +614,7 @@ async fn add_media(state: &AppState, member: &str) -> Vec<String> {
             mime_type: "image/png".into(),
             size_bytes: 12,
             file_name,
+            happened_at: None,
             caption: format!("Receipt number {i}"),
             trivia_prompt: None,
             freeze_at_sec: None,

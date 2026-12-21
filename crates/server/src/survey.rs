@@ -17,6 +17,7 @@ pub const MAX_SURVEY_QUESTIONS: usize = 40;
 pub const MAX_SURVEY_PROMPT_CHARS: usize = 280;
 pub const MAX_SURVEY_CHOICE_CHARS: usize = 140;
 /// Limit for a player's custom answer and for the optional defense note.
+pub const MAX_OPEN_ANSWER_CHARS: usize = 140;
 pub const MAX_SURVEY_TEXT_CHARS: usize = 280;
 pub const MIN_SCENARIO_CHOICES: usize = 2;
 pub const MAX_SCENARIO_CHOICES: usize = 6;
@@ -164,6 +165,7 @@ pub fn validate_questions(inputs: Vec<SurveyQuestionInput>) -> ApiResult<Vec<Sur
             .map(|(c, s)| bounded(s, MAX_SURVEY_CHOICE_CHARS, &format!("Question {n} choice {}", c + 1)))
             .collect::<ApiResult<Vec<_>>>()?;
         let (choices_ok, allow_custom, rule) = match q.kind {
+            SurveyQuestionKind::Open => (choices.is_empty(), false, "an Open Write-In has no choices (players type a short answer)"),
             SurveyQuestionKind::Wyr => (choices.len() == 2, false, "a Would You Rather needs exactly 2 choices"),
             SurveyQuestionKind::Scenario => (
                 (MIN_SCENARIO_CHOICES..=MAX_SCENARIO_CHOICES).contains(&choices.len()),
@@ -219,6 +221,15 @@ pub fn answer_fits(
 ) -> Result<(), &'static str> {
     let choice_ok = selected.is_some_and(|i| (i as usize) < q.choices.len());
     match q.kind {
+        SurveyQuestionKind::Open => {
+            let len = custom.unwrap_or_default().trim().chars().count();
+            if selected.is_some() || target.is_some() || len == 0 {
+                return Err("Write a short answer");
+            }
+            if len > MAX_OPEN_ANSWER_CHARS {
+                return Err("Keep your answer to 140 characters");
+            }
+        }
         SurveyQuestionKind::Wyr => {
             if !choice_ok || custom.is_some() || target.is_some() {
                 return Err("Pick one of the two choices");
@@ -295,6 +306,29 @@ mod tests {
         assert!(u[2..6].iter().all(|q| q.allow_custom_answer && q.choices.len() == 4));
         assert_eq!(u[0].choices, ["Eat the mystery fridge Tupperware", "Lick the airport TSA security bin"]);
         assert_eq!(preset(SurveyPresetId::Clean).len(), 6);
+    }
+
+    #[test]
+    fn open_answers() {
+        use SurveyQuestionKind::*;
+        assert!(validate_questions(vec![q(Open, &["x"], true)]).is_err());
+        let deck = validate_questions(vec![q(Open, &[], true), q(Scenario, &["a", "b"], true)]).unwrap();
+        assert!(!deck[0].allow_custom_answer);
+        let fits = |i: usize, s, c: &str, t| answer_fits(&deck[i], s, Some(c), t, |_| true).is_ok();
+        assert!(fits(0, None, "a", None));
+        assert!(fits(0, None, &"😀".repeat(140), None));
+        assert!(!fits(0, None, " ", None));
+        assert!(!fits(0, None, &"a".repeat(141), None));
+        assert!(!fits(0, Some(0), "a", None));
+        assert!(!fits(0, None, "a", Some("m")));
+        assert!(fits(1, None, &"a".repeat(280), None));
+        let mut answers = [140, 141].map(|n| SurveyAnswer {
+            question_id: deck[0].id.clone(), member_id: "m".into(), member_name: "M".into(),
+            selected_choice: None, target_member_id: None, note: None, updated_at: String::new(),
+            custom_answer: Some("a".repeat(n)),
+        }).to_vec();
+        prune_answers(&mut answers, &deck, |_| true);
+        assert_eq!(answers.len(), 1);
     }
 
     fn q(kind: SurveyQuestionKind, choices: &[&str], allow: bool) -> SurveyQuestionInput {

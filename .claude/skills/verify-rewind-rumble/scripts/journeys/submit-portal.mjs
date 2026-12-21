@@ -42,6 +42,10 @@ export default async function submitPortal(s) {
       await pickFile(page, page.getByRole("button", { name: /Add Photos & Videos/ }), { name: "verify-beach.jpg", mimeType: "image/jpeg", buffer: jpeg });
       const staged = page.getByRole("region", { name: "Ready to drop" });
       await staged.getByRole("heading", { name: "Ready to drop (1)" }).waitFor();
+      const date = staged.getByLabel("📅 When in 2026?");
+      proof.check("date defaults to 2026", /^2026-\d{2}-\d{2}$/.test(await date.inputValue()));
+      await date.fill("2026-05-19");
+      proof.check("player can edit the date", await date.inputValue() === "2026-05-19");
       await staged.getByLabel(/What's happening here/).fill(CAPTION);
       await staged.getByLabel(/Make it a trivia question/).check();
       await staged.getByPlaceholder("Where was this taken?").fill(TRIVIA);
@@ -50,6 +54,7 @@ export default async function submitPortal(s) {
       const drops = page.getByRole("region", { name: /My Drops/ });
       await drops.getByRole("img", { name: CAPTION }).waitFor({ timeout: 20_000 });
       await drops.getByText(`🧠 ${TRIVIA}`).waitFor();
+      await drops.getByText("📅 2026-05-19").waitFor();
       await proof.capture("my-drops", drops);
     });
 
@@ -57,6 +62,7 @@ export default async function submitPortal(s) {
       const media = readDataJson(s, "media.json") ?? [];
       item = media.find((m) => m.memberId === me.member.id);
       proof.check("media.json has the drop: caption, trivia, pending, exifStripped", item?.caption === CAPTION && item?.triviaPrompt === TRIVIA && item?.status === "pending" && item?.exifStripped === true, item && { id: item.id, status: item.status, exifStripped: item.exifStripped });
+      proof.check("media.json keeps the edited date", item?.happenedAt === "2026-05-19");
       const stored = path.join(s.dataDir, "submissions", me.member.id, item.fileName);
       const bytes = fs.readFileSync(stored);
       fs.copyFileSync(stored, proof.file("stored-on-server.jpg"));
@@ -79,6 +85,8 @@ export default async function submitPortal(s) {
     await proof.step("answer a prompt", async () => {
       await page.getByRole("button", { name: /Next: 💬 Quick Prompts/ }).click();
       const box = page.getByRole("textbox", { name: "Funny Quote Someone Said" });
+      await box.waitFor();
+      proof.check("Quick Prompts has neither pitch card", await page.getByRole("heading", { name: /Pitch a (Family Feud|Finish the Sentence)/ }).count() === 0);
       await box.fill(QUOTE);
       const card = page.locator(".rr-prompt-card", { has: box });
       await card.getByRole("button", { name: "Send it in ✨" }).click();

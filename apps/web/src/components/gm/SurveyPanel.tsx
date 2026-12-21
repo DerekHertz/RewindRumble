@@ -23,17 +23,26 @@ import { FeudBoardsPanel } from "./FeudBoardsPanel";
 import { SentenceStartersPanel } from "./SentenceStartersPanel";
 
 const SHOW_QUESTIONS = 6;
+const MAX_OPEN_WALLS = 4;
 const PLAYS = "▶ Plays tonight";
 const IMPORT = "CSV import · separate cap";
 
 /** Apply the show's local and shared board limits in draft order. */
 export function classifySurvey(questions: SurveyQuestionInput[], answers: SurveyAnswer[], memberIds: string[], importedHotSeatRounds = 0) {
   const roster = new Set(memberIds);
+  let openWalls = 0;
   let boards = 0;
   let local = 0;
   const classic: number[] = [];
   const labels: string[] = questions.map((q, index) => {
     const votes = answers.filter((a) => a.questionId === q.id);
+    if (q.kind === "open") {
+      const writers = new Set(votes.filter((a) => roster.has(a.memberId) && a.customAnswer?.trim()).map((a) => a.memberId));
+      if (writers.size < 2) return "Needs answers to play";
+      if (openWalls >= MAX_OPEN_WALLS) return "Over cap — won't play";
+      openWalls++;
+      return PLAYS;
+    }
     const imported = q.id?.startsWith("forms-ml-");
     const targets = new Set(votes.map((v) => v.targetMemberId).filter((id) => id && roster.has(id)));
     const board = q.kind === "most-likely" && targets.size >= 2;
@@ -56,7 +65,7 @@ export function classifySurvey(questions: SurveyQuestionInput[], answers: Survey
 
   // The server reserves the bank and all kept boards first, even when a
   // board occurs later in the draft. Imported live polls share the rest.
-  const classicBudget = Math.max(0, 15 - Math.min(8, Math.max(0, importedHotSeatRounds)) - boards);
+  const classicBudget = Math.max(0, 15 - Math.min(8, Math.max(0, importedHotSeatRounds)) - boards - openWalls);
   for (const index of classic.slice(classicBudget)) {
     labels[index] = "Over 15-round cap — won't play";
   }
@@ -84,10 +93,11 @@ export function presetForSpice(spice: SpiceLevel): SurveyPresetId {
   return spice === "cozy" ? "clean" : "unhinged";
 }
 
-const KINDS: SurveyQuestionKind[] = ["wyr", "scenario", "most-likely"];
+const KINDS: SurveyQuestionKind[] = ["wyr", "scenario", "most-likely", "open"];
 
 const TEMPLATES: Record<SurveyQuestionKind, SurveyQuestionInput> = {
   wyr: { kind: "wyr", prompt: "", choices: ["", ""], allowCustomAnswer: false },
+  open: { kind: "open", prompt: "", choices: [], allowCustomAnswer: false },
   scenario: { kind: "scenario", prompt: "", choices: ["", "", "", ""], allowCustomAnswer: true },
   "most-likely": { kind: "most-likely", prompt: "", choices: [], allowCustomAnswer: false },
 };
@@ -95,7 +105,7 @@ const TEMPLATES: Record<SurveyQuestionKind, SurveyQuestionInput> = {
 /** Reshapes a question's choices when its kind changes. */
 function withKind(q: SurveyQuestionInput, kind: SurveyQuestionKind): SurveyQuestionInput {
   const choices =
-    kind === "most-likely"
+    kind === "most-likely" || kind === "open"
       ? []
       : kind === "wyr"
         ? [q.choices[0] ?? "", q.choices[1] ?? ""]
@@ -331,7 +341,7 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
           their page loads. Answers to deleted questions (or picks that no longer fit) are removed.
         </p>
         <ToyBadge variant="sky">
-          Plays up to {SHOW_QUESTIONS} local questions ({plan.filter((label) => label === PLAYS).length} of {local.length} will play)
+          Plays up to {SHOW_QUESTIONS} {draft.some((q) => q.kind === "open") ? `classic + ${MAX_OPEN_WALLS} open walls` : "local questions"} ({plan.filter((label) => label === PLAYS).length} of {local.length} will play)
         </ToyBadge>
         <ol className="rr-survey-editor">
           {draft.map((q, i) => (
@@ -541,11 +551,13 @@ function QuestionEditor({
         rows={2}
         maxLength={MAX_SURVEY_PROMPT_CHARS}
         aria-label={`Question ${n} prompt`}
-        placeholder={q.kind === "most-likely" ? "Who is most likely to…?" : q.kind === "wyr" ? "Would you rather … OR …?" : "You're stuck in… What's your move?"}
+        placeholder={q.kind === "open" ? "What was your highlight of 2026?" : q.kind === "most-likely" ? "Who is most likely to…?" : q.kind === "wyr" ? "Would you rather … OR …?" : "You're stuck in… What's your move?"}
         value={q.prompt}
         onChange={(e) => onChange((x) => ({ ...x, prompt: e.target.value }))}
       />
-      {q.kind === "most-likely" ? (
+      {q.kind === "open" ? (
+        <p className="rr-hint">✍️ Players type one short answer (1–140 chars) — no choices needed.</p>
+      ) : q.kind === "most-likely" ? (
         <p className="rr-hint" style={{ margin: 0 }}>
           👉 Players tap a family member's face — no choices needed.
         </p>
