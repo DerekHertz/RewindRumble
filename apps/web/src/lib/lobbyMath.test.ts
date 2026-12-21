@@ -5,6 +5,7 @@ import {
   PROP_MAX_RISE,
   PROP_MAX_SPEED_XZ,
   propBlastVelocity,
+  tomatoLabel,
   cooldownLabel,
   cooldownRemaining,
   easeInOutCubic,
@@ -147,6 +148,8 @@ describe("cooldowns and buttons", () => {
     expect(cooldownLabel(2400)).toBe("2.4s");
     expect(cooldownLabel(2401)).toBe("2.5s");
     expect(cooldownLabel(30)).toBe("0.1s");
+    expect(tomatoLabel(0)).toBe("🍅 TOMATO");
+    expect(tomatoLabel(1399)).toBe("⏳ 1.4s");
     expect(cooldownLabel(0)).toBe("");
   });
 

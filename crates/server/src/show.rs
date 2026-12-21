@@ -6739,6 +6739,9 @@ mod tests {
         e.record_emote(&b, LobbyEmoteKind::Toot);
         e.record_emote(&b, LobbyEmoteKind::MegaRip);
         e.record_emote(&a, LobbyEmoteKind::Honk);
+        for _ in 0..3 {
+            e.record_emote(&a, LobbyEmoteKind::Tomato);
+        }
         e.record_hat(&c, ToyHatId::Crown, 0);
         e.record_hat(&a, ToyHatId::Crown, 0);
         e.record_hat(&a, ToyHatId::Chef, 500);

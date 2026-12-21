@@ -287,10 +287,11 @@ export class KeySteer {
 }
 
 /** What a non-steering key does on the Chaos Controller (by `KeyboardEvent.code`). */
-export type KeyAction = { kind: "jump" } | { kind: "emote"; emote: "honk" | "confetti" } | { kind: "toot" };
+export type KeyAction = { kind: "jump" } | { kind: "emote"; emote: "honk" | "tomato" | "confetti" } | { kind: "toot" };
 
 const ACTION_KEYS: Readonly<Record<string, KeyAction>> = {
   Space: { kind: "jump" },
+  KeyF: { kind: "emote", emote: "tomato" },
   KeyH: { kind: "emote", emote: "honk" },
   KeyP: { kind: "emote", emote: "confetti" },
   // T is press-and-hold like the TOOT! button: a tap toots, holding past LONG_PRESS_MS is a MEGA RIP.
@@ -340,7 +341,7 @@ export interface ChaosKeyEvent {
 
 export interface ChaosKeyDeps extends SteerDeps {
   jump: () => void;
-  emote: (kind: "honk" | "confetti") => void;
+  emote: (kind: "honk" | "tomato" | "confetti") => void;
   /** T came up after being held `heldMs`. */
   toot: (heldMs: number) => void;
 }

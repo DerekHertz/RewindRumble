@@ -74,11 +74,13 @@ pub enum LobbyEmoteKind {
     Confetti,
     Toot,
     MegaRip,
+    Tomato,
 }
 
 impl LobbyEmoteKind {
     pub fn cooldown(self) -> Duration {
         Duration::from_millis(match self {
+            LobbyEmoteKind::Tomato => 2000,
             LobbyEmoteKind::Toot => 3000,
             LobbyEmoteKind::MegaRip => 5000,
             LobbyEmoteKind::Honk => 500,

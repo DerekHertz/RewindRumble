@@ -19,7 +19,7 @@ export type RoomPhase =
 
 export type SoundboardClipId = "toot" | "mega-rip" | "rimshot" | "airhorn" | "dramatic" | "applause";
 
-export type LobbyEmoteKind = "honk" | "confetti" | "toot" | "mega-rip";
+export type LobbyEmoteKind = "honk" | "confetti" | "toot" | "mega-rip" | "tomato";
 
 export interface LobbyPlayer {
   memberId: string;

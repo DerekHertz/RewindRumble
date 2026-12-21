@@ -1,3 +1,5 @@
+import { shouldHeckleGlass } from "../components/lobby/tomatoMath";
+import { tomatoSplatDataUrl } from "../components/lobby/tomatoSplat";
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { BingoSpotlight, LobbyPlayer, LobbySnapshot, RoomServerMessage, ShowReaction, ShowStateSnapshot, SoundboardClipId, ToyHatId } from "@rewind-rumble/protocol";
 import { MUSIC_TRACKS, SFX_ATTRIBUTION_SOURCES, sfxEngine, StickerAvatar, useArcadeSfx, useMusic, type ArcadeSfxName, type MusicMood, type PlayOptions } from "@rewind-rumble/design-system";
@@ -301,6 +303,69 @@ export function splatsFor(memberIds: readonly string[], players: readonly LobbyP
     .map((p, i) => ({ key: seq * 10 + i, memberId: p.memberId, name: p.name, avatar: p.avatar }));
 }
 
+type TomatoGlassSplat = { id: number; name: string };
+
+export class TomatoGlass {
+  private timers = new Set<ReturnType<typeof setTimeout>>();
+  private active: TomatoGlassSplat[] = [];
+  private snapped = false;
+  private seq = 0;
+
+  constructor(private readonly render: (items: TomatoGlassSplat[]) => void) {}
+
+  private later(ms: number, fn: () => void) {
+    const timer = setTimeout(() => {
+      this.timers.delete(timer);
+      fn();
+    }, ms);
+    this.timers.add(timer);
+  }
+
+  snap(value: boolean) {
+    this.snapped = value;
+    if (value) {
+      this.dispose();
+      this.render([]);
+    }
+  }
+
+  dispose() {
+    for (const timer of this.timers) clearTimeout(timer);
+    this.timers.clear();
+    this.active = [];
+  }
+
+  lob(name: string, instant: boolean, impact: () => void) {
+    if (this.snapped) return false;
+    const land = () => {
+      const id = ++this.seq;
+      this.active = [...this.active.slice(-7), { id, name }];
+      this.render(this.active);
+      impact();
+      this.later(3200, () => {
+        this.active = this.active.filter(item => item.id !== id);
+        this.render(this.active);
+      });
+    };
+    if (instant) land();
+    else this.later(320, land);
+    return true;
+  }
+}
+
+function TomatoScreenSplats({ items }: { items: TomatoGlassSplat[] }) {
+  return (
+    <div className="rr-tomato-screen" data-testid="tv-tomato-splats" aria-hidden>
+      {items.map(({id,name}) => (
+        <div key={id} style={{left: `${16 + id * 37 % 68}%`, top: `${20 + id * 23 % 48}%`}}>
+          <img src={tomatoSplatDataUrl()} alt="" />
+          <span>🍅 {name}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export class SplatGag {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private snapped = false;
@@ -398,6 +463,10 @@ export default function TvLobby() {
   const [splats, setSplats] = useState<ScreenSplat[]>([]);
   const [splatGag] = useState(() => new SplatGag(setSplats));
   useEffect(() => () => splatGag.dispose(), [splatGag]);
+  const [tomatoCount, setTomatoCount] = useState(0);
+  const [tomatoes, setTomatoes] = useState<TomatoGlassSplat[]>([]);
+  const [glass] = useState(() => new TomatoGlass(setTomatoes));
+  useEffect(() => () => glass.dispose(), [glass]);
   const splatSeq = useRef(0);
   const feedId = useRef(0);
   const reactionId = useRef(0);
@@ -407,7 +476,7 @@ export default function TvLobby() {
   const { unlocked } = useArcadeSfx();
 
   const say = useCallback((text: string) => setFeed((f) => pushFeed(f, { id: ++feedId.current, text })), []);
-  const playSfx = useCallback((name: ArcadeSfxName) => playTvSfx(name, tvMute), [tvMute]);
+  const playSfx = useCallback((name: ArcadeSfxName, detune = 0) => playTvSfx(name, tvMute, undefined, { detune }), [tvMute]);
   const [yeetRouter] = useState(
     () =>
       new YeetRouter({
@@ -431,6 +500,7 @@ export default function TvLobby() {
       switch (msg.type) {
         case "snapshot": {
           roomRef.current = msg.room;
+          glass.snap(msg.room.qrSnapped);
           tvMute.observe(msg.room.tvMuted);
           // Snapshots carry every hat swap so far: local overrides are no longer needed.
           setHats((h) => (h.size ? new Map() : h));
@@ -441,6 +511,9 @@ export default function TvLobby() {
           online.current = now;
           return;
         }
+        case "show-state":
+          if (roomRef.current) roomRef.current = { ...roomRef.current, showState: msg.show };
+          return;
         case "player-move":
           s?.move(msg.memberId, msg.x, msg.y);
           return;
@@ -451,6 +524,20 @@ export default function TvLobby() {
           setHats((h) => new Map(h).set(msg.memberId, msg.hat));
           return;
         case "player-emote": {
+          if (msg.kind === "tomato") {
+            setTomatoCount(n => n + 1);
+            say(`🍅 ${msg.name} threw a tomato!`);
+            if (!s) playSfx("whoosh");
+            const heckle = shouldHeckleGlass(roomRef.current?.showState) &&
+              glass.lob(msg.name, !s || window.matchMedia("(prefers-reduced-motion: reduce)").matches, () => {
+                scene.current?.glassImpact();
+                playSfx("pop");
+                playTvSfx("boing", tvMute, undefined, { detune: 320 });
+              });
+            s?.emote(msg.memberId, msg.kind, heckle);
+            if (!s && !heckle) playSfx("pop");
+            return;
+          }
           s?.emote(msg.memberId, msg.kind);
           if (!s) playSfx(msg.kind === "mega-rip" ? "rip" : msg.kind === "confetti" ? "pop" : msg.kind);
           const text: Record<typeof msg.kind, string> = {
@@ -465,6 +552,7 @@ export default function TvLobby() {
         case "qr-snapped":
           // Announced when the wind-up actually launches (330 ms on), with or without the 3D scene:
           // a snap released before then yeets nobody.
+          glass.snap(msg.snapped);
           splatGag.qrSnapped(msg.snapped);
           yeetRouter.qrSnapped(msg.snapped, msg.yeet);
           if (!msg.snapped) {
@@ -490,7 +578,7 @@ export default function TvLobby() {
           return;
       }
     },
-    [playSfx, say, yeetRouter, splatGag, tvMute],
+    [playSfx, say, yeetRouter, splatGag, tvMute, glass],
   );
 
   const { status, snapshot: room, error, show } = useRoomChannel({
@@ -622,6 +710,7 @@ export default function TvLobby() {
       className={`rr-tv${actShow ? " is-act" : ""}`}
       data-rr-theme="stage"
       data-testid="tv-lobby"
+      data-tomato-count={tomatoCount}
       data-qr-snapped={String(qrSnapped)}
       data-qr-morph={morph}
       data-act-aside={String(actAside)}
@@ -640,6 +729,7 @@ export default function TvLobby() {
       data-scene={show3D ? (sceneReady ? "ready" : "loading") : "2d"}
       data-socket={status}
     >
+      {!qrSnapped && <TomatoScreenSplats items={tomatoes} />}
       {photo.open && (
         <div className="rr-tv-photo" key={photo.seq} data-testid="tv-photo" aria-hidden>
           <span className="rr-tv-photo-cap">📸 2026 Family Photo!</span>
