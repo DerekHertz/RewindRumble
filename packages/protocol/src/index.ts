@@ -79,6 +79,7 @@ export interface SubmissionItem {
   sizeBytes: number;
   /** Relative preview URL (scoped by token on /submit, or localhost-only on /gm) */
   mediaUrl: string;
+  happenedAt?: string | null;
   caption: string;
   /** Optional "Where was this?" / "What happens next?" trivia prompt from submitter */
   triviaPrompt?: string;
@@ -133,7 +134,7 @@ export interface SubmitSessionResponse {
   };
 }
 
-export type SurveyQuestionKind = "wyr" | "scenario" | "most-likely";
+export type SurveyQuestionKind = "wyr" | "scenario" | "most-likely" | "open";
 
 /** Built-in starter decks GM Studio can load (`POST /api/gm/survey/preset`). */
 export type SurveyPresetId = "unhinged" | "clean";
@@ -287,6 +288,7 @@ export interface CreateMemberRequest {
 export interface ModerateItemRequest {
   status?: SubmissionStatus;
   assignedAct?: AssignedAct;
+  happenedAt?: string | null;
   caption?: string;
   triviaPrompt?: string;
   freezeAtSec?: number | null;

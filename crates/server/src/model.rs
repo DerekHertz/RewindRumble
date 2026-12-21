@@ -181,6 +181,8 @@ pub struct SubmissionItem {
     pub mime_type: String,
     pub size_bytes: u64,
     pub media_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub happened_at: Option<String>,
     pub caption: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trivia_prompt: Option<String>,
@@ -221,6 +223,7 @@ pub struct PromptSubmission {
 pub enum SurveyQuestionKind {
     Wyr,
     Scenario,
+    Open,
     MostLikely,
 }
 
@@ -403,6 +406,8 @@ pub struct ModerateItemRequest {
     pub status: Option<SubmissionStatus>,
     pub assigned_act: Option<AssignedAct>,
     pub caption: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub happened_at: Option<Option<String>>,
     pub trivia_prompt: Option<String>,
     #[serde(default, deserialize_with = "double_option")]
     pub freeze_at_sec: Option<Option<f64>>,
@@ -522,6 +527,8 @@ pub struct MediaRecord {
     pub size_bytes: u64,
     /// UUID-based file name inside `submissions/<memberId>/` (never user-controlled).
     pub file_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub happened_at: Option<String>,
     pub caption: String,
     pub trivia_prompt: Option<String>,
     pub freeze_at_sec: Option<f64>,
@@ -587,6 +594,7 @@ impl MediaRecord {
             size_bytes: self.size_bytes,
             media_url,
             caption: self.caption.clone(),
+            happened_at: self.happened_at.clone(),
             trivia_prompt: self.trivia_prompt.clone(),
             freeze_at_sec: self.freeze_at_sec,
             status: self.status,

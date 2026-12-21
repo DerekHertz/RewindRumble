@@ -11,6 +11,7 @@ import presets from "../../../../content/survey-presets.json";
 export const MAX_SURVEY_QUESTIONS = 40;
 export const MAX_SURVEY_PROMPT_CHARS = 280;
 export const MAX_SURVEY_CHOICE_CHARS = 140;
+export const MAX_OPEN_ANSWER_CHARS = 140;
 export const MAX_SURVEY_TEXT_CHARS = 280;
 export const MAX_SCENARIO_CHOICES = 6;
 
@@ -20,6 +21,7 @@ export const SURVEY_PRESETS: Record<SurveyPresetId, { label: string; emoji: stri
 };
 
 export const SURVEY_KIND_META: Record<SurveyQuestionKind, { label: string; emoji: string; short: string }> = {
+  open: { label: "Open Write-In", emoji: "✍️", short: "Write-In" },
   wyr: { label: "Would You Rather", emoji: "🤔", short: "WYR" },
   scenario: { label: "Unhinged Scenario", emoji: "🌀", short: "Scenario" },
   "most-likely": { label: "Most Likely To", emoji: "👉", short: "Most Likely" },
@@ -71,7 +73,7 @@ export function validateQuestions(inputs: SurveyQuestionInput[], newId: () => st
           ? (choices.length >= 2 && choices.length <= MAX_SCENARIO_CHOICES) || "a Scenario needs 2–6 choices"
           : q.kind === "most-likely"
             ? choices.length === 0 || "a Most Likely To has no choices"
-            : "unknown question kind";
+            : q.kind === "open" ? choices.length === 0 || "an Open Write-In has no choices (players type a short answer)" : "unknown question kind";
     if (rule !== true) throw new SurveyRuleError("invalid_question", `Question ${n}: ${rule}`);
     return { id, kind: q.kind, prompt, choices, allowCustomAnswer: q.kind === "scenario" && Boolean(q.allowCustomAnswer) };
   });
@@ -100,6 +102,11 @@ export function answerProblem(
   a: Pick<SurveyAnswer, "selectedChoice" | "customAnswer" | "targetMemberId">,
   isMember: (id: string) => boolean,
 ): string | null {
+  if (q.kind === "open") {
+    const length = [...(a.customAnswer?.trim() ?? "")].length;
+    if (a.selectedChoice != null || a.targetMemberId != null || !length) return "Write a short answer";
+    return length > MAX_OPEN_ANSWER_CHARS ? "Keep your answer to 140 characters" : null;
+  }
   const choiceOk = a.selectedChoice != null && Number.isInteger(a.selectedChoice) && a.selectedChoice >= 0 && a.selectedChoice < q.choices.length;
   if (q.kind === "wyr") {
     return choiceOk && a.customAnswer == null && a.targetMemberId == null ? null : "Pick one of the two choices";

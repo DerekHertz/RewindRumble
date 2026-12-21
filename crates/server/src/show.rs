@@ -39,6 +39,7 @@ const MAX_RECEIPTS_ROUNDS: usize = 5;
 const AUTO_ADVANCE_GRACE_MS: i64 = 3_000;
 const MAX_FREEZE_ROUNDS: usize = 3;
 const MAX_SHOW_SURVEY_ROUNDS: usize = 6;
+pub const MAX_OPEN_WALL_ROUNDS: usize = 4;
 const MAX_HOT_SEAT_ROUNDS: usize = 15;
 /// D-27: imported Family Feud rounds reserve up to this many Hot Seat slots.
 const MAX_FEUD_HOT_SEAT_ROUNDS: usize = 8;
@@ -2448,6 +2449,7 @@ impl ShowDeck {
         let hot_from = |qs: &[SurveyQuestion]| -> Vec<ChoiceRound> {
             let mut out = Vec::new();
             for q in qs {
+                if q.kind == SurveyQuestionKind::Open { continue; }
                 let answers: Vec<&SurveyAnswer> = src.survey_answers.iter().filter(|a| a.question_id == q.id).collect();
                 // DER-109: a question the family answered before the show is
                 // never asked again: it plays as a results round.
@@ -2483,6 +2485,7 @@ impl ShowDeck {
                     }
                 }
                 let (kind, labels, counts): (RoundKind, Vec<ChoiceLabel>, Vec<u32>) = match q.kind {
+                    SurveyQuestionKind::Open => continue,
                     SurveyQuestionKind::Wyr | SurveyQuestionKind::Scenario => {
                         let counts = (0..q.choices.len())
                             .map(|i| answers.iter().filter(|a| a.selected_choice == Some(i as u32)).count() as u32)
@@ -5749,6 +5752,7 @@ mod tests {
             size_bytes: 1,
             media_url: format!("/api/gm/media/{id}/file"),
             caption: caption.into(),
+            happened_at: None,
             trivia_prompt: None,
             freeze_at_sec: freeze,
             status: SubmissionStatus::Approved,

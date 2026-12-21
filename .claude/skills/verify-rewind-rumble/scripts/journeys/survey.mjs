@@ -174,6 +174,40 @@ export default async function survey(s) {
       proof.check("player can answer the brand-new question", mine(newId)?.selectedChoice === 1, mine(newId));
       await proof.capture("submit-after-edit", card(12, 12));
     });
+
+    await proof.step("create, answer and peek an open write-in", async () => {
+      const studio = async () => {
+        await page.goto(gmUrl(s, "/gm/studio"));
+        await page.getByRole("button", { name: "🔥 Survey" }).click();
+      };
+      await studio();
+      const editor = page.getByRole("region", { name: "Question editor" });
+      await editor.getByRole("button", { name: "➕ Open Write-In" }).click();
+      await editor.getByRole("textbox", { name: "Question 13 prompt" }).fill("What made you laugh?");
+      await editor.getByRole("button", { name: "💾 Save questions" }).click();
+      await page.getByRole("status").filter({ hasText: "Survey questions saved! 🎉" }).waitFor();
+      const q = readDataJson(s, "survey-questions.json")[12];
+      proof.check("open question has no choices", q.kind === "open" && !q.choices.length && !q.allowCustomAnswer);
+      await page.goto(submitUrl(s, `/submit?invite=${me.token}`));
+      await steps().getByRole("button", { name: PILL }).click();
+      const c = card(13, 13);
+      const input = c.getByRole("textbox", { name: "Your answer", exact: true });
+      const answer = "The runaway pumpkin";
+      await input.fill(answer);
+      proof.check("one textbox with a 140 character limit", await c.getByRole("textbox").count() === 1 && await input.getAttribute("maxlength") === "140");
+      await input.press("Enter");
+      await savedIn(c);
+      proof.check("open response saved without a note", mine(q.id)?.customAnswer === answer && mine(q.id)?.note === null);
+      await studio();
+      const sw = page.getByRole("switch", { name: "Blind Box Mode" });
+      if ((await sw.getAttribute("aria-checked")) !== "true") await sw.click();
+      const resp = page.getByRole("group", { name: "Responses to question 13" });
+      await resp.getByText("🙈 Hidden in Blind Box Mode").waitFor();
+      proof.check("open answer hidden in Blind Box", !(await page.content()).includes(answer));
+      await resp.getByRole("button", { name: "👀 Peek" }).click();
+      await resp.getByText(answer).waitFor();
+      proof.check("peek reveals the open write-in", true);
+    });
   } finally {
     await close();
   }

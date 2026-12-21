@@ -478,6 +478,7 @@ async fn jpeg_exif_is_stripped_on_disk() {
     assert!(contains(&jpeg, b"GPS-SECRET"));
     let r = send(&h.submit, multipart_req(&format!("/api/submit/{t}/media"), &[
         file_part("file", "IMG_0001.JPG", "application/octet-stream", &jpeg),
+        ("happenedAt", None, "text/plain", b"2026-01-31"),
         ("caption", None, "text/plain", "Pizza night 🍕".as_bytes()),
         ("triviaPrompt", None, "text/plain", b"Where was this?"),
     ])).await;
@@ -488,6 +489,14 @@ async fn jpeg_exif_is_stripped_on_disk() {
     assert_eq!(item["mimeType"], "image/jpeg");
     assert_eq!(item["status"], "pending");
     assert_eq!(item["assignedAct"], "unassigned");
+    assert_eq!(item["happenedAt"], "2026-01-31");
+    let media_path = h.dir.path().join("local/media.json");
+    let mut legacy: Value = serde_json::from_slice(&std::fs::read(&media_path).unwrap()).unwrap();
+    assert_eq!(legacy[0]["happenedAt"], "2026-01-31");
+    legacy[0].as_object_mut().unwrap().remove("happenedAt");
+    std::fs::write(&media_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+    let reopened = AppState::new(h.state.config.clone()).unwrap();
+    assert_eq!(reopened.store.lock().await.media[0].happened_at, None);
     assert_eq!(item["caption"], "Pizza night 🍕");
     assert_eq!(item["triviaPrompt"], "Where was this?");
     assert!(item["freezeAtSec"].is_null());
@@ -791,7 +800,7 @@ async fn settings_moderation_and_member_lifecycle() {
     assert_eq!(ov["media"][0]["mediaUrl"], format!("/api/gm/media/{item_id}/file"));
 
     let r = send(&h.gm, json_req(Method::PATCH, &format!("/api/gm/media/{item_id}"), json!({
-        "status": "approved", "assignedAct": "freeze-frame", "freezeAtSec": 3.5, "caption": "The cake incident"
+        "status": "approved", "assignedAct": "freeze-frame", "freezeAtSec": 3.5, "caption": "The cake incident", "happenedAt": "2026-03-02"
     }))).await;
     assert_eq!(r.status, StatusCode::OK);
     let m = r.json();
@@ -799,6 +808,19 @@ async fn settings_moderation_and_member_lifecycle() {
     assert_eq!(m["assignedAct"], "freeze-frame");
     assert_eq!(m["freezeAtSec"], 3.5);
     assert_eq!(m["caption"], "The cake incident");
+    assert_eq!(m["happenedAt"], "2026-03-02");
+    let uri = format!("/api/gm/media/{item_id}");
+    let invalid = send(&h.gm, json_req(Method::PATCH, &uri, json!({"happenedAt": "2026-02-29", "status": "rejected"}))).await;
+    assert_eq!(invalid.status, StatusCode::BAD_REQUEST);
+    assert_eq!(invalid.json()["code"], "invalid_date");
+    let preserved = send(&h.gm, json_req(Method::PATCH, &uri, json!({}))).await.json();
+    assert_eq!(preserved["status"], "approved");
+    assert_eq!(preserved["happenedAt"], "2026-03-02");
+    for date in [json!("2026-04-03"), Value::Null] {
+        let updated = send(&h.gm, json_req(Method::PATCH, &uri, json!({"happenedAt": date}))).await;
+        assert_eq!(updated.status, StatusCode::OK);
+        assert_eq!(updated.json()["happenedAt"], date);
+    }
     let m = send(&h.gm, json_req(Method::PATCH, &format!("/api/gm/media/{item_id}"), json!({"freezeAtSec": null}))).await.json();
     assert!(m["freezeAtSec"].is_null());
     assert_eq!(m["status"], "approved", "unspecified fields unchanged");

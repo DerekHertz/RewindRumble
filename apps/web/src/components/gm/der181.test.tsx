@@ -12,10 +12,15 @@ import { FeudBoardsPanel, playingBoardIds } from "./FeudBoardsPanel";
 import { playingStarterIds, SentenceStartersPanel } from "./SentenceStartersPanel";
 import presets from "../../../../../content/survey-presets.json";
 import { moderationPlan } from "./ModerationPanel";
+import { Portal } from "../../pages/SubmitPortal";
+import { PromptsStep } from "../submit/PromptsStep";
+import { SurveyStep } from "../submit/SurveyStep";
+import { ChoiceGrid } from "@rewind-rumble/design-system";
 import { classifySurvey, SurveyPanel } from "./SurveyPanel";
 
 const rt = vi.hoisted(() => ({ slots: [] as unknown[], at: 0, effects: [] as (() => unknown)[], played: [] as string[] }));
 
+vi.mock("../../api/ApiProvider", () => ({ useApi: () => ({ submit: { selfieUrl: () => undefined } }) }));
 vi.mock("react", async (original) => ({
   ...(await original<typeof import("react")>()),
   useState: (init: unknown) => {
@@ -29,6 +34,7 @@ vi.mock("react", async (original) => ({
     if (!prev || deps.some((d, i) => !Object.is(d, prev[i]))) rt.effects.push(fn);
     rt.slots[n] = deps;
   },
+  useRef: (current: unknown) => ({ current }),
   useMemo: (fn: () => unknown) => fn(),
 }));
 vi.mock("@rewind-rumble/design-system", async (original) => ({
@@ -68,6 +74,7 @@ function screen(render: () => ReactElement) {
   return {
     settle,
     find,
+    draw,
     ids: (attr: string) => draw().flatMap((e) => (e.props[attr] ? [e.props[attr]] : [])),
     heading: () => textOf(draw().find((e) => e.type === "h3")),
     text: () => draw().map((e) => textOf(e)).join("\n"),
@@ -251,6 +258,21 @@ describe("DER-181: SurveyPanel Clear all", () => {
     ({ ...ANSWER, questionId: id, memberId, targetMemberId: memberId, selectedChoice: null })));
   const play = "▶ Plays tonight";
   const over = "Over 15-round cap — won't play";
+  it("reserves four open walls independently of boards and classic rounds", async () => {
+    const ml = Array.from({ length: 7 }, (_, i) => ({ ...boards("ml")[0], id: "ml" + i }));
+    const open = Array.from({ length: 8 }, (_, i) => ({ ...QUESTION, id: "o" + i, kind: "open" as const, choices: [] }));
+    const qs = [...polls.slice(0, 3), ...ml, ...open];
+    const written = votes(open).map((a) => ({ ...a, targetMemberId: null, customAnswer: "yes" }));
+    const answers = [...votes(ml), ...written];
+    const plan = classifySurvey(qs, answers, ids);
+    expect(plan.filter((label) => label === play)).toHaveLength(9);
+    expect(plan.slice(-4)).toEqual(Array(4).fill("Over cap — won't play"));
+    expect(classifySurvey(qs, answers, ids, 8).slice(0, 3)).toEqual([play, over, over]);
+    expect(classifySurvey(open, [written[0], written[0], { ...written[1], customAnswer: " " }], ids)[0]).toBe("Needs answers to play");
+    const { s } = await mount(qs, answers, { ids });
+    expect(s.text()).toContain("4 open walls (9 of 18 will play)");
+  });
+
   it("reserves both imported boards before allocating the five remaining classic slots", async () => {
     const ml = boards("forms-ml-");
     const qs = [...polls, ...ml];
@@ -378,4 +400,49 @@ describe("DER-181: SurveyPanel Clear all", () => {
     await s.click("Load Cozy Deck");
     expect(s.ids("data-blurred")).toEqual(["true"]);
   });
+});
+
+it("keeps Quick Prompts as the only Step 3 card", async () => {
+  vi.stubGlobal("window", { scrollTo: vi.fn() });
+  try {
+    const initial = {
+      member: { name: "Sam", avatar: {} }, myMedia: [], myPrompts: [], mySurveyAnswers: [], surveyQuestions: [],
+    } as unknown as Parameters<typeof Portal>[0]["initial"];
+    const s = screen(() => Portal({ token: "demo", initial }));
+    await s.click("Quick Prompts");
+    const section = s.draw().find((e) => e.type === "section");
+    expect(elements(section?.props.children).map((e) => e.type)).toEqual([PromptsStep]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("saves and clears one open answer with no choices or note", async () => {
+  const question = { ...QUESTION, kind: "open", choices: [] };
+  const upsertSurveyAnswer = vi.fn(async () => ({ ...ANSWER, selectedChoice: null, customAnswer: "pie", note: null }));
+  const deleteSurveyAnswer = vi.fn(async () => undefined);
+  let answers: SurveyAnswer[] = [];
+  const s = screen(() => {
+    const step = SurveyStep({
+      token: "demo", api: { upsertSurveyAnswer, deleteSurveyAnswer } as unknown as ApiClient["submit"],
+      session: { surveyQuestions: [question], familyChoices: [] } as unknown as Parameters<typeof SurveyStep>[0]["session"],
+      answers, onAnswersChange: (next) => { answers = next; },
+    });
+    const card = elements(step).find((el) => el.props.question === question)!;
+    const renderCard = card.type as (props: Props) => ReactElement;
+    return <>{step}{renderCard(card.props)}</>;
+  });
+  const inputs = s.draw().filter((e) => e.type === "input");
+  expect(inputs).toHaveLength(1);
+  expect(inputs[0].props).toMatchObject({ "aria-label": "Your answer", maxLength: 140 });
+  expect(s.draw().some((e) => e.type === ChoiceGrid || e.props.className === "rr-survey-note")).toBe(false);
+  (inputs[0].props.onChange as (e: unknown) => void)({ target: { value: " pie " } });
+  expect(s.text()).toContain("5 / 140");
+  (s.draw().find((e) => e.type === "form")!.props.onSubmit as (e: unknown) => void)({ preventDefault: vi.fn() });
+  await s.settle();
+  expect(upsertSurveyAnswer).toHaveBeenCalledWith("demo", question.id, { customAnswer: "pie", note: null });
+  expect(s.text()).toContain("1 / 1 answered");
+  await s.click("Clear my answer");
+  expect(deleteSurveyAnswer).toHaveBeenCalledWith("demo", question.id);
+  expect(s.text()).toContain("0 / 1 answered");
 });

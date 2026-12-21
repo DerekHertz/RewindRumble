@@ -364,6 +364,7 @@ export class DemoStore {
       mimeType,
       sizeBytes: input.file.size,
       mediaUrl: this.objectUrl(input.file),
+      happenedAt: input.happenedAt?.trim() || undefined,
       caption: input.caption?.trim() ?? "",
       triviaPrompt: input.triviaPrompt?.trim() || undefined,
       freezeAtSec: null,
@@ -531,6 +532,7 @@ export class DemoStore {
     if (!item) notFound();
     if (req.status !== undefined) item.status = req.status;
     if (req.assignedAct !== undefined) item.assignedAct = req.assignedAct;
+    if (req.happenedAt !== undefined) item.happenedAt = req.happenedAt?.trim() || undefined;
     if (req.caption !== undefined) item.caption = req.caption;
     if (req.triviaPrompt !== undefined) item.triviaPrompt = req.triviaPrompt || undefined;
     if (req.freezeAtSec !== undefined) item.freezeAtSec = req.freezeAtSec;

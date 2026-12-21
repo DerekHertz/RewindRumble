@@ -3,10 +3,13 @@ import { ArcadeButton, ToastBanner, ToyBadge, ToyCard, useArcadeSfx } from "@rew
 import type { SubmissionItem, SubmitSessionResponse } from "@rewind-rumble/protocol";
 import { friendlyError, type SubmitApi } from "../../api/client";
 import { formatBytes } from "../../lib/format";
+import { detectExif2026Date, fallback2026Date } from "../../lib/exifDate";
 
 interface StagedFile {
   key: string;
   file: File;
+  happenedAt: string;
+  dateTouched: boolean;
   previewUrl: string;
   kind: "photo" | "video";
   caption: string;
@@ -66,6 +69,8 @@ export function MediaDropStep({ token, api, session, myMedia, onMediaChange }: M
         file,
         previewUrl: URL.createObjectURL(file),
         kind: isVideo ? "video" : "photo",
+        happenedAt: fallback2026Date(file.lastModified),
+        dateTouched: false,
         caption: "",
         triviaOn: false,
         triviaPrompt: "",
@@ -76,6 +81,13 @@ export function MediaDropStep({ token, api, session, myMedia, onMediaChange }: M
     if (accepted.length) {
       play("pop");
       setStaged((s) => [...s, ...accepted]);
+      for (const { key, file, kind } of accepted) {
+        if (kind !== "photo") continue;
+        void detectExif2026Date(file).then((date) => {
+          if (date) setStaged((list) => list.map((s) =>
+            s.key === key && !s.dateTouched && s.progress === null ? { ...s, happenedAt: date } : s));
+        });
+      }
     }
     setNotice(problems.length ? { tone: "warning", title: "Heads up", description: problems.join(" ") } : null);
   };
@@ -99,6 +111,7 @@ export function MediaDropStep({ token, api, session, myMedia, onMediaChange }: M
         {
           file: s.file,
           fileName: s.file.name,
+          happenedAt: s.happenedAt || undefined,
           caption: s.caption,
           triviaPrompt: s.triviaOn ? s.triviaPrompt : undefined,
         },
@@ -115,8 +128,11 @@ export function MediaDropStep({ token, api, session, myMedia, onMediaChange }: M
   const uploadAll = async () => {
     let current = myMedia;
     const queue = staged.filter((s) => s.progress === null);
-    for (const s of queue) {
-      current = await uploadOne(s, current);
+    for (const { key } of queue) {
+      // A queued photo may have finished reading EXIF during the previous upload.
+      const next = stagedRef.current.find((s) => s.key === key);
+      if (!next) continue;
+      current = await uploadOne(next, current);
       onMediaChange(current);
     }
     const added = current.length - myMedia.length;
@@ -202,6 +218,11 @@ export function MediaDropStep({ token, api, session, myMedia, onMediaChange }: M
                 <ToyBadge variant={s.kind === "video" ? "lavender" : "sky"}>{s.kind === "video" ? "🎬 Video" : "📷 Photo"}</ToyBadge>
               </div>
               <div className="rr-staged-body">
+                <label className="rr-label">📅 When in 2026?
+                  <input className="rr-input" type="date" min="2026-01-01" max="2026-12-31"
+                    disabled={busy} value={s.happenedAt}
+                    onChange={(e) => patch(s.key, { happenedAt: e.target.value, dateTouched: true })} />
+                </label>
                 <label className="rr-label">
                   What's happening here? <span className="rr-muted">(optional)</span>
                   <input
@@ -272,6 +293,7 @@ export function MediaDropStep({ token, api, session, myMedia, onMediaChange }: M
                       <img src={url} alt={item.caption || "Your photo"} loading="lazy" />
                     )}
                   </div>
+                  {item.happenedAt ? <ToyBadge variant="neutral">📅 {item.happenedAt}</ToyBadge> : null}
                   {item.caption ? <p className="rr-gallery-caption">{item.caption}</p> : null}
                   {item.triviaPrompt ? <p className="rr-hint">🧠 {item.triviaPrompt}</p> : null}
                   {confirmDelete === item.id ? (
