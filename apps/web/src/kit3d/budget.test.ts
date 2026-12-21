@@ -1,3 +1,4 @@
+import { tomatoMeshes } from "../components/lobby/TomatoVolley";
 import { skyArt } from "./SkyWorld";
 import { buildPlaza, buildPlazaMaterials, disposeLobbyResources } from "./LobbyIsland";
 import { describe, expect, it } from "vitest";
@@ -183,4 +184,19 @@ it("disposes the lobby geometry, materials and both painted textures exactly onc
       expect(disposed).toContain(flags);
     }
   }
+});
+
+it("budgets a full tomato volley and frees every GPU resource", () => {
+  const texture = new THREE.Texture();
+  const pool = tomatoMeshes(texture);
+  expect(pool.meshes.map(m => m.instanceMatrix.count)).toEqual([12, 12, 48, 20]);
+  const triangles = pool.meshes.reduce((sum, m) => sum +
+    (m.geometry.index?.count ?? m.geometry.getAttribute("position").count) / 3 * m.instanceMatrix.count, 0);
+  expect(triangles).toBeLessThanOrEqual(1600);
+  const resources: (THREE.BufferGeometry | THREE.Material | THREE.Texture)[] = [texture, ...pool.meshes.flatMap(m => [m.geometry, m.material])];
+  let disposed = 0;
+  for (const resource of resources) resource.addEventListener("dispose", () => disposed++);
+  for (const mesh of pool.meshes) mesh.addEventListener("dispose", () => disposed++);
+  pool.dispose();
+  expect(disposed).toBe(resources.length + pool.meshes.length);
 });

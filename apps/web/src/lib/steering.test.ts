@@ -303,6 +303,7 @@ describe("desktop keyboard steering (KeySteer)", () => {
 
   it("maps Space / H / P / T to jump, honk, pop and toot", () => {
     expect(keyActionOf("Space")).toEqual({ kind: "jump" });
+    expect(keyActionOf("KeyF")).toEqual({ kind: "emote", emote: "tomato" });
     expect(keyActionOf("KeyH")).toEqual({ kind: "emote", emote: "honk" });
     expect(keyActionOf("KeyP")).toEqual({ kind: "emote", emote: "confetti" });
     expect(keyActionOf("KeyT")).toEqual({ kind: "toot" });

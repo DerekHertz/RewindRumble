@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { allCredits, DOCK_COLUMNS, MusicCredits, playTvSfx, TvMuteGate, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, SPLAT_MS, SplatGag, splatsFor, type ScreenSplat, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
+import { TomatoGlass, allCredits, DOCK_COLUMNS, MusicCredits, playTvSfx, TvMuteGate, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, SPLAT_MS, SplatGag, splatsFor, type ScreenSplat, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
 import { deckScaleFor } from "../kit3d/Island";
 import { cardGeometry, FLAT_FILL, FRAME_DECOR_PIVOT, moonFrameDecorGeometry, SLAB } from "../kit3d/QrSlab";
 import { frameDecorScale } from "../kit3d/qrCity";
@@ -542,4 +542,29 @@ describe("DER-16 lobby music credits: a slim collapsible line, not a heavy block
     expect(body(".rr-tv-music-credits-all > summary")).toMatch(/cursor: pointer/);
     expect(body(".rr-tv-music-credits-all[open]")).toMatch(/border-radius: 12px/);
   });
+});
+
+it("caps and expires glass splats and cancels in-flight impacts on snap", () => {
+  vi.useFakeTimers();
+  try {
+    const render = vi.fn(), impact = vi.fn();
+    const glass = new TomatoGlass(render);
+    glass.lob("Maya", false, impact);
+    vi.advanceTimersByTime(319);
+    expect(impact).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(impact).toHaveBeenCalledOnce();
+    for (let i = 0; i < 9; i++) glass.lob(String(i), true, impact);
+    expect(render.mock.lastCall![0]).toHaveLength(8);
+    vi.advanceTimersByTime(3200);
+    expect(render).toHaveBeenLastCalledWith([]);
+    glass.lob("pending", false, impact);
+    glass.snap(true);
+    expect(glass.lob("blocked", true, impact)).toBe(false);
+    glass.snap(false);
+    vi.runAllTimers();
+    expect(impact).toHaveBeenCalledTimes(10);
+  } finally {
+    vi.useRealTimers();
+  }
 });

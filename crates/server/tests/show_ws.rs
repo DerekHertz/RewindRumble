@@ -392,6 +392,15 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                     assert_eq!((m["memberId"].as_str(), m["x"].as_f64()), (Some("grandma-rose"), Some(0.5)));
                     p1.send(json!({"type": "jump"})).await;
                     assert_eq!(tv.recv_type("player-jump").await["memberId"], "grandma-rose");
+                    let tomato = json!({"type": "emote", "kind": "tomato"});
+                    p1.send(tomato.clone()).await;
+                    let lob = tv.recv_type("player-emote").await;
+                    assert_eq!(lob["kind"], "tomato");
+                    assert_eq!(lob["cooldownMs"], 2000);
+                    p1.send(tomato).await;
+                    let rejected = p1.recv_type("cooldown-rejected").await;
+                    assert_eq!(rejected["kind"], "tomato");
+                    assert!((1..=2000).contains(&rejected["remainingMs"].as_u64().unwrap()));
                     p2.send(json!({"type": "emote", "kind": "toot"})).await;
                     assert_eq!(tv.recv_type("player-emote").await["kind"], "toot");
                     p2.send(json!({"type": "swap-hat", "hat": "crown"})).await;

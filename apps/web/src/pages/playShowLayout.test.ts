@@ -91,6 +91,11 @@ describe("PR #92 review 2: the live show screen keeps its controls and lets the 
     expect(last(lobby, `${SHOW} > .rr-play-ctl`, "flex")).toMatch(/^1 0 auto$/);
   });
 
+  it("keeps three thumb targets across and four Full actions in two rows", () => {
+    expect(last(lobby, ".rr-simple-actions", "grid-template-columns")).toBe("repeat(3, minmax(100px, 1fr))");
+    expect(last(lobby, ".rr-chaos-bar", "grid-template-columns")).toBe("repeat(2, minmax(0, 1fr))");
+  });
+
   it(`Simple: the move pad's arrows never go below ${SIMPLE_ARROW_MIN}px, whatever sits above them`, () => {
     const slot = `${SHOW} .rr-play-ctl > .rr-pad-slot`;
     const floor = last(lobby, slot, "min-height");

@@ -715,12 +715,13 @@
 }
 .rr-chaos-bar {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
 .rr-chaos-bar .rr-btn[data-size] {
   width: 100%;
-  min-height: 76px;
+  min-height: 0;
+  --_h: 52px;
   --_px: 6px;
   --_fs: 19px;
   white-space: nowrap;
@@ -904,15 +905,15 @@
 .rr-pad-S { grid-area: s; }
 .rr-simple-actions {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(100px, 1fr));
+  gap: 6px;
   margin-top: 8px;
 }
 .rr-simple-actions .rr-btn[data-size] {
   width: 100%;
   --_h: 108px;
-  --_px: 8px;
-  --_fs: 28px;
+  --_px: 1px;
+  --_fs: clamp(14px, 4vw, 18px);
   white-space: nowrap;
 }
 /* The live controller block (move pad or ring, JUMP!, the emotes): a column spaced like the screen around it. */
@@ -1069,7 +1070,7 @@
   }
   .rr-play-live.is-show .rr-chaos-bar .rr-btn[data-size] {
     min-height: 0;
-    --_h: 56px;
+    --_h: 42px;
   }
 }
 /* PR #92 review 2: a 360×560 phone (a 360×640 one with its browser bar showing). The controls keep their floors
@@ -1105,8 +1106,10 @@
   .rr-play-live.is-show .rr-play-actions .rr-btn[data-size] {
     --_h: 56px;
   }
+  .rr-play-live .rr-chaos-bar .rr-btn[data-size],
   .rr-play-live.is-show .rr-chaos-bar .rr-btn[data-size] {
-    --_h: 48px;
+    --_fs: 16px;
+    --_h: 36px;
   }
 }
 
@@ -1887,4 +1890,28 @@
   display: block;
   font-size: 0.75rem;
   text-transform: uppercase;
+}
+
+/* Short lobby phones have the same two rows as live rounds, without a show banner. */
+@media (max-height: 740px) {
+  .rr-play.rr-play-live:not(.is-show) {
+    gap: 6px;
+    padding-block: 6px 12px;
+    height: 100dvh;
+  }
+  .rr-play-live:not(.is-show) .rr-play-top { padding-block: 3px; row-gap: 2px; }
+  .rr-play-live:not(.is-show) .rr-mode-option,
+  .rr-play-live:not(.is-show) .rr-switch { min-height: 44px; }
+  .rr-play-live:not(.is-show) .rr-play-ctl { flex: 1; }
+  .rr-play-live:not(.is-show) .rr-pad-slot { flex: 1; container-type: size; }
+  .rr-play-live:not(.is-show) .rr-pad { width: min(100cqw, 100cqh); gap: 6px; margin: 0; }
+  .rr-play-live:not(.is-show) .rr-pad-btn { min-height: 0; font-size: clamp(13px, 6cqh, 22px); }
+  .rr-play-live:not(.is-show) .rr-pad-btn svg { width: 10cqh; height: 10cqh; }
+  .rr-play-live:not(.is-show) .rr-simple-actions .rr-btn[data-size] { --_h: 68px; }
+  .rr-play-live:not(.is-show) .rr-ring-wrap > .rr-play-muted { display: none; }
+  .rr-play-live:not(.is-show) .rr-ring { --_ring: clamp(142px, 100dvh - 405px, 220px); }
+  .rr-play-live:not(.is-show) .rr-play-actions .rr-btn[data-size] { --_h: 56px; }
+  .rr-play-live .rr-chaos-bar { gap: 4px 8px; }
+  .rr-play-live .rr-chaos-bar .rr-btn[data-size] { --_lip: 4px; }
+  .rr-play-live .rr-chaos-bar .rr-btn__face { padding-block: 2px; }
 }

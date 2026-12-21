@@ -69,6 +69,8 @@ export interface AvatarRuntime {
   body: () => RapierRigidBody | null;
   /** The body's rendered (interpolated) transform: where the batched standee is drawn. */
   anchor: () => THREE.Object3D | null;
+  /** Borrowed world position of the interpolated body, refreshed on demand. */
+  worldPosition: () => THREE.Vector3 | undefined;
   /** D-29: the name badge (laid out by `BadgeDeclutter`). */
   badge: BadgeHandle;
   /** Live pose, facing, roll and squash for the standee. */
@@ -222,11 +224,13 @@ export function LobbyChibi({
   // Keyed by memberId in LobbyScene, so this mount is one avatar. Rebuilding the object when
   // `index` or the Rapier handles change would resync the body and undo a POOF! respawn.
   // The name is written on every render below.
+  const worldPosition = useMemo(() => new THREE.Vector3(), []);
   const runtime = useOnce<AvatarRuntime>(() => ({
       id: player.memberId,
       name: player.name,
       body: () => body.current,
       anchor: () => anchor.current,
+      worldPosition: () => anchor.current?.getWorldPosition(worldPosition),
       badge: { el: null, w: 0, h: 0, off: { dx: 0, dy: 0 } },
       live: live.current,
       atlas: null,

@@ -548,8 +548,29 @@ export default async function lobby(s) {
       proof.check("TV chaos feed: `📢 … honked!` from the giant HONK! button", true);
       proof.check("phone 2: the choice is stored on the phone", (await phone2.evaluate(() => localStorage.getItem("rr-play-mode"))) === "simple");
       await shot(phone2, "phone2-simple-mode");
+      const previous = phone2.viewportSize();
+      const fit = async mode => {
+        for (const height of [560, 640]) {
+          await phone2.setViewportSize({ width: 360, height });
+          const ok = await ctl.evaluate(el => {
+            const buttons = el.querySelectorAll(".rr-simple-actions button, .rr-chaos-bar button");
+            return el.scrollHeight <= el.clientHeight && el.getBoundingClientRect().bottom <= innerHeight &&
+              [...buttons].every(b => b.scrollWidth <= b.clientWidth && b.scrollHeight <= b.clientHeight &&
+                (!b.closest(".rr-simple-actions") || (b.offsetHeight >= 64 && b.offsetWidth >= 100)));
+          });
+          proof.check(`${mode} actions fit 360x${height}`, ok);
+        }
+      };
+      await fit("Simple");
+      const lobby = tv.getByTestId("tv-lobby");
+      const count = Number(await lobby.getAttribute("data-tomato-count"));
+      await phone2.getByTestId("play-tomato").click();
+      await tv.locator(".rr-tv-toast", { hasText: "threw a tomato!" }).waitFor();
+      proof.check("TV received the tomato and toasted it", Number(await lobby.getAttribute("data-tomato-count")) > count);
       await phone2.getByRole("radio", { name: "Full" }).click();
       await phone2.getByTestId("play-move-ring").waitFor();
+      await fit("Full");
+      if (previous) await phone2.setViewportSize(previous);
       proof.check("phone 2: Full brings back the ring and chaos bar", (await ctl.getAttribute("data-mode")) === "full");
     });
 

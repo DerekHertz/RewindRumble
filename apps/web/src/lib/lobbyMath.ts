@@ -161,6 +161,8 @@ export function parseControllerMode(stored: string | null): ControllerMode {
 export const LONG_PRESS_MS = 450;
 export const emoteForPress = (heldMs: number): LobbyEmoteKind => (heldMs >= LONG_PRESS_MS ? "mega-rip" : "toot");
 
+export const tomatoLabel = (ms: number) => ms > 0 ? `⏳ ${cooldownLabel(ms)}` : "🍅 TOMATO";
+
 export const cooldownRemaining = (untilMs: number, nowMs: number) => Math.max(0, untilMs - nowMs);
 
 /** "2.4s" style countdown, rounded up so it never shows 0.0s while still cooling down. */

@@ -1,4 +1,5 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { TomatoVolley } from "./TomatoVolley";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { CuboidCollider, CylinderCollider, Physics, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
@@ -193,6 +194,7 @@ function ContactShadows({ registry }: { registry: AvatarRegistry }) {
 }
 
 interface LobbyDebug {
+  readonly tomatoes?: Readonly<{ thrown: number; hits: number; glassSplats: number }>;
   positions: Record<string, [number, number, number]>;
   /** Recent off-edge falls (newest last, capped), with leave → POOF! → land timings. */
   falls: FallSample[];
@@ -269,6 +271,11 @@ function World({
   deck: liveDeck,
   shake,
 }: LobbySceneProps & { deck: DeckLayout; shake: CameraOffset }) {
+  const launch = useRef<((a: AvatarRuntime, glass: boolean) => void) | null>(null);
+  const stats = useMemo(() => ({ thrown: 0, hits: 0, glassSplats: 0 }), []);
+  useEffect(() => {
+    Object.defineProperty(debugHook(), "tomatoes", { configurable: true, get: () => ({ ...stats }) });
+  }, [stats]);
   const registry = useMemo<AvatarRegistry>(() => new Map(), []);
   const [fx, setFx] = useState<FxItem[]>([]);
   const fxId = useRef(0);
@@ -478,13 +485,16 @@ function World({
   }, []);
 
   useEffect(() => {
-    const emote = (memberId: string, kind: LobbyEmoteKind) => {
+    const emote = (memberId: string, kind: LobbyEmoteKind, glass = false) => {
       const a = registry.get(memberId);
       const b = a?.body();
       if (!a || !b) return;
       const p = b.translation();
       const at = new THREE.Vector3(p.x, p.y, p.z);
       switch (kind) {
+        case "tomato":
+          launch.current?.(a, glass);
+          return;
         case "honk": {
           a.bubble("📢 HONK!");
           a.kick(0.9);
@@ -565,6 +575,7 @@ function World({
         a?.jump();
       },
       emote,
+      glassImpact: () => { stats.glassSplats++; },
       unstickAll: () => {
         for (const a of registry.values()) {
           a.input.x = 0;
@@ -627,7 +638,7 @@ function World({
     return () => {
       handleRef.current = null;
     };
-  }, [registry, handleRef, addFx, windup]);
+  }, [registry, handleRef, addFx, windup, stats]);
 
   // --- D-22 cue events: set swaps, reveal scatters, the rocket launch, the champions' crowning and Hot Seat live
   // picks, applied in ONE ordered pass (`StageDirector`): a swap cancels the old act's sprints before the new cue
@@ -813,6 +824,8 @@ function World({
 
   return (
     <>
+      <TomatoVolley registry={registry} bounds={deck.bounds} launch={launch} sound={onSfx} stats={stats}
+        burst={at => addFx("burst", at, { height: 2.8, life: 0.6 })} />
       <group name="platform-slot">
         <SkyWorld center={CAMERA_TARGET} />
         {def.id === "lobby" && <LobbyPlayground play={play} />}

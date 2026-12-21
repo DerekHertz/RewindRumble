@@ -2,7 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MoveVec } from "../lib/lobbyMath";
 import { ARROW_HOP_MS, LONG_PRESS_MS } from "../lib/lobbyMath";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { Joystick, JOYSTICK_DEADZONE, JOYSTICK_KEEPALIVE_MS, JOYSTICK_SEND_MS, joystickVector, pressHandlers, quietStaleError, TootPress } from "./PlayController";
+import { TomatoButton, Joystick, JOYSTICK_DEADZONE, JOYSTICK_KEEPALIVE_MS, JOYSTICK_SEND_MS, joystickVector, pressHandlers, quietStaleError, TootPress } from "./PlayController";
+
+it("fires a tomato on pointer down and labels the reload", () => {
+  const emote = vi.fn();
+  const button = TomatoButton({ left: 0, emote });
+  expect(button.props["data-testid"]).toBe("play-tomato");
+  button.props.onPointerDown(touch(2));
+  expect(emote).toHaveBeenCalledWith("tomato");
+  expect(TomatoButton({ left: 1400, emote }).props.children).toBe("⏳ 1.4s");
+});
 
 const ZERO = { x: 0, y: 0 };
 const touch = (pointerId: number) => ({ pointerId, pointerType: "touch", button: 0 });

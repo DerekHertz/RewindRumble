@@ -8,7 +8,8 @@ import type { StageCue } from "../../kit3d/sets/cue";
 export interface LobbySceneHandle {
   move(memberId: string, x: number, y: number): void;
   jump(memberId: string): void;
-  emote(memberId: string, kind: LobbyEmoteKind): void;
+  emote(memberId: string, kind: LobbyEmoteKind, glass?: boolean): void;
+  glassImpact(): void;
   /** Parachute every bobblehead gently back above the deck. */
   unstickAll(): void;
   yeet(onLaunch: (launched: number, memberIds: string[]) => void): void;
@@ -29,7 +30,7 @@ export interface LobbySceneProps {
   /** Physics + first frame are up. */
   onReady: () => void;
   /** Scene-originated sounds (boing, whoosh, honk…); the page applies TV mute. */
-  onSfx: (name: ArcadeSfxName) => void;
+  onSfx: (name: ArcadeSfxName, detune?: number) => void;
   /** D-22: which stage set is up and what it shows (`stageCueFor(show)`). */
   cue: StageCue;
   /** Finale: someone stomped the shutter pad on the cloud (the page holds the flash + photo beat). */

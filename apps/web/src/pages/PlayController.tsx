@@ -2,7 +2,7 @@
  * `/play` — grandparent-first phone controller. Screen A: tap your face, then one giant DROP IN button
  * (or join as a guest; no passwords). Screen B comes in two styles, switched by the Simple / Full pill
  * (remembered on the phone):
- * - **Simple**: a big UP / DOWN / LEFT / RIGHT pad (hold to walk) and two giant buttons, JUMP! and HONK!.
+ * - **Simple**: a big UP / DOWN / LEFT / RIGHT pad (hold to walk) and HONK!, TOMATO and JUMP!.
  * - **Full**: move ring (drag or tap arrows to hop), JUMP, hat swap and the HONK / POP / TOOT! chaos bar
  *   (hold TOOT! for a MEGA RIP).
  * During the show (D-18) the act's view takes the screen only while a round waits for this phone's answer;
@@ -32,6 +32,7 @@ import {
   ARROW_HOP_MS,
   ARROW_VECTORS,
   CONTROLLER_MODE_KEY,
+  tomatoLabel,
   cooldownLabel,
   cooldownRemaining,
   emoteForPress,
@@ -403,7 +404,7 @@ function PlayController() {
           return;
         case "cooldown-rejected":
           startCooldown(msg.kind, msg.remainingMs);
-          flash(`⏳ ${msg.kind === "mega-rip" ? "Mega rip" : msg.kind === "toot" ? "Toot" : "That"} is recharging — ${cooldownLabel(msg.remainingMs)}`);
+          flash(msg.kind === "tomato" ? `⏳ Tomatoes are reloading — ${cooldownLabel(msg.remainingMs)}` : `⏳ ${msg.kind === "mega-rip" ? "Mega rip" : msg.kind === "toot" ? "Toot" : "That"} is recharging — ${cooldownLabel(msg.remainingMs)}`);
           return;
         case "kicked": {
           const who = seatRef.current?.name ?? "your seat";
@@ -644,12 +645,13 @@ function PlayController() {
 
   const me = room?.players.find((p) => p.memberId === seat.memberId);
   const tootLeft = cooldownRemaining(cooldowns.toot ?? 0, now);
+  const tomatoLeft = cooldownRemaining(cooldowns.tomato ?? 0, now);
   const megaLeft = cooldownRemaining(cooldowns["mega-rip"] ?? 0, now);
 
   const emote = (kind: LobbyEmoteKind) => {
     const left = cooldownRemaining(cooldowns[kind] ?? 0, Date.now());
     if (left > 0) {
-      flash(`⏳ ${kind === "mega-rip" ? "Mega rip" : kind === "toot" ? "Toot" : "Easy there"} recharging — ${cooldownLabel(left)}`);
+      flash(kind === "tomato" ? `⏳ Tomatoes are reloading — ${cooldownLabel(left)}` : `⏳ ${kind === "mega-rip" ? "Mega rip" : kind === "toot" ? "Toot" : "Easy there"} recharging — ${cooldownLabel(left)}`);
       haptic([10, 40, 10]);
       return;
     }
@@ -769,6 +771,7 @@ function PlayController() {
               <ArcadeButton variant="mint" size="xl" className="rr-simple-big" data-testid="play-honk" {...pressHandlers(() => emote("honk"))}>
                 📢 HONK!
               </ArcadeButton>
+              <TomatoButton left={tomatoLeft} emote={emote} />
               <JumpButton className="rr-simple-big" onJump={jump} />
             </div>
           </>
@@ -777,6 +780,7 @@ function PlayController() {
             showKey={showKey}
             hat={hat}
             tootLeft={tootLeft}
+            tomatoLeft={tomatoLeft}
             megaLeft={megaLeft}
             send={send}
             onJump={jump}
@@ -797,6 +801,14 @@ function PlayController() {
   );
 }
 
+export function TomatoButton({ left, emote }: { left: number; emote: (kind: LobbyEmoteKind) => void }) {
+  return (
+    <ArcadeButton variant="tangerine" size="lg" className="rr-chaos" data-testid="play-tomato" {...pressHandlers(() => emote("tomato"))}>
+      {tomatoLabel(left)}
+    </ArcadeButton>
+  );
+}
+
 type PlayerSend = (
   msg: { type: "move"; x: number; y: number } | { type: "jump" } | { type: "swap-hat"; hat: ToyHatId } | { type: "emote"; kind: LobbyEmoteKind },
 ) => boolean;
@@ -806,6 +818,7 @@ function FullControls({
   showKey,
   hat,
   tootLeft,
+  tomatoLeft,
   megaLeft,
   send,
   onJump,
@@ -815,6 +828,7 @@ function FullControls({
   showKey: string;
   hat: ToyHatId;
   tootLeft: number;
+  tomatoLeft: number;
   megaLeft: number;
   send: PlayerSend;
   onJump: () => void;
@@ -839,6 +853,7 @@ function FullControls({
             {pad.label}
           </ArcadeButton>
         ))}
+        <TomatoButton left={tomatoLeft} emote={emote} />
         <TootButton tootLeft={tootLeft} megaLeft={megaLeft} onFire={emote} />
       </div>
     </>
@@ -903,7 +918,7 @@ function JumpButton({ className, onJump }: { className: string; onJump: () => vo
 
 /**
  * Desktop keyboard on the Chaos Controller (Simple and Full): WASD / arrows steer 8 ways while held, Space
- * jumps (so W+D+Space runs and jumps together), H honks, P pops confetti and T toots (hold T for a MEGA RIP).
+ * jumps (so W+D+Space runs and jumps together), H honks, F throws a tomato, P pops confetti and T toots (hold T for a MEGA RIP).
  * Keys typed into a text field, and Space / Enter on a focused button, are left to the browser. Steering releases on keyup and, like the pointer controls, on
  * blur, a hidden tab, a host transition (`showKey`) and unmount.
  */
