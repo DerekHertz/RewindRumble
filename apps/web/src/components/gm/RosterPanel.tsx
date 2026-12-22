@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { Link } from "react-router-dom";
 import { ArcadeButton, StickerAvatar, ToastBanner, ToyBadge, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
 import type { FamilyMember, GmStudioOverview, InviteRecord } from "@rewind-rumble/protocol";
@@ -10,7 +10,7 @@ import { activeSubmitBase, buildInviteLink, buildInviteMessage, isQuickTunnelUrl
 export interface GmPanelProps {
   api: ApiClient;
   overview: GmStudioOverview;
-  setOverview: (o: GmStudioOverview) => void;
+  setOverview: Dispatch<SetStateAction<GmStudioOverview>>;
   refresh: () => Promise<GmStudioOverview | void>;
 }
 

@@ -56,7 +56,8 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
 
   const toggleBlind = async () => {
     try {
-      setOverview(await api.gm.updateSettings({ blindBoxMode: !blind }));
+      const { blindBoxMode } = await api.gm.updateSettings({ blindBoxMode: !blind });
+      setOverview((prev) => ({ ...prev, blindBoxMode }));
       setPeeked(new Set());
       play("toot");
     } catch (e) {
@@ -81,17 +82,20 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
     setError(null);
     try {
       const updated = await api.gm.moderateMedia(item.id, req);
-      setOverview({ ...overview, media: overview.media.map((m) => (m.id === updated.id ? updated : m)) });
+      setOverview((prev) => ({ ...prev, media: prev.media.map((m) => (m.id === updated.id ? updated : m)) }));
       play(req.status === "approved" ? "success" : "click");
     } catch (e) {
       setError(friendlyError(e));
     }
   };
+  const applyPrompt = (updated: PromptSubmission) => {
+    setOverview((prev) => ({ ...prev, prompts: prev.prompts.map((p) => p.id === updated.id ? updated : p) }));
+  };
   const updatePrompt = async (p: PromptSubmission, req: ModerateItemRequest) => {
     setError(null);
     try {
       const updated = await api.gm.moderatePrompt(p.id, req);
-      setOverview({ ...overview, prompts: overview.prompts.map((x) => (x.id === updated.id ? updated : x)) });
+      applyPrompt(updated);
       play(req.status === "approved" ? "success" : "click");
     } catch (e) {
       setError(friendlyError(e));
@@ -100,7 +104,7 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
   const removeMedia = async (item: SubmissionItem) => {
     try {
       await api.gm.deleteMedia(item.id);
-      setOverview({ ...overview, media: overview.media.filter((m) => m.id !== item.id) });
+      setOverview((prev) => ({ ...prev, media: prev.media.filter((m) => m.id !== item.id) }));
     } catch (e) {
       setError(friendlyError(e));
     }
@@ -108,7 +112,7 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
   const removePrompt = async (p: PromptSubmission) => {
     try {
       await api.gm.deletePrompt(p.id);
-      setOverview({ ...overview, prompts: overview.prompts.filter((x) => x.id !== p.id) });
+      setOverview((prev) => ({ ...prev, prompts: prev.prompts.filter((x) => x.id !== p.id) }));
     } catch (e) {
       setError(friendlyError(e));
     }
@@ -231,7 +235,7 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
                   </button>
                 ) : null}
                 {!hidden && <PromptTools api={api} prompt={p} members={overview.members}
-                  onSaved={(updated) => setOverview({ ...overview, prompts: overview.prompts.map((x) => x.id === updated.id ? updated : x) })} />}
+                  onSaved={applyPrompt} />}
                 <ModerationActions
                   kind="prompt"
                   status={p.status}

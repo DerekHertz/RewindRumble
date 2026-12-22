@@ -546,6 +546,41 @@ describe("D-35 prompt actions", () => {
     expect(gm.updateFeudBoard).not.toHaveBeenCalled();
   });
 
+  it("keeps Blind Box enabled when an earlier prompt edit completes", async () => {
+    let overview = { prompts: [prompt, { ...prompt, id: "other", answerText: "Hiking" }], media: [], members: [],
+      blindBoxMode: false } as unknown as GmStudioOverview;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const api = { gm: {
+      moderatePrompt: async (_id: string, patch: { answerText: string }) => {
+        await pending;
+        return { ...prompt, answerText: patch.answerText };
+      },
+      updateSettings: async () => ({ ...overview, blindBoxMode: true }),
+    } } as unknown as ApiClient;
+    const setOverview = (next: GmStudioOverview | ((prev: GmStudioOverview) => GmStudioOverview)) => {
+      overview = typeof next === "function" ? next(overview) : next;
+    };
+    const s = screen(() => {
+      const panel = ModerationPanel({ overview, api, setOverview, refresh: vi.fn() });
+      const tools = elements(panel).find((e) => e.type === PromptTools);
+      return <>{panel}{tools && PromptTools(tools.props as unknown as Parameters<typeof PromptTools>[0])}</>;
+    });
+    await s.click("Prompt Answers");
+    await s.click("✏️ Edit");
+    const answer = s.draw().find((e) => e.type === "textarea" && e.props.value === "Camping")!;
+    (answer.props.onChange as (e: unknown) => void)({ target: { value: "Cabin" } });
+    await s.click("Save");
+    const toggle = s.draw().find((e) => e.props.role === "switch")!;
+    await (toggle.props.onClick as () => Promise<void>)();
+    expect(s.text()).not.toContain("Hiking");
+    release();
+    await s.settle();
+    expect(overview.prompts[0].answerText).toBe("Cabin");
+    expect(overview.blindBoxMode).toBe(true);
+    expect(s.text()).not.toContain("Hiking");
+  });
+
   it("adds an answer while preserving the existing board total", async () => {
     const { s, gm } = mountTools();
     await s.click("Send to Family Feud");
