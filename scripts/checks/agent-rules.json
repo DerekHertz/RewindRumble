@@ -1,5 +1,6 @@
 {
   "rules": {
+    "cap-sync": { "enforcer": ["scripts/checks/rules/cap-sync.mjs"] },
     "late-attribution": { "enforcer": ["scripts/checks/rules/late-attribution.mjs"] },
     "lock-registry": { "enforcer": ["scripts/checks/rules/lock-registry.mjs"] },
     "versioned-commands": { "enforcer": ["scripts/checks/rules/versioned-commands.mjs", "script:typecheck"] },

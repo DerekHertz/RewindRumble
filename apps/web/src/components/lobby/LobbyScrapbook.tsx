@@ -53,7 +53,7 @@ export function LobbyScrapbook({ photos }: { photos: ScrapbookPhoto[] }) {
   if (!photo) return null;
   const date = photoMonth(photo.happenedAt);
   return (
-    <figure className="rr-scrapbook">
+    <figure className="rr-scrapbook" data-testid="tv-scrapbook">
       <img key={photo.id} src={photo.url} alt="" />
       {date && <time dateTime={photo.happenedAt}>{date}</time>}
       <figcaption>{photo.caption}</figcaption>

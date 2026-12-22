@@ -829,9 +829,9 @@ export const HOT_SEAT_PHASE_BLURB: Record<HotSeatPhase, string> = {
 export const MAX_ENDING_CHARS = 100;
 
 /** The draft clipped to the server cap counted in code points (an emoji is one character, as on the server). */
-export function clipEnding(raw: string): string {
+export function clipEnding(raw: string, limit = MAX_ENDING_CHARS): string {
   const chars = Array.from(raw);
-  return chars.length > MAX_ENDING_CHARS ? chars.slice(0, MAX_ENDING_CHARS).join("") : raw;
+  return chars.length > limit ? chars.slice(0, limit).join("") : raw;
 }
 
 /** The friendly phone notice for a refused ending or vote. `null` for other codes. */
@@ -875,7 +875,7 @@ export function shrinkSentenceFit(fit: number): number {
 
 /** `null` when the ending is empty after trimming; clipped to the server cap otherwise. */
 export function sentenceSubmit(roundId: string, raw: string, maxChars = MAX_ENDING_CHARS): Extract<ShowRoomClientMessage, { type: "show-sentence-submit" }> | null {
-  const text = Array.from(raw.trim()).slice(0, maxChars).join("");
+  const text = clipEnding(raw.trim(), maxChars);
   return text ? { type: "show-sentence-submit", roundId, text } : null;
 }
 

@@ -496,6 +496,12 @@ async fn gm_device_controls(base: &Baseline, local: &Ctx) -> Vec<String> {
     let mut fails = Vec::new();
     let tablet = Ctx { name: "gm/lan-tablet", gm_listener: true, peer: "192.168.1.60:41000", headers: vec![("host", "192.168.1.10:3001"), ("origin", "http://192.168.1.10:3001")] };
     let w = seeded_world(base).await;
+    let before = snapshot(&w).await;
+    let (method, path, body) = routes(&w).into_iter().find(|(_, path, _)| path.ends_with("/answers")).expect("Feud append route");
+    let (status, _) = send(w.gm.clone(), build(&method, &path, &body, &tablet).unwrap()).await;
+    if status != 403 || snapshot(&w).await != before {
+        fails.push(format!("unpaired Wi-Fi {method} {path} returned {status}; expected 403 and unchanged boards"));
+    }
     for (path, needs) in [("/api/gm/overview", w.fx(Who::A).token.clone()), ("/api/gm/room-code", w.state.join.code()), ("/gm", PAGE_MARKER.to_string()), ("/gm/studio", PAGE_MARKER.to_string())] {
         let (s, body) = send(w.gm.clone(), with_cookies(build(&Method::GET, path, &BodyKind::None, &tablet).unwrap(), &w.gm_cookie)).await;
         if s != 200 || !body.windows(needs.len()).any(|x| x == needs.as_bytes()) {
@@ -752,6 +758,9 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
                         }
                         // Dual-port isolation: the canonical GM path is not even
                         // mounted on the submit listener (404, never 403/405/413).
+                        if ctx.gm_listener && vi == 0 && canonical.ends_with("/answers") && s != 403 {
+                            why.push("canonical Feud append was not refused with 403");
+                        }
                         if !ctx.gm_listener && vi == 0 && s != 404 {
                             why.push(if coded { "mounted on the guest listener for a right join code (expected 404)" } else { "mounted on the submit listener (expected 404)" });
                         }

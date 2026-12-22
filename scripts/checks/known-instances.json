@@ -86,8 +86,6 @@
       ".claude/skills/verify-rewind-rumble/scripts/journeys/show.mjs | swallowed-wait | ).catch(() => null);": 1,
       ".claude/skills/verify-rewind-rumble/scripts/journeys/show.mjs | swallowed-wait | }, { what: \"every vote but Grandma's\", timeout: 15_000 }).catch(() => showOf(s));": 1,
       ".claude/skills/verify-rewind-rumble/scripts/journeys/show.mjs | swallowed-wait | }, { what: \"livePicks for the whole crowd\", timeout: 10_000 }).catch(() => null);": 1,
-      ".claude/skills/verify-rewind-rumble/scripts/journeys/show.mjs | swallowed-wait | }, { what: \"the all-in beat opens the vote\", timeout: 15_000 }).catch(() => null);": 1,
-      ".claude/skills/verify-rewind-rumble/scripts/journeys/show.mjs | swallowed-wait | await b.first().waitFor({ timeout: 10_000 }).catch(() => null);": 1,
       ".claude/skills/verify-rewind-rumble/scripts/journeys/show.mjs | swallowed-wait | await tv.getByTestId(\"tv-photo\").waitFor({ timeout: 3_000 }).catch(() => null);": 1,
       ".claude/skills/verify-rewind-rumble/scripts/journeys/show.mjs | swallowed-wait | await tv.getByTestId(\"tv-photo\").waitFor({ timeout: 5_000 }).catch(() => null);": 1,
       ".claude/skills/verify-rewind-rumble/scripts/journeys/show.mjs | swallowed-wait | await tv.locator('[data-testid=\"tv-soundbar\"][data-music-mood=\"none\"]').waitFor({ timeout: 5_000 }).catch(() => null);": 1,

@@ -319,6 +319,16 @@ describe("PR #161 review", () => {
     expect(sentenceRefusalNotice("stale_round")).toBeNull();
   });
 
+  it("keeps 140 emoji in a Freeze Frame prediction without a UTF-16 browser limit", () => {
+    const show = openShow({ ...writing, maxChars: 140 });
+    const html = play({ ...show, prompt: { ...SENTENCE_PROMPT, kind: "freeze_frame" } } as HotSeatShow, "m-derek");
+    expect(html).toContain("What happens next?");
+    expect(html).not.toMatch(/maxlength/i);
+    const full = "\u{1f602}".repeat(140);
+    expect(clipEnding(full + "x", 140)).toBe(full);
+    expect(sentenceSubmit("r", full, 140)?.text).toBe(full);
+  });
+
   it("an ending counts emoji as one character each, like the server's 100", () => {
     expect(Array.from(clipEnding("😂".repeat(120)))).toHaveLength(MAX_ENDING_CHARS);
     expect(clipEnding("😂".repeat(60))).toBe("😂".repeat(60));

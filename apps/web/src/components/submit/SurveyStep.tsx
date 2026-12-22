@@ -17,6 +17,10 @@ import type { SpiceLevel, SubmitSessionResponse, SurveyAnswer, SurveyQuestion, U
 import { friendlyError, type SubmitApi } from "../../api/client";
 import { MAX_OPEN_ANSWER_CHARS, MAX_SURVEY_TEXT_CHARS, SURVEY_KIND_META } from "../../lib/survey";
 
+export function clipOpenAnswer(value: string) {
+  return Array.from(value).slice(0, MAX_OPEN_ANSWER_CHARS).join("");
+}
+
 const ACCENT: Record<SurveyQuestion["kind"], ArcadeVariant> = {
   wyr: "sky",
   scenario: "lavender",
@@ -235,8 +239,8 @@ function SurveyCard({
           e.preventDefault();
           if (!saving && customDirty && custom.trim()) void save({ customAnswer: custom.trim(), note: null }, true);
         }}>
-          <input className="rr-input" maxLength={MAX_OPEN_ANSWER_CHARS} aria-label="Your answer"
-            value={custom} disabled={saving} onChange={(e) => setCustom(e.target.value)} />
+          <input className="rr-input" aria-label="Your answer"
+            value={custom} disabled={saving} onChange={(e) => setCustom(clipOpenAnswer(e.target.value))} />
           <small>{[...custom].length} / {MAX_OPEN_ANSWER_CHARS}</small>
           <ArcadeButton type="submit" variant="sunbeam" size="lg" fullWidth disabled={saving || !customDirty || !custom.trim()}>
             {answer && !customDirty ? "✓ Saved" : "Save answer ✨"}

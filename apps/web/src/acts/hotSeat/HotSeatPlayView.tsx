@@ -409,8 +409,8 @@ export function SentencePlay({
             {prompt.kind === "freeze_frame" ? "What happens next?" : written ? "Your ending (you can still change it)" : "✍️ Type your funniest ending"}
           </label>
           {prompt.kind === "freeze_frame" ? (
-            <input id="rr-hsp-fs-text" className="rr-hsp-textarea" maxLength={limit} value={draft}
-              aria-describedby="rr-hsp-fs-count" onChange={(e) => setDraft(e.target.value)} />
+            <input id="rr-hsp-fs-text" className="rr-hsp-textarea" value={draft}
+              aria-describedby="rr-hsp-fs-count" onChange={(e) => setDraft(clipEnding(e.target.value, limit))} />
           ) : <textarea
             id="rr-hsp-fs-text"
             className="rr-hsp-textarea"
@@ -418,7 +418,7 @@ export function SentencePlay({
             rows={simpleMode ? 3 : 2}
             placeholder="…and that's why I'm banned from Costco"
             aria-describedby="rr-hsp-fs-count"
-            onChange={(e) => setDraft(clipEnding(e.target.value))}
+            onChange={(e) => setDraft(clipEnding(e.target.value, limit))}
           />}
           <span id="rr-hsp-fs-count" className="rr-hsp-fs-count" data-testid="hotseat-sentence-count">
             {Array.from(draft).length} / {limit}

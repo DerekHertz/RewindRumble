@@ -1,5 +1,28 @@
 # Merge approval
 
+## Local pre-flight
+
+Run these from the checkout root after committing and before starting the gate.
+Use the same staleness script as the gate. This checkout currently uses the
+shared template. The PowerShell pre-flight also checks the working tree.
+Pass `-Pr <number>` to the PowerShell script if the `prune-note:` appears
+only in the PR body.
+
+```powershell
+if (Test-Path -LiteralPath scripts/test-staleness.mjs) {
+    node scripts/test-staleness.mjs --base origin/master
+} else {
+    node "$HOME/.claude/skills/chief-of-staff/templates/test-staleness.mjs" --root . --base origin/master
+}
+if ($LASTEXITCODE) { throw "Staleness check failed" }
+& F:\agents\scripts\pre-gate-check.ps1 -Repo (Get-Location).Path
+```
+
+<!-- rr-rule cap-sync -->
+Run `pnpm check:rules` to compare the GM panels and verification journeys
+with the Rust show caps. A changed cap needs matching display and journey
+expectations. These checks do not issue a merge receipt.
+
 <!-- rr-rule merge-receipt -->
 
 Before merging, obtain a current passing receipt with `pnpm merge-gate <target>`.
