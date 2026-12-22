@@ -192,9 +192,13 @@ export default async function survey(s) {
       await steps().getByRole("button", { name: PILL }).click();
       const c = card(13, 13);
       const input = c.getByRole("textbox", { name: "Your answer", exact: true });
+      proof.check("open question has exactly one textbox", await c.getByRole("textbox").count() === 1);
+      const full = "a".repeat(138) + "😀😀";
+      await input.fill(full + "😀");
+      proof.check("open answer keeps exactly 140 code points including both emoji", await input.inputValue() === full);
+      proof.check("open answer counter shows 140 / 140", await c.getByText("140 / 140", { exact: true }).isVisible());
       const answer = "The runaway pumpkin";
       await input.fill(answer);
-      proof.check("one textbox with a 140 character limit", await c.getByRole("textbox").count() === 1 && await input.getAttribute("maxlength") === "140");
       await input.press("Enter");
       await savedIn(c);
       proof.check("open response saved without a note", mine(q.id)?.customAnswer === answer && mine(q.id)?.note === null);

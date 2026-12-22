@@ -147,8 +147,8 @@ export default async function submitPortal(s) {
         const promptText = "What did Pat forget on the road trip?";
         const answerText = "The road map";
         await card.getByRole("button", { name: /Edit$/ }).click();
-        await card.getByLabel("Prompt", { exact: true }).fill(promptText);
-        await card.getByLabel("Answer", { exact: true }).fill(answerText);
+        await card.getByRole("textbox", { name: "Prompt", exact: true }).fill(promptText);
+        await card.getByRole("textbox", { name: "Answer", exact: true }).fill(answerText);
         await card.getByRole("button", { name: "Save", exact: true }).click();
         await card.locator(".rr-quote").filter({ hasText: answerText }).waitFor();
         const [routed] = await Promise.all([
