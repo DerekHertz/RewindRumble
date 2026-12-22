@@ -984,10 +984,13 @@ mod tests {
             assert!(body.contains("submit-only"), "{body}");
 
             // Two-port isolation: GM API is absent from the submit listener.
-            for p in ["/api/gm/overview", "/api/gm/state", "/api/gm/health", "/api/room/info"] {
+            for p in ["/api/gm/overview", "/api/gm/state", "/api/gm/health", "/api/room/scrapbook"] {
                 let (st, _) = get(submit_addr, p).await;
                 assert_eq!(st, 404, "{p} must 404 on submit listener");
             }
+            // Room info is mounted for guests, but requires a valid join code.
+            let (st, _) = get(submit_addr, "/api/room/info").await;
+            assert_eq!(st, 403, "room info must refuse guests without a join code");
             let (st, body) = get(gm_addr, "/api/gm/overview").await;
             assert_eq!(st, 200, "GM overview reachable on GM listener: {body}");
 

@@ -1378,7 +1378,7 @@ export default async function show(s) {
       const voting = await until(async () => {
         const x = await showOf(s);
         return x.sentence?.stage === "voting" ? x : null;
-      }, { what: "the all-in beat opens the vote", timeout: 15_000 }).catch(() => null);
+      }, { what: "the all-in beat opens the vote", timeout: 15_000 });
       proof.check(
         `server: all ${CROWD} endings in → the vote opens by itself (no GM show-next), one entry per writer, anonymous`,
         !!voting && voting.sentence.entries.length === CROWD && voting.sentence.entries.every((e) => !e.seatId && !e.name && e.votes === undefined && !e.crowned) && !sentTypes.gm.slice(gmBefore).includes("show-next"),
@@ -1398,7 +1398,7 @@ export default async function show(s) {
       const own = {};
       for (const [p, seat] of [[simple, SIMPLE_SEAT], [full, FULL_SEAT]]) {
         const b = p.locator('[data-testid="hotseat-sentence-ballot"] button[data-own]');
-        await b.first().waitFor({ timeout: 10_000 }).catch(() => null);
+        await b.first().waitFor({ timeout: 10_000 });
         own[seat.id] = { count: await b.count(), text: (await b.first().innerText().catch(() => "")).trim(), disabled: await b.first().isDisabled().catch(() => null) };
       }
       proof.check(

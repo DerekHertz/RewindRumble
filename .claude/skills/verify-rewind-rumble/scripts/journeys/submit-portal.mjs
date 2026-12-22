@@ -1,7 +1,7 @@
 // Journey: blind-drop pre-submission portal (/submit?invite=<token> on the SUBMIT port).
 import fs from "node:fs";
 import path from "node:path";
-import { EXIF_MARKER, Proof, http, openBrowser, overview, pickFile, readDataJson, renderImage, setupMember, submitUrl, withExif } from "../lib.mjs";
+import { EXIF_MARKER, Proof, gmUrl, http, openBrowser, overview, pickFile, readDataJson, renderImage, setupMember, submitUrl, withExif } from "../lib.mjs";
 
 const CAPTION = "rr-verify pumpkin showdown";
 const TRIVIA = "Which beach was this?";
@@ -112,6 +112,103 @@ export default async function submitPortal(s) {
       await page.getByRole("navigation", { name: "Steps" }).getByRole("button", { name: /Drop Photos & Videos/ }).click();
       await page.getByRole("region", { name: /My Drops/ }).getByRole("img", { name: CAPTION }).waitFor();
       proof.check("drop is still listed after reopening the same link", true);
+    });
+
+    await proof.step("D-35: edit the submitted prompt, route it to Hot Seat and promote two answers", async () => {
+      const original = (await overview(s)).prompts.find((p) => p.memberId === me.member.id && p.answerText === QUOTE);
+      if (!original) throw new Error("Missing Pat's pending quote");
+      const openPrompt = async (studio, inspectPhoto) => {
+        await studio.goto(gmUrl(s, "/gm/studio"));
+        await studio.getByRole("button", { name: /Moderation/ }).click();
+        if (inspectPhoto) {
+          const photo = studio.locator(".rr-mod-card").filter({ has: studio.locator(`img[src*="/media/${item.id}/file"]`) });
+          await checkRoutes(photo, "photo", ["unassigned", "receipts", "jeopardy", "scrapbook"]);
+        }
+        await studio.getByRole("button", { name: /Prompt Answers/ }).click();
+        const card = studio.locator(".rr-mod-card").filter({ hasText: original.memberName });
+        await card.waitFor();
+        if (await studio.getByRole("switch", { name: "Blind Box Mode" }).getAttribute("aria-checked") === "true") {
+          await card.getByRole("button", { name: /Peek/ }).click();
+        }
+        return card;
+      };
+      const checkRoutes = async (card, kind, expected) => {
+        const select = card.getByLabel("Assign act");
+        await select.waitFor();
+        const options = await select.locator("option").evaluateAll((nodes) => nodes.map((o) => ({ id: o.value, text: o.textContent })));
+        proof.check(`${kind} offers only its act routes, without Switchboard or Awards`,
+          options.length === expected.length && expected.every((id) => options.some((o) => o.id === id)) &&
+          options.every((o) => !/switchboard|awards/i.test(o.text)), options);
+        return select;
+      };
+      try {
+        const card = await openPrompt(page, true);
+        const route = await checkRoutes(card, "prompt", ["unassigned", "receipts", "hot-seat", "jeopardy"]);
+        const promptText = "What did Pat forget on the road trip?";
+        const answerText = "The road map";
+        await card.getByRole("button", { name: /Edit$/ }).click();
+        await card.getByLabel("Prompt", { exact: true }).fill(promptText);
+        await card.getByLabel("Answer", { exact: true }).fill(answerText);
+        await card.getByRole("button", { name: "Save", exact: true }).click();
+        await card.locator(".rr-quote").filter({ hasText: answerText }).waitFor();
+        const [routed] = await Promise.all([
+          page.waitForResponse((r) => r.url() === gmUrl(s, "/api/gm/prompts/" + original.id) && r.request().method() === "PATCH"),
+          route.selectOption("hot-seat"),
+        ]);
+        proof.check("GM saved the assignment", routed.ok(), routed.status());
+        await card.locator('select[aria-label="Assign act"] option[value="hot-seat"]:checked').waitFor({ state: "attached" });
+        const saved = (await overview(s)).prompts.find((p) => p.id === original.id);
+        proof.check("GM overview persists both inline edits and the Hot Seat assignment",
+          saved?.assignedAct === "hot-seat" && saved.promptText === promptText && saved.answerText === answerText);
+        await proof.capture("moderation-hot-seat", card);
+
+        const url = gmUrl(s, "/api/gm/feud-boards");
+        const title = "Road trip essentials " + stamp;
+        const answers = [{ label: "Snacks", points: 60 }, { label: "Water", points: 30 }, { label: "Music", points: 10 }];
+        const created = await http(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ prompt: title, answers }) });
+        const board = created.json?.boards?.find((b) => b.prompt === title);
+        if (!board) throw new Error("Could not seed an appendable Feud board, HTTP " + created.status);
+        const second = await page.context().newPage();
+        try {
+          // Both editors start from the same three answers. A whole-board PUT would lose one addition.
+          const otherCard = await openPrompt(second, false);
+          const additions = [answerText, "The spare tire"];
+          const editors = [card, otherCard];
+          for (const [i, editor] of editors.entries()) {
+            await editor.getByRole("button", { name: /Send to Family Feud/ }).click();
+            await editor.getByRole("button", { name: "Add to existing board" }).click();
+            await editor.locator(".rr-prompt-tools select").selectOption(board.id);
+            const added = editor.getByLabel("Answer 4", { exact: true });
+            proof.check("Promotion starts from the edited answer", await added.inputValue() === answerText);
+            if (i === 1) await added.fill(additions[i]);
+          }
+          const endpoint = url + "/" + board.id + "/answers";
+          await Promise.all(editors.map(async (editor, i) => {
+            const [response] = await Promise.all([
+              editor.page().waitForResponse((r) => r.url() === endpoint && r.request().method() === "POST"),
+              editor.getByRole("button", { name: "Save", exact: true }).click(),
+            ]);
+            const body = response.request().postDataJSON();
+            proof.check("Promotion posts one answer to the append route", response.ok() && body.label === additions[i] && body.points === 1 && !("answers" in body));
+            await editor.getByText(/Added to Family Feud/).waitFor();
+          }));
+          const rows = (await http(url)).json?.boards?.find((b) => b.id === board.id)?.answers ?? [];
+          proof.check("Both promotions survive alongside all original answers and total 100 points",
+            rows.length === 5 && [...answers.map((a) => a.label), ...additions].every((label) => rows.some((r) => r.label === label)) &&
+            rows.reduce((total, r) => total + r.points, 0) === 100, rows);
+        } finally {
+          await second.close();
+          const removed = await http(url + "/" + board.id, { method: "DELETE" });
+          proof.check("Removed the temporary board before later journeys", removed.status === 200);
+        }
+      } finally {
+        // A pending Hot Seat quote is playable. Restore the original deck for the show journey.
+        const { promptText, answerText, assignedAct } = original;
+        const restored = await http(gmUrl(s, "/api/gm/prompts/" + original.id), {
+          method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ promptText, answerText, assignedAct }),
+        });
+        proof.check("Restored the submitted quote and route", restored.status === 200 && restored.json?.assignedAct === assignedAct);
+      }
     });
   } finally {
     await close();

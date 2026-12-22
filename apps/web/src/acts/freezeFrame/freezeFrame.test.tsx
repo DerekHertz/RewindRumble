@@ -1,3 +1,4 @@
+import { clipEnding } from "../hotSeat/model";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PlayActProps, TvActProps } from "../types";
@@ -64,7 +65,10 @@ describe("Freeze Frame phone view", () => {
     for (const simple of [true, false]) {
       const html = phone(simple);
       expect(html).toContain(`data-simple="${simple}"`);
-      expect(html).toMatch(/<input[^>]*maxLength="140"/i);
+      expect(html).toMatch(/<input[^>]*id="rr-hsp-fs-text"/);
+      expect(html).not.toMatch(/<input[^>]*maxLength/i);
+      const full = "\u{1f602}".repeat(140);
+      expect(clipEnding(full + "!", 140)).toBe(full);
       expect(html).not.toContain("rr-choices__cell");
       expect(html).toContain("0 / 140");
     }

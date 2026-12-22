@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { SurveyAnswer, UpsertSurveyAnswerRequest } from "@rewind-rumble/protocol";
-import { applySavedAnswer, notePick } from "./SurveyStep";
+import { applySavedAnswer, notePick, clipOpenAnswer } from "./SurveyStep";
+
+it("clips an open survey answer at 140 Unicode code points, preserving whole emoji", () => {
+  const full = "a" + "\u{1f680}".repeat(139);
+  expect(clipOpenAnswer(full)).toBe(full);
+  expect(clipOpenAnswer(full + "extra")).toBe(full);
+});
 
 // Fictional Demo Family only.
 const vote = (target: string, note: string | null = null): SurveyAnswer => ({

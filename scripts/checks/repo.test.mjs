@@ -76,7 +76,7 @@ test('engine: a new instance fails with file:line, rule, the fix and the rr-allo
 test('every rule names the rr-allow escape in its failure', () => {
   for (const rule of RULES) {
     const fake = { ...rule, scan: (files) => files.slice(0, 1).map((f) => ({ key: f.path, path: f.path, line: 1, message: 'x' })) };
-    const p = runRules([fake], fixtureTree({ 'crates/server/src/a.rs': 'x\n', '.claude/skills/verify-rewind-rumble/scripts/journeys/a.mjs': 'x\n', 'packages/protocol/src/a.ts': 'x\n' }), {}).problems;
+    const p = runRules([fake], fixtureTree({ 'crates/server/src/show.rs': 'x\n', '.claude/skills/verify-rewind-rumble/scripts/journeys/a.mjs': 'x\n', 'packages/protocol/src/a.ts': 'x\n' }), {}).problems;
     assert.ok(p.length > 0, rule.id);
     assert.match(p[0], new RegExp(`rr-allow\\(${rule.id}\\): <why this one is safe> \\(expires YYYY-MM-DD\\)`), rule.id);
   }

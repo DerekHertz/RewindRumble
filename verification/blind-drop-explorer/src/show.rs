@@ -944,8 +944,9 @@ struct Run {
     /// DER-77 (SH15): board visits whose author buzzed while alone in the
     /// room (the explorer saw one connected seat before that buzz).
     solo_author_rounds: BTreeSet<String>,
-    /// SH17: the all-in beat on screen (round id, stage) and the explorer
-    /// clock when it was armed.
+    /// SH17: voting starts before the final vote arms the beat.
+    voting_since: Option<i64>,
+    /// Round, stage and expected deadline on the explorer clock.
     sentence_armed: Option<(String, SentenceStage, i64)>,
     /// SH17 (PR #161): the seats the open Finish the Sentence round has seen
     /// connected while its all-in beat was unarmed (round id, seats). Once the
@@ -1261,6 +1262,18 @@ fn sentence_reveal_error(before: &SentenceHostBoard, pa: &SentencePublicState, r
         return Some(format!("the reveal paid {:?} (alreadyScored {}) but the tally {:?} owes {want:?} (replay {replay})", rd.points, rd.already_scored, before.entries));
     }
     None
+}
+
+/// Independent TV layout budget (code points, including supplementary characters).
+fn pages_shown_at(ballot: &SentencePublicState, since: i64) -> Option<i64> {
+    let size = match ballot.entries.iter().map(|e| e.text.chars().count()).max()? {
+        0..=12 => 12,
+        13..=30 => 8,
+        31..=60 => 4,
+        _ => 3,
+    };
+    let pages = ballot.entries.len().div_ceil(size);
+    (pages > 1).then(|| since + pages as i64 * 7_000)
 }
 
 /// SH10/SH17: a tick ending Finish the Sentence's all-in beat moves the
@@ -3616,6 +3629,9 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
         if round_of(before) == round_of(&after) && after.view.step().is_reveal() {
             let key = format!("sentence:{}", after.view.quiz().and_then(|q| q.prompt.as_ref()).map_or("", |p| p.title.as_str()));
             let replay = r.scored_rounds.contains(&key);
+            if after.view.quiz().and_then(|q| q.prompt.as_ref()).is_some_and(|p| p.kind == RoundKind::OpenWall) && op.ticks() {
+                tally(&WALL_AUTO_REVEALS);
+            }
             tally(if replay { &SENTENCE_REPLAYS } else { &SENTENCE_REVEALS });
             match after.view.quiz().and_then(|q| q.reveal_data.as_ref()) {
                 Some(rd) => {
@@ -3628,16 +3644,27 @@ async fn check(state: &AppState, r: &mut Run, op: SOp, b: &Before) -> Vec<(&'sta
             r.scored_rounds.insert(key);
         }
     }
-    // SH17: a due all-in beat always fires (the explorer's clock vs. when it was armed).
-    let beat = sentence_of(&after).filter(|s| s.all_in && after.view.step().is_open()).and_then(|s| Some((round_of(&after)?, s.stage)));
-    match (&beat, &r.sentence_armed) {
-        (Some((rid, st)), Some((arid, ast, at))) if rid == arid && st == ast => {
-            if op.ticks() && r.clock - at >= TimerConfig::default().all_in_delay_ms as i64 {
-                v.push(("SH17", format!("the all-in beat armed at {at} was still up at {} ({st:?})", r.clock)));
-            }
+    // Check both boundaries, even when an early tick has already cleared the beat.
+    let ballot = sentence_of(&after).filter(|_| after.view.step().is_open());
+    let beat = ballot.filter(|s| s.all_in).and_then(|s| Some((round_of(&after)?, s.stage)));
+    let same = matches!((&beat, &r.sentence_armed),
+        (Some((id, stage)), Some((old, prev, _))) if id == old && stage == prev);
+    if let Some((_, stage, due)) = &r.sentence_armed {
+        if op.ticks() && same != (r.clock < *due) {
+            v.push(("SH17", format!("{stage:?} beat due {due}, clock {}, still armed={same}", r.clock)));
         }
-        (Some((rid, st)), _) => r.sentence_armed = Some((rid.clone(), *st, r.clock)),
-        (None, _) => r.sentence_armed = None,
+    }
+    if !ballot.is_some_and(|s| s.stage == SentenceStage::Voting) {
+        r.voting_since = None;
+    } else if round_of(before) != round_of(&after) || r.voting_since.is_none() {
+        r.voting_since = Some(r.clock);
+    }
+    if !same {
+        r.sentence_armed = beat.map(|(id, stage)| {
+            let due = r.clock + TimerConfig::default().all_in_delay_ms as i64;
+            let pages = r.voting_since.and_then(|start| pages_shown_at(ballot.unwrap(), start));
+            (id, stage, pages.map_or(due, |at| at.max(due)))
+        });
     }
     if let (Some(_), Some(va)) = (board_of(before).filter(|_| before.view.step().is_open()), board_of(&after)) {
         tally(&BOARD_OPEN);
@@ -4137,6 +4164,7 @@ async fn fresh(world: &World) -> Run {
         seated: BTreeSet::new(),
         expired: BTreeSet::new(),
         solo_author_rounds: BTreeSet::new(),
+        voting_since: None,
         sentence_armed: None,
         sentence_seen: None,
     };
@@ -4333,6 +4361,13 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
                     .collect(),
             }
         }
+        // Four long pre-show answers need two pages. Vote a second into the
+        // ballot so a deadline measured from the final vote would be late.
+        _ if wall_deck(i) => vec![
+            SOp::Jump(ShowPhase::Act3HotSeat), SOp::JumpRound(WALL_ROUND.load(Ordering::Relaxed)),
+            SOp::Tick(1_000), SOp::SentenceSelfVote(0), SOp::SentenceVote(0), SOp::SentenceVote(1),
+            SOp::Tick(12_999), SOp::Tick(1),
+        ],
         _ => vec![],
     };
     let mut x = (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ 0xd1b5_4a32_d192_ed03;
@@ -4349,6 +4384,34 @@ pub struct ShowFound {
     pub idx: usize,
     pub violation: Violation,
     pub trace: Vec<String>,
+}
+
+fn wall_deck(i: usize) -> bool {
+    i % 32 == 7
+}
+
+static WALL_ROUND: AtomicUsize = AtomicUsize::new(0);
+static WALL_AUTO_REVEALS: AtomicUsize = AtomicUsize::new(0);
+
+fn wall_world(base: &Baseline) -> World {
+    use rewind_rumble_server::model::{SurveyAnswer, SurveyQuestion, SurveyQuestionKind};
+    let w = new_world(base);
+    let mut store = w.state.store.try_lock().unwrap();
+    store.survey_questions = vec![SurveyQuestion {
+        id: "wall".into(), kind: SurveyQuestionKind::Open, prompt: "Best line?".into(), choices: vec![], allow_custom_answer: false,
+    }];
+    for name in ["Cora", "Dee"] {
+        let mut member = store.members[0].clone();
+        member.id = name.into();
+        member.name = name.into();
+        store.members.push(member);
+    }
+    store.survey_answers = store.members.iter().map(|m| SurveyAnswer {
+        question_id: "wall".into(), member_id: m.id.clone(), member_name: m.name.clone(), selected_choice: None,
+        custom_answer: Some(format!("{} {}", m.name, "W".repeat(70))), target_member_id: None, note: None, updated_at: "x".into(),
+    }).collect();
+    drop(store);
+    w
 }
 
 fn new_world(base: &Baseline) -> World {
@@ -4598,7 +4661,7 @@ pub fn coverage() -> String {
         n(&DECOY_TAPS),
         n(&LATE_SEATS),
     ) + &format!(
-        "; DER-79: {} endings landed, {} votes landed, {} self-votes refused, {} all-in beats, {} sentence reveals ({} replays), {} entry notices delivered; PR #161: {} rewritten endings / changed votes, {} mid-beat spectators, {} spectator submits/votes refused, {} armed beats with no player connected",
+        "; DER-79: {} endings landed, {} votes landed, {} self-votes refused, {} all-in beats, {} sentence reveals ({} replays), {} entry notices delivered; PR #161: {} rewritten endings / changed votes, {} mid-beat spectators, {} spectator submits/votes refused, {} armed beats with no player connected, {} open wall auto-reveals",
         n(&SENTENCE_SUBMITS),
         n(&SENTENCE_VOTES),
         n(&SENTENCE_SELF_REFUSED),
@@ -4610,6 +4673,7 @@ pub fn coverage() -> String {
         n(&SENTENCE_SPECTATORS),
         n(&SENTENCE_SPECTATOR_REFUSED),
         n(&SENTENCE_EMPTY_BEATS),
+        n(&WALL_AUTO_REVEALS),
     ) + &format!(
         "; PR #164: {} board reveals paid across a roster change, {} control changes over a pot, {} pots paid with the buzzer re-opened, {} split pots, {} expired earners replaced",
         n(&CHURNED_PAYOUTS),
@@ -4625,6 +4689,8 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
     {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let world = new_world(base);
+        let walls = rt.block_on(act3_layout(&wall_world(base)));
+        WALL_ROUND.store(walls.iter().position(|(k, _)| *k == RoundKind::OpenWall).expect("open wall"), Ordering::SeqCst);
         let layout = rt.block_on(act3_layout(&world));
         JEOPARDY_ROUND.store(layout.iter().position(|(k, _)| *k == RoundKind::PersonalJeopardy).unwrap_or(usize::MAX), Ordering::SeqCst);
         let _ = ACT3.set(layout);
@@ -4640,6 +4706,7 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
             s.spawn(move || {
                 let mut rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
                 let mut world = new_world(base);
+                let mut wall = wall_world(base);
                 if t == 0 {
                     if let Err(message) = rt.block_on(scrapbook_control(&new_world(base))) {
                         self_fail.lock().unwrap().push(message);
@@ -4659,8 +4726,13 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
                         break;
                     }
                     let ops = sequence(i, len);
-                    rt.block_on(set_deck(&world, feud_deck(i)));
-                    let out = std::panic::catch_unwind(AssertUnwindSafe(|| rt.block_on(scenario(&world, &ops))));
+                    let world = if wall_deck(i) {
+                        &mut wall
+                    } else {
+                        rt.block_on(set_deck(&world, feud_deck(i)));
+                        &mut world
+                    };
+                    let out = std::panic::catch_unwind(AssertUnwindSafe(|| rt.block_on(scenario(world, &ops))));
                     match out {
                         Ok(Some((violation, trace))) => found.lock().unwrap().push(ShowFound { idx: i, violation, trace }),
                         Ok(None) => {}
@@ -4673,7 +4745,7 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
                                 trace,
                             });
                             rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-                            world = new_world(base);
+                            *world = if wall_deck(i) { wall_world(base) } else { new_world(base) };
                         }
                     }
                 }
@@ -4752,6 +4824,7 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
         (&SENTENCE_SPECTATORS, 10),
         (&SENTENCE_SPECTATOR_REFUSED, 10),
         (&SENTENCE_EMPTY_BEATS, 10),
+        (&WALL_AUTO_REVEALS, 10),
     ];
     if seqs >= 1_000 && der79.iter().any(|(c, min)| c.load(Ordering::Relaxed) < *min) {
         self_fail.push(format!("SH17 coverage: {}", coverage()));
@@ -5516,9 +5589,10 @@ async fn scrapbook_control(world: &World) -> Result<(), String> {
         state.store.lock().await.media[10].assigned_act = act;
         let id = format!("photo-{number}");
         let path = format!("/api/room/media/{id}/file");
-        for reset in [false, true] {
-            if reset {
-                exec(state, &mut run, SOp::Reset).await;
+        for step in [None, Some(SOp::Reveal), Some(SOp::Jump(ShowPhase::Act2FreezeFrame)), Some(SOp::Reset)] {
+            let reset = matches!(step, Some(SOp::Reset));
+            if let Some(op) = step {
+                exec(state, &mut run, op).await;
             }
             let (status, body) = get("/api/room/scrapbook").await;
             let list: Value = serde_json::from_slice(&body).unwrap_or_default();

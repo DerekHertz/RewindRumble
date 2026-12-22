@@ -442,7 +442,12 @@ it("saves and clears one open answer with no choices or note", async () => {
   });
   const inputs = s.draw().filter((e) => e.type === "input");
   expect(inputs).toHaveLength(1);
-  expect(inputs[0].props).toMatchObject({ "aria-label": "Your answer", maxLength: 140 });
+  expect(inputs[0].props["aria-label"]).toBe("Your answer");
+  expect(inputs[0].props.maxLength).toBeUndefined();
+  const full = "\u{1f680}".repeat(140);
+  (inputs[0].props.onChange as (e: unknown) => void)({ target: { value: full + "extra" } });
+  expect(s.draw().find((e) => e.type === "input")!.props.value).toBe(full);
+  expect(s.text()).toContain("140 / 140");
   expect(s.draw().some((e) => e.type === ChoiceGrid || e.props.className === "rr-survey-note")).toBe(false);
   (inputs[0].props.onChange as (e: unknown) => void)({ target: { value: " pie " } });
   expect(s.text()).toContain("5 / 140");

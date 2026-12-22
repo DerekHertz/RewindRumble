@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import { loadStageGeometry } from "./stage-geometry.mjs";
 import { clearLanes, worldBodies } from "./walker.mjs";
-import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, isHeaded, launchChromium, setupMember, sleep, until, watchGpuContext } from "../lib.mjs";
+import { Proof, checkSceneGpu, decodeQrPng, gmUrl, GpuFailure, guardGpu, http, isHeaded, launchChromium, renderImage, setupMember, sleep, submitUrl, until, watchGpuContext } from "../lib.mjs";
 
 const TV_VIEWPORT = { width: 1280, height: 720 };
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
@@ -934,6 +934,59 @@ export default async function lobby(s) {
     await proof.step("/tv kept its hardware WebGL context for the whole run (issue #58)", async () => {
       proof.check("TV: no WebGL context loss on /tv during the run", !gpuWatch.lost, gpuWatch.lost);
       await checkSceneGpu(proof, tv, "TV (end of run)");
+    });
+
+    await proof.step("D-35: lobby scrapbook is anonymous, GM-only and hidden behind the flat QR", async () => {
+      const caption = "Beach day " + stamp;
+      const form = new FormData();
+      form.append("file", new Blob([await renderImage(scratch, "beach", "image/jpeg")], { type: "image/jpeg" }), "beach.jpg");
+      form.append("caption", caption);
+      const upload = await http(submitUrl(s, `/api/submit/${alice.token}/media`), { method: "POST", body: form });
+      const id = upload.json?.id;
+      if (upload.status !== 200 || !id) throw new Error("Scrapbook photo upload failed, HTTP " + upload.status);
+      const media = gmUrl(s, "/api/gm/media/" + id);
+      try {
+        const tag = await http(media, {
+          method: "PATCH", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ assignedAct: "scrapbook", status: "approved" }),
+        });
+        proof.check("GM assigned the photo to Scrapbook", tag.status === 200 && tag.json?.assignedAct === "scrapbook");
+        const path = "/api/room/scrapbook";
+        const list = await http(gmUrl(s, path));
+        const photo = list.json?.photos?.find((p) => p.id === id);
+        proof.check("GM list contains the photo and no member fields", list.status === 200 &&
+          photo?.caption === caption && photo.url === `/api/room/media/${id}/file` && !/"member(Id|Name)"\s*:/.test(list.text));
+        const guest = await http(submitUrl(s, path));
+        proof.check("Guest listener has no scrapbook route", guest.status === 404, guest.status);
+
+        // The reel fetches on entering the lobby. Re-enter through the producer without reloading the TV.
+        const producer = gm.getByTestId("gm-producer");
+        await producer.getByRole("button", { name: /START SHOW/ }).click();
+        await waitTv('[data-show-phase="act1_receipts"]');
+        await tv.getByTestId("act1-stage").waitFor();
+        const reset = producer.locator('[data-pace="reset"]');
+        await reset.click();
+        await reset.getByText("Tap again to reset the show").waitFor();
+        await reset.click();
+        await waitTv('[data-show-phase="lobby"][data-qr-snapped="false"]');
+        const reel = tv.getByTestId("tv-scrapbook");
+        const image = reel.locator(`img[src="/api/room/media/${id}/file"]`);
+        await image.waitFor();
+        await image.evaluate((img) => img.decode());
+        proof.check("TV shows the seeded photo with its caption", await reel.isVisible() && await reel.locator("figcaption").innerText() === caption);
+        await shot(tv, "tv-scrapbook");
+        await gm.getByRole("button", { name: /SNAP QR FLAT/ }).click();
+        await waitTv('[data-qr-snapped="true"]');
+        await reel.waitFor({ state: "hidden" });
+        await waitTv('[data-qr-morph="flat"]');
+        proof.check("Snapped QR hides the reel", await tvAttr("data-qr-snapped") === "true" && await reel.isHidden());
+        await gm.getByRole("button", { name: /RELEASE 3D QR/ }).click();
+        await waitTv('[data-qr-snapped="false"][data-qr-morph="chaos"]');
+        await reel.waitFor();
+      } finally {
+        const removed = await http(media, { method: "DELETE" });
+        proof.check("Removed the temporary scrapbook photo", removed.status === 200 || removed.status === 204);
+      }
     });
 
     await proof.step("no console errors or page errors on any page", async () => {

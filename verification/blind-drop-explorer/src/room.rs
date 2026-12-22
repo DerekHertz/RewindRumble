@@ -85,6 +85,15 @@ pub fn run_guard(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     rt.block_on(async {
         let world = World::new(base, crate::world::limits(base.quota));
+        let photo_id = {
+            use rewind_rumble_server::model::{AssignedAct, MediaKind, SubmissionStatus};
+            let mut store = world.state.store.lock().await;
+            let photo = &mut store.media[0];
+            photo.kind = MediaKind::Photo;
+            photo.status = SubmissionStatus::Approved;
+            photo.assigned_act = AssignedAct::Scrapbook;
+            photo.id.clone()
+        };
         let secrets: Vec<String> = Who::BOTH.iter().map(|w| world.fx(*w).token.clone()).collect();
         let a_name = world.state.store.lock().await.member(&world.fx(Who::A).id).unwrap().name.clone();
         let mut self_fail = Vec::new();
@@ -107,7 +116,9 @@ pub fn run_guard(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
                     self_fail.push(format!("control GET {path} from localhost returned {s}; expected 200 with the roster"));
                 }
             } else if path == "/api/room/scrapbook" {
-                if s != 200 || !text.contains("\"photos\"") || text.contains("memberId") || text.contains("memberName") {
+                let list: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                let present = list["photos"].as_array().is_some_and(|items| items.iter().any(|p| p["id"] == photo_id));
+                if s != 200 || !present || text.contains("memberId") || text.contains("memberName") {
                     self_fail.push(format!("control GET {path} expected a photo list without member fields, got {s}"));
                 }
             } else if FILES.contains(&route) {
@@ -292,6 +303,8 @@ impl ROp {
 /// What the spec says must hold, tracked independently of the engine.
 #[derive(Default)]
 struct Model {
+    // Only disconnects retain a guest. Leave, switching seats and rotation vacate immediately.
+    held_guests: usize,
     live: [bool; CONNS],
     seat: [Option<Seat>; CONNS],
     /// The device key each roster seat was last claimed with (A, B).
@@ -345,6 +358,9 @@ impl Model {
                 }
             }
             ROp::Close(c) => {
+                if self.seat[c] == Some(Seat::Guest) {
+                    self.held_guests += 1;
+                }
                 self.live[c] = false;
                 self.seat[c] = None;
             }
@@ -456,8 +472,9 @@ async fn check(state: &AppState, r: &mut Run, m: &mut Model) -> Vec<(&'static st
     }
     let guest_seats = own.seats.iter().filter(|(id, _)| id.starts_with("guest-")).count();
     let expected_guests = m.seat.iter().filter(|s| **s == Some(Seat::Guest)).count();
-    if guest_seats != expected_guests {
-        v.push(("RM2", format!("{guest_seats} guest seat(s) in the room, expected {expected_guests} (orphaned or lost guest)")));
+    let held = own.seats.iter().filter(|(id, owner)| id.starts_with("guest-") && owner.is_none()).count();
+    if held != m.held_guests || guest_seats != expected_guests + m.held_guests {
+        v.push(("RM2", format!("{guest_seats} guest seats ({held} held), expected {expected_guests} connected plus {} held", m.held_guests)));
     }
     // RM3: live connections are exactly the ones whose socket is still open.
     let live: Vec<usize> = own.conns.iter().filter_map(|(c, _)| conn_of(*c)).collect();
@@ -542,7 +559,7 @@ async fn open_run(world: &World) -> (Run, UnboundedReceiver<Outbound>) {
 /// One fresh scenario on `world` (room state reset, store untouched).
 async fn scenario(world: &World, ops: &[ROp]) -> Option<(Violation, Vec<String>)> {
     let state = &world.state;
-    *state.lobby.state.lock().await = LobbyState::default();
+    *state.lobby.state.lock().await = LobbyState::default().with_manual_clock(0);
     let (mut run, _gm_rx) = open_run(world).await;
     let mut model = Model { live: [true; CONNS], ..Default::default() };
     let mut trace = Vec::new();
@@ -563,6 +580,17 @@ async fn scenario(world: &World, ops: &[ROp]) -> Option<(Violation, Vec<String>)
             model.apply(ROp::Close(i));
             if let Some((prop, detail)) = check(state, &mut run, &mut model).await.into_iter().next() {
                 return Some((Violation { key: format!("{prop}|disconnect@teardown|-"), detail }, trace));
+            }
+        }
+    }
+    if model.held_guests > 0 {
+        let grace = rewind_rumble_server::show::SEAT_GRACE_MS as u64;
+        for (ms, held) in [(grace - 1, model.held_guests), (1, 0)] {
+            lobby::advance_clock(state, ms).await;
+            model.held_guests = held;
+            trace.push(format!("advance {ms} ms (expect {held} held guests)"));
+            if let Some((prop, detail)) = check(state, &mut run, &mut model).await.into_iter().next() {
+                return Some((Violation { key: format!("{prop}|guest-grace|-"), detail }, trace));
             }
         }
     }
