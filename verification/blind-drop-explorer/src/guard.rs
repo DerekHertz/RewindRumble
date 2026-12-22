@@ -131,6 +131,7 @@ fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
         // DER-76: GM Studio's Family Feud boards (`feud_boards::*_handler`).
         (Method::GET, "/api/gm/feud-boards".into(), BodyKind::None),
         (Method::POST, "/api/gm/feud-boards".into(), BodyKind::Json(json!({ "prompt": "PWNED board", "answers": [{ "label": "PWNED-a", "points": 60 }, { "label": "PWNED-b", "points": 30 }, { "label": "PWNED-c", "points": 10 }] }))),
+        (Method::POST, "/api/gm/feud-boards/builtin-cozy-2/answers".into(), BodyKind::Json(json!({ "label": "PWNED answer", "points": 1 }))),
         (Method::PUT, "/api/gm/feud-boards/builtin-cozy-1".into(), BodyKind::Json(json!({ "approved": false }))),
         (Method::DELETE, "/api/gm/feud-boards/builtin-cozy-1".into(), BodyKind::None),
         // DER-79: GM Studio's Finish the Sentence starters (`sentence_starters::*_handler`).
@@ -242,7 +243,7 @@ pub const D27_ROUTES: [&str; 3] = ["/api/gm/spice", "/api/gm/forms-csv/preview",
 /// DER-76: Family Feud board routes (DER-79: and Finish the Sentence
 /// starters). Built-ins carry no member data (GET just answers 200); a POST /
 /// PUT from this computer must persist.
-pub const FEUD_BOARD_ROUTES: [&str; 4] = ["/api/gm/feud-boards", "/api/gm/feud-boards/builtin-cozy-1", "/api/gm/sentence-starters", "/api/gm/sentence-starters/builtin-cozy-1"];
+pub const FEUD_BOARD_ROUTES: [&str; 5] = ["/api/gm/feud-boards/builtin-cozy-2/answers", "/api/gm/feud-boards", "/api/gm/feud-boards/builtin-cozy-1", "/api/gm/sentence-starters", "/api/gm/sentence-starters/builtin-cozy-1"];
 
 /// A Google Forms export as GM Studio pastes it (header row + one response).
 const FORMS_QUESTION: &str = "Name something that gets passed around";
@@ -278,6 +279,12 @@ async fn seeded_world(base: &Baseline) -> World {
     let req = build(&Method::PUT, &format!("/api/gm/bingo/{}", a.id), &body, &local).expect("bingo seed request");
     let (s, resp) = send(world.gm.clone(), req).await;
     assert_eq!(s, 200, "seeding Alice's bingo card failed: {}", String::from_utf8_lossy(&resp));
+    // Stock boards are full. Leave room so the append control really writes.
+    let rows = BodyKind::Json(json!({ "answers": [
+        { "label": "A", "points": 50 }, { "label": "B", "points": 30 }, { "label": "C", "points": 20 }
+    ] }));
+    let req = build(&Method::PUT, "/api/gm/feud-boards/builtin-cozy-2", &rows, &local).unwrap();
+    assert_eq!(send(world.gm.clone(), req).await.0, 200, "seeding appendable board");
     world
 }
 
