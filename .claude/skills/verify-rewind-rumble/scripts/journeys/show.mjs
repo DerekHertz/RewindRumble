@@ -1324,9 +1324,9 @@ export default async function show(s) {
       const phaseProblem = act3PhaseProblem(items);
       // Every round plays (the strip has one chip per round), phase by phase (DER-110), Personal Jeopardy last.
       proof.check(
-        "GM: the `Jump to round` strip has one chip per Act 4 round: both Finish the Sentence rounds, the Family Feud boards, each phase named once and in order, Personal Jeopardy last",
+        "GM: the `Jump to round` strip has one chip per Act 4 round: all 3 Finish the Sentence rounds, the Family Feud boards, each phase named once and in order, Personal Jeopardy last",
         order.length === act3Total &&
-          order.filter((k) => k === "finish_sentence").length === 2 &&
+          order.filter((k) => k === "finish_sentence").length === 3 &&
           order.filter((k) => k === "family_feud").length >= 2 &&
           order.filter((k) => k === "personal_jeopardy").length === 1 &&
           order.at(-1) === "personal_jeopardy" &&
