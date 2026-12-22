@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::lobby::{LobbyEmoteKind, RoomPhase};
 use crate::model::{
-    AssignedAct, ChatStatsSummary, MediaKind, PromptSubmission, SubmissionItem, SubmissionStatus,
+    AssignedAct, PromptCategory, ChatStatsSummary, MediaKind, PromptSubmission, SubmissionItem, SubmissionStatus,
     AvatarConfig, SpiceLevel, SurveyAnswer, SurveyPresetId, SurveyQuestion, SurveyQuestionKind, ToyHatId,
 };
 use crate::feud::FeudBank;
@@ -32,21 +32,21 @@ use feud_play::FeudPlay;
 /// Optional Goal Bingo cards in the data dir (written by GM Studio's bingo editor).
 pub const BINGO_FILE: &str = "bingo.json";
 pub const MAX_TEXT_ANSWER_CHARS: usize = 140;
-const MAX_RECEIPTS_ROUNDS: usize = 5;
+const MAX_RECEIPTS_ROUNDS: usize = 10;
 /// D-29: after the reveal auto-advanced, an unversioned pacing command
 /// arriving within this window was aimed at the reveal (sent before the GM saw
 /// the new step), so it is `stale_version` instead of acting on the new step.
 const AUTO_ADVANCE_GRACE_MS: i64 = 3_000;
-const MAX_FREEZE_ROUNDS: usize = 3;
-const MAX_SHOW_SURVEY_ROUNDS: usize = 6;
-pub const MAX_OPEN_WALL_ROUNDS: usize = 4;
-const MAX_HOT_SEAT_ROUNDS: usize = 15;
+const MAX_FREEZE_ROUNDS: usize = 5;
+const MAX_SHOW_SURVEY_ROUNDS: usize = 8;
+pub const MAX_OPEN_WALL_ROUNDS: usize = 6;
+const MAX_HOT_SEAT_ROUNDS: usize = 22;
 /// D-27: imported Family Feud rounds reserve up to this many Hot Seat slots.
-const MAX_FEUD_HOT_SEAT_ROUNDS: usize = 8;
+const MAX_FEUD_HOT_SEAT_ROUNDS: usize = 10;
 /// DER-180: answered Most Likely To questions play as at most this many Feud
 /// boards, so a survey full of them never makes Act 3 a long run of boards
 /// (the rest are reported in `act3_capped`).
-const MAX_MOST_LIKELY_FEUD_BOARDS: usize = 2;
+const MAX_MOST_LIKELY_FEUD_BOARDS: usize = 4;
 /// DER-76 Spot the Minority: names on the ballot (the minority plus decoys).
 const SPOT_CHOICES: usize = 4;
 /// "Survey Says!" shows the top answers as the 4 big buttons.
@@ -2253,12 +2253,83 @@ fn playable_authors<'a>(bank: &'a crate::feud::FeudBank, members: &'a [(String, 
     })
 }
 
-fn playable_surveys(bank: &crate::feud::FeudBank) -> impl Iterator<Item = &crate::feud::SurveySaysRound> {
+pub(crate) fn playable_surveys(bank: &crate::feud::FeudBank) -> impl Iterator<Item = &crate::feud::SurveySaysRound> {
     bank.survey_says.iter().filter(|q| q.answers.len() >= 2 && q.answers.iter().any(|a| a.count > 0))
 }
 
 pub(crate) fn playable_imported_feud_rounds(feud: &crate::feud::FeudBank, members: &[(String, String)]) -> usize {
     (playable_authors(feud, members).count() + playable_surveys(feud).count()).min(MAX_FEUD_HOT_SEAT_ROUNDS)
+}
+
+fn prompt_subject<'a>(p: &'a PromptSubmission, members: &[(String, String)]) -> &'a str {
+    if matches!(p.category, PromptCategory::Quote | PromptCategory::AwardNomination) {
+        if let Some(id) = &p.about_member_id {
+            if members.iter().any(|(m, _)| m == id) {
+                return id;
+            }
+        }
+    }
+    &p.member_id
+}
+
+fn is_freeze(m: &SubmissionItem) -> bool {
+    m.kind == MediaKind::Video && (m.assigned_act == AssignedAct::FreezeFrame
+        || (m.assigned_act == AssignedAct::Unassigned && m.freeze_at_sec.is_some()))
+}
+
+// Keep first-seen member order and store order within each member's queue.
+fn round_robin<'a, T: 'a>(items: impl Iterator<Item = &'a T>, member: impl Fn(&T) -> &str) -> Vec<&'a T> {
+    let mut indices = BTreeMap::new();
+    let mut queues: Vec<std::collections::VecDeque<&T>> = Vec::new();
+    for item in items {
+        let index = *indices.entry(member(item)).or_insert_with(|| {
+            queues.push(Default::default());
+            queues.len() - 1
+        });
+        queues[index].push_back(item);
+    }
+    let mut out = Vec::new();
+    while !queues.is_empty() {
+        out.extend(queues.iter_mut().filter_map(|q| q.pop_front()));
+        queues.retain(|q| !q.is_empty());
+    }
+    out
+}
+
+enum Receipt<'a> {
+    Media(&'a SubmissionItem),
+    Prompt(&'a PromptSubmission),
+}
+
+fn plan_receipts<'a>(media: &'a [SubmissionItem], prompts: &'a [PromptSubmission]) -> Vec<Receipt<'a>> {
+    let media = |act| media.iter().filter(move |m| m.status != SubmissionStatus::Rejected && m.assigned_act == act && !is_freeze(m));
+    let prompts = |act| prompts.iter().filter(move |p| p.status != SubmissionStatus::Rejected && p.assigned_act == act);
+    media(AssignedAct::Receipts).map(Receipt::Media)
+        .chain(prompts(AssignedAct::Receipts).map(Receipt::Prompt))
+        .chain(round_robin(media(AssignedAct::Unassigned), |m| &m.member_id).into_iter().map(Receipt::Media))
+        .chain(round_robin(prompts(AssignedAct::Unassigned), |p| &p.member_id).into_iter().map(Receipt::Prompt))
+        .take(MAX_RECEIPTS_ROUNDS)
+        .collect()
+}
+
+fn receipt_photo_ids(plan: &[Receipt<'_>]) -> BTreeSet<String> {
+    plan.iter().filter_map(|item| match item {
+        Receipt::Media(m) if m.kind == MediaKind::Photo => Some(m.id.clone()),
+        _ => None,
+    }).collect()
+}
+
+pub(crate) fn selected_act1_photo_ids(media: &[SubmissionItem], prompts: &[PromptSubmission]) -> BTreeSet<String> {
+    receipt_photo_ids(&plan_receipts(media, prompts))
+}
+
+pub(crate) fn scrapbook_photos<'a>(media: &'a [SubmissionItem], prompts: &[PromptSubmission]) -> Vec<&'a SubmissionItem> {
+    let used = selected_act1_photo_ids(media, prompts);
+    let photos = media.iter().filter(|m| m.kind == MediaKind::Photo && m.status != SubmissionStatus::Rejected
+        && m.assigned_act != AssignedAct::Jeopardy && !used.contains(&m.id));
+    photos.clone().filter(|m| m.assigned_act == AssignedAct::Scrapbook)
+        .chain(round_robin(photos.filter(|m| m.assigned_act != AssignedAct::Scrapbook), |m| &m.member_id))
+        .collect()
 }
 
 impl ShowDeck {
@@ -2279,11 +2350,6 @@ impl ShowDeck {
         };
 
         let live_media: Vec<&SubmissionItem> = src.media.iter().filter(|m| m.status != SubmissionStatus::Rejected).collect();
-        let is_freeze = |m: &SubmissionItem| {
-            m.kind == MediaKind::Video
-                && (m.assigned_act == AssignedAct::FreezeFrame
-                    || (m.assigned_act == AssignedAct::Unassigned && m.freeze_at_sec.is_some()))
-        };
         let media_of = |m: &SubmissionItem, freeze: bool| ShowMedia {
             media_id: m.id.clone(),
             kind: m.kind,
@@ -2292,24 +2358,43 @@ impl ShowDeck {
         };
 
         // Act 1: Receipts.
-        let mut act1: Vec<&SubmissionItem> = live_media
-            .iter()
-            .copied()
-            .filter(|m| matches!(m.assigned_act, AssignedAct::Receipts | AssignedAct::Unassigned) && !is_freeze(m))
-            .collect();
-        act1.sort_by_key(|m| m.assigned_act != AssignedAct::Receipts);
+        let act1 = plan_receipts(&src.media, &src.prompts);
+        let act1_photo_ids = receipt_photo_ids(&act1);
         let captions: Vec<String> = {
             let mut seen = BTreeSet::new();
-            act1.iter()
+            act1.iter().filter_map(|r| match r { Receipt::Media(m) => Some(*m), _ => None })
                 .filter(|m| photo_date(m).is_none())
                 .map(|m| clean_text(&m.caption, MAX_TEXT_ANSWER_CHARS))
                 .filter(|c| !c.is_empty() && seen.insert(c.clone()))
                 .collect()
         };
         let mut receipts = Vec::new();
-        for (i, m) in act1.iter().enumerate() {
+        for (i, item) in act1.into_iter().enumerate() {
             let id = rid("a1", receipts.len());
             let seed = mix(nonce, &id);
+            let m = match item {
+                Receipt::Media(m) => m,
+                Receipt::Prompt(p) => {
+                    let subject = prompt_subject(p, &members);
+                    let name = members.iter().find(|(id, _)| id == subject).map_or(&p.member_name, |(_, n)| n);
+                    let (title, note) = match p.category {
+                        PromptCategory::Quote if subject != p.member_id =>
+                            ("Who said this?", format!("Said by {name} (submitted by {})", p.member_name)),
+                        PromptCategory::AwardNomination if subject != p.member_id =>
+                            ("Who was nominated for this?", format!("Nominated: {name} (by {})", p.member_name)),
+                        _ => ("Who wrote this?", format!("Written by {}", p.member_name)),
+                    };
+                    let choices = member_choices(subject, name, seed);
+                    let Some(correct) = choice_id_where(&choices, |c| c.member_id.as_deref() == Some(subject)) else { continue };
+                    receipts.push(ChoiceRound {
+                        id, kind: RoundKind::FunnyPrompt, title: title.into(),
+                        body: Some(format!("{}\n“{}”", clean_text(&p.prompt_text, 280), clean_text(&p.answer_text, 280))),
+                        media: None, choices, allow_text: false, key: AnswerKey::Correct(correct), note: Some(note),
+                        quote: None, sit_out: vec![], respondents: None,
+                    });
+                    continue;
+                }
+            };
             let caption = clean_text(&m.caption, MAX_TEXT_ANSWER_CHARS);
             if let Some((day_of_year, iso)) = photo_date(m) {
                 receipts.push(ChoiceRound {
@@ -2363,30 +2448,6 @@ impl ShowDeck {
                 });
             }
         }
-        for p in src
-            .prompts
-            .iter()
-            .filter(|p| p.status != SubmissionStatus::Rejected && matches!(p.assigned_act, AssignedAct::Receipts | AssignedAct::Unassigned))
-        {
-            let id = rid("a1", receipts.len());
-            let choices = member_choices(&p.member_id, &p.member_name, mix(nonce, &id));
-            let Some(correct) = choice_id_where(&choices, |c| c.member_id.as_deref() == Some(p.member_id.as_str())) else { continue };
-            receipts.push(ChoiceRound {
-                id,
-                kind: RoundKind::FunnyPrompt,
-                title: "Who wrote this?".into(),
-                body: Some(format!("{}\n\u{201c}{}\u{201d}", clean_text(&p.prompt_text, 280), clean_text(&p.answer_text, 280))),
-                media: None,
-                choices,
-                allow_text: false,
-                key: AnswerKey::Correct(correct),
-                note: Some(format!("Written by {}", p.member_name)),
-                quote: None,
-                sit_out: vec![],
-                respondents: None,
-            });
-        }
-        receipts.truncate(MAX_RECEIPTS_ROUNDS);
         if receipts.is_empty() {
             for (i, title) in FALLBACK_CROWD.iter().enumerate() {
                 let id = rid("a1", i);
@@ -2538,7 +2599,7 @@ impl ShowDeck {
                 });
             }
             // Count only playable rounds. Leave all CSV boards in the pool
-            // until offered_ml is recorded below, even when both slots are taken.
+            // until offered_ml is recorded below, even when all board slots are taken.
             let (mut local, mut boards) = (0, 0);
             out.retain(|round| {
                 let imported = round.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX);
@@ -2559,6 +2620,29 @@ impl ShowDeck {
         // D-27: imported Family Feud rounds, interleaved with the survey deck.
         let name_of_member = |id: &str| members.iter().find(|(m, _)| m == id).map(|(_, n)| n.clone());
         let mut who_wrote: Vec<ChoiceRound> = Vec::new();
+        for p in src.prompts.iter().filter(|p| p.status != SubmissionStatus::Rejected && p.assigned_act == AssignedAct::HotSeat) {
+            let subject = prompt_subject(p, &members);
+            let Some(name) = name_of_member(subject) else { continue };
+            let quote = clean_text(&p.answer_text, 280);
+            if quote.is_empty() {
+                continue;
+            }
+            let (label, note) = match p.category {
+                PromptCategory::Quote => ("Funny Quote", format!("Said by {name}")),
+                PromptCategory::AwardNomination => ("Award Nomination", format!("Nominated: {name}")),
+                PromptCategory::BragOrDisaster => ("Brag or Disaster", format!("Written by {name}")),
+                PromptCategory::InsideJoke => ("Inside Joke", format!("Written by {name}")),
+            };
+            let title = clean_text(&p.prompt_text, 280);
+            let choices = member_choices(subject, &name, mix(nonce, &format!("prompt:{}", p.id)));
+            let Some(correct) = choice_id_where(&choices, |c| c.member_id.as_deref() == Some(subject)) else { continue };
+            who_wrote.push(ChoiceRound {
+                id: String::new(), kind: RoundKind::WhoWroteThat, title: if title.is_empty() { label.into() } else { title },
+                body: None, media: None, choices, allow_text: false, key: AnswerKey::Correct(correct),
+                note: Some(note), quote: Some(quote), sit_out: vec![], respondents: None,
+            });
+        }
+        let routed = who_wrote.len();
         for (q, author) in playable_authors(&src.feud, &members) {
             let seed = mix(nonce, &format!("wwt:{}", q.id));
             let mut picks: Vec<ChoiceLabel> = vec![(author.to_owned(), Some(q.author_member_id.clone()))];
@@ -2631,7 +2715,7 @@ impl ShowDeck {
                 respondents: None,
             });
         }
-        let offered = [(ImportPool::SurveySays, survey_says.len()), (ImportPool::WhoWroteThat, who_wrote.len())];
+        let offered = [(ImportPool::SurveySays, survey_says.len()), (ImportPool::WhoWroteThat, who_wrote.len() - routed)];
         let mut feud = interleave(who_wrote, survey_says);
         feud.truncate(MAX_FEUD_HOT_SEAT_ROUNDS);
         let mut classic = hot_from(&src.survey_questions);
@@ -2719,8 +2803,8 @@ impl ShowDeck {
         // DER-180: the Google Forms Most Likely To pool only (boards and polls alike); a GM-written one is not an import.
         let imported_ml = |rs: &[ChoiceRound]| rs.iter().filter(|r| ml_poll(r)).count();
         let offered_ml = imported_ml(&ml_boards) + imported_ml(&classic);
-        // Master's safety cap: imports + classics fill at most 15 rounds,
-        // and DER-180: Most Likely To plays at most two boards.
+        // Master's safety cap: imports + classics fill at most 22 rounds,
+        // and DER-180: Most Likely To plays at most four boards.
         ml_boards.truncate(MAX_MOST_LIKELY_FEUD_BOARDS.min(MAX_HOT_SEAT_ROUNDS - feud.len()));
         open_walls.truncate(MAX_OPEN_WALL_ROUNDS.min(MAX_HOT_SEAT_ROUNDS.saturating_sub(feud.len() + ml_boards.len())));
         classic.truncate(MAX_HOT_SEAT_ROUNDS.saturating_sub(feud.len() + ml_boards.len() + open_walls.len()));
@@ -2734,7 +2818,7 @@ impl ShowDeck {
         let (imported_quotes, survey_says): (Vec<ChoiceRound>, Vec<ChoiceRound>) = feud.into_iter().partition(|r| r.kind == RoundKind::WhoWroteThat);
         let playing = |pool: ImportPool| match pool {
             ImportPool::SurveySays => survey_says.len(),
-            ImportPool::WhoWroteThat => imported_quotes.len(),
+            ImportPool::WhoWroteThat => imported_quotes.len().saturating_sub(routed),
             ImportPool::MostLikely => ml_boards_playing + ml_polls_playing,
         };
         let act3_capped: Vec<CappedPool> = offered
@@ -2760,7 +2844,7 @@ impl ShowDeck {
             media: None,
             choices: vec![],
             allow_text: false,
-            key: AnswerKey::Jeopardy(jeopardy_play::build_board(src, &members, &live_media, nonce)),
+            key: AnswerKey::Jeopardy(jeopardy_play::build_board(src, &members, &live_media, &act1_photo_ids, nonce)),
             note: None,
             quote: None,
             sit_out: vec![],
@@ -6189,7 +6273,7 @@ mod tests {
     }
 
     #[test]
-    fn eighteen_question_deck_keeps_four_walls_and_names_offline_authors() {
+    fn eighteen_question_deck_keeps_six_walls_and_names_offline_authors() {
         let mut src = DeckSource { members: members(), survey_questions: wyr_polls(3), ..Default::default() };
         for i in 0..15 {
             let id = format!("q{i}");
@@ -6206,7 +6290,7 @@ mod tests {
         }
         let deck = ShowDeck::build(&src, 1, 9);
         let count = |kind| deck.hot_seat.iter().filter(|r| r.kind == kind).count();
-        assert_eq!((count(RoundKind::Wyr), count(RoundKind::FamilyFeud), count(RoundKind::OpenWall), deck.hot_seat.len()), (3, 2, 4, 10));
+        assert_eq!((count(RoundKind::Wyr), count(RoundKind::FamilyFeud), count(RoundKind::OpenWall), deck.hot_seat.len()), (3, 4, 6, 14));
         let seats = [seat("ann")];
         let mut e = ShowEngine::default();
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
@@ -8701,7 +8785,7 @@ mod tests {
             .map(|i| SurveyQuestion { id: format!("w{i}"), kind: SurveyQuestionKind::Wyr, prompt: format!("Q{i}?"), choices: vec!["A".into(), "B".into()], allow_custom_answer: false })
             .collect();
         let deck = ShowDeck::build(&src, 1, 42);
-        assert_eq!(deck.hot_seat.len(), 6 + 2 + 1, "six local questions, both imports and Jeopardy");
+        assert_eq!(deck.hot_seat.len(), 8 + 2 + 1, "eight local questions, both imports and Jeopardy");
         assert_eq!(deck.hot_seat.iter().filter(|r| matches!(r.kind, RoundKind::WhoWroteThat | RoundKind::SurveySays)).count(), 2);
     }
 
@@ -8734,7 +8818,7 @@ mod tests {
     fn d27_fix6_survey_says_survives_a_big_who_wrote_that_pool() {
         use crate::feud::WhoWroteThatRound;
         let mut src = feud_source();
-        src.feud.who_wrote_that = (0..8)
+        src.feud.who_wrote_that = (0..10)
             .map(|i| WhoWroteThatRound {
                 id: format!("wwt-{i}"),
                 prompt: "If your refrigerator could talk…".into(),
@@ -9313,22 +9397,22 @@ mod tests {
         };
         use RoundKind::{FamilyFeud as F, FinishSentence as S, PersonalJeopardy as J, Wyr as W};
         let kinds = |src: &DeckSource| ShowDeck::build(src, 1, 9).hot_seat.iter().map(|r| r.kind).collect::<Vec<_>>();
-        // The full default deck: 2 polls, 2 starters, 2 boards, then Jeopardy = 7 rounds,
+        // The full default deck: 2 polls, 3 starters, 3 boards, then Jeopardy = 9 rounds,
         // all Would You Rather, then Finish the Sentence, then Family Feud.
-        assert_eq!(kinds(&src), [W, W, S, S, F, F, J]);
+        assert_eq!(kinds(&src), [W, W, S, S, S, F, F, F, J]);
         let deck = ShowDeck::build(&src, 1, 9);
         let s1 = deck.hot_seat.iter().find(|r| r.title == "My 2026 toxic trait was ____").unwrap();
         assert_eq!(s1.note.as_deref(), Some("Submitted by ANN"));
         assert_eq!(deck.hot_seat.iter().filter(|r| r.kind == S).nth(1).unwrap().note, None, "a starter nobody on the roster pitched");
-        // A long deck plays only the first six local questions.
+        // A long deck plays only the first eight local questions.
         src.survey_questions = wyr_polls(12);
         let k = kinds(&src);
-        assert_eq!(k.len(), 6 + 2 + 2 + 1, "6 polls, 2 starters, 2 boards, Jeopardy");
+        assert_eq!(k.len(), 8 + 3 + 3 + 1, "8 polls, 3 starters, 3 boards, Jeopardy");
         assert!(in_phase_order(&ShowDeck::build(&src, 1, 9)), "{k:?}");
         // Whatever the mix, no phase comes back.
         for polls in 0..=12 {
-            for starters in 0..=2 {
-                for boards in 0..=3 {
+            for starters in 0..=3 {
+                for boards in 0..=4 {
                     let src = DeckSource {
                         members: members(),
                         survey_questions: wyr_polls(polls),
@@ -9339,15 +9423,15 @@ mod tests {
                     let deck = ShowDeck::build(&src, 1, 9);
                     assert!(in_phase_order(&deck), "{polls}/{starters}/{boards}: {:?}", kinds(&src));
                     if polls > 0 {
-                        assert_eq!(deck.hot_seat.len(), polls.min(6) + starters + boards.min(2) + 1, "within section caps");
+                        assert_eq!(deck.hot_seat.len(), polls.min(8) + starters + boards.min(3) + 1, "within section caps");
                     }
                 }
             }
         }
-        // No starters: both boards still play, Jeopardy last.
+        // No starters: three boards still play, Jeopardy last.
         src.sentence_starters.clear();
         src.survey_questions = wyr_polls(2);
-        assert_eq!(kinds(&src), [W, W, F, F, J]);
+        assert_eq!(kinds(&src), [W, W, F, F, F, J]);
         // A short deck: whatever there is, Jeopardy still last.
         let src = DeckSource { survey_questions: vec![], feud_boards: vec![board("b1", None)], members: members(), ..Default::default() };
         let deck = ShowDeck::build(&src, 1, 9);
@@ -9428,7 +9512,7 @@ mod tests {
 
     /// The deck reports every capped Act 3 import pool, so
     /// GM Studio can say "N of M will play": here eight answered Most Likely
-    /// To boards play two (DER-180's board cap) behind 8 Survey Says!.
+    /// To boards play four (DER-180's board cap) behind 8 Survey Says!.
     #[test]
     fn deck_reports_each_capped_import_pool() {
         let mut questions = Vec::new();
@@ -9443,13 +9527,13 @@ mod tests {
         assert_eq!(deck.act3_capped, vec![CappedPool { pool: ImportPool::MostLikely, playing: MAX_MOST_LIKELY_FEUD_BOARDS, total: 8 }]);
         let src = DeckSource { members: members(), feud: imports(6, 6), ..Default::default() };
         let capped = ShowDeck::build(&src, 1, 9).act3_capped;
-        assert_eq!(capped, vec![CappedPool { pool: ImportPool::SurveySays, playing: 4, total: 6 }, CappedPool { pool: ImportPool::WhoWroteThat, playing: 4, total: 6 }]);
+        assert_eq!(capped, vec![CappedPool { pool: ImportPool::SurveySays, playing: 5, total: 6 }, CappedPool { pool: ImportPool::WhoWroteThat, playing: 5, total: 6 }]);
         let src = DeckSource { members: members(), feud: imports(1, 2), ..Default::default() };
         assert!(ShowDeck::build(&src, 1, 9).act3_capped.is_empty());
     }
 
     /// Imported Most Likely To polls that name one person stay
-    /// live votes; the cap report still counts them ("7 of 12 will play").
+    /// live votes; the cap report still counts them ("14 of 16 will play").
     #[test]
     fn deck_reports_capped_most_likely_live_polls() {
         let polls = |n: usize| -> (Vec<SurveyQuestion>, Vec<SurveyAnswer>) {
@@ -9459,23 +9543,23 @@ mod tests {
             let answers = (0..n).flat_map(|i| [ml_answer(&format!("forms-ml-{i:016x}"), "ann", "dee"), ml_answer(&format!("forms-ml-{i:016x}"), "bob", "dee")]).collect();
             (qs, answers)
         };
-        let (survey_questions, survey_answers) = polls(12);
+        let (survey_questions, survey_answers) = polls(16);
         let src = DeckSource { members: members(), survey_questions, survey_answers, feud: imports(0, 8), ..Default::default() };
         let deck = ShowDeck::build(&src, 1, 9);
         let live = deck.hot_seat.iter().filter(|r| r.kind == RoundKind::MostLikely).count();
-        assert_eq!(live, 7, "the cap leaves 7 slots");
-        assert_eq!(deck.act3_capped, vec![CappedPool { pool: ImportPool::MostLikely, playing: 7, total: 12 }]);
+        assert_eq!(live, 14, "the cap leaves 14 slots");
+        assert_eq!(deck.act3_capped, vec![CappedPool { pool: ImportPool::MostLikely, playing: 14, total: 16 }]);
         // Under the cap: nothing to report.
         let (survey_questions, survey_answers) = polls(3);
         let src = DeckSource { members: members(), survey_questions, survey_answers, feud: imports(0, 8), ..Default::default() };
         assert!(ShowDeck::build(&src, 1, 9).act3_capped.is_empty());
     }
 
-    /// DER-180: five answered Most Likely To questions play two Family Feud
-    /// boards, not five in a row; the other three are reported as capped and
+    /// DER-180: five answered Most Likely To questions play four Family Feud
+    /// boards. The fifth is reported as capped and
     /// the board order (Would You Rather first, boards later) is unchanged.
     #[test]
-    fn der180_five_answered_most_likely_questions_play_at_most_two_boards() {
+    fn der180_five_answered_most_likely_questions_play_at_most_four_boards() {
         let mut survey_questions = Vec::new();
         let mut survey_answers = Vec::new();
         for i in 0..5 {
@@ -9486,8 +9570,8 @@ mod tests {
         let src = DeckSource { members: members(), survey_questions, survey_answers, ..Default::default() };
         let deck = ShowDeck::build(&src, 1, 9);
         let boards = deck.hot_seat.iter().filter(|r| r.kind == RoundKind::FamilyFeud).count();
-        assert_eq!(boards, MAX_MOST_LIKELY_FEUD_BOARDS, "five answered polls play two boards");
-        assert_eq!(deck.act3_capped, vec![CappedPool { pool: ImportPool::MostLikely, playing: 2, total: 5 }]);
+        assert_eq!(boards, MAX_MOST_LIKELY_FEUD_BOARDS, "five answered polls play four boards");
+        assert_eq!(deck.act3_capped, vec![CappedPool { pool: ImportPool::MostLikely, playing: 4, total: 5 }]);
         assert_eq!(deck.hot_seat.last().map(|r| r.kind), Some(RoundKind::PersonalJeopardy), "Jeopardy still closes Act 3");
         let phases: Vec<_> = deck.hot_seat.iter().map(ChoiceRound::hot_seat_phase).collect();
         assert!(phases.windows(2).all(|w| w[0] <= w[1]), "phase order unchanged: {phases:?}");
@@ -9502,7 +9586,7 @@ mod tests {
         let q = |id: &str| SurveyQuestion { id: id.into(), kind: SurveyQuestionKind::MostLikely, prompt: format!("Most likely to {id}?"), choices: vec![], allow_custom_answer: false };
         let answered = |id: &str| [ml_answer(id, "ann", "dee"), ml_answer(id, "bob", "dee"), ml_answer(id, "cy", "bob")];
         let csv = |i: u64| format!("forms-ml-{i:016x}");
-        // Two local answered boards first (they take both board slots), then
+        // Two local answered boards first, then
         // three CSV answered, one local unanswered and one CSV unanswered.
         let ids = ["local-ml-a".to_string(), "local-ml-b".to_string(), csv(1), csv(2), csv(3), "local-ml-open".to_string(), csv(4)];
         let survey_questions = ids.iter().map(|id| q(id)).collect();
@@ -9510,10 +9594,9 @@ mod tests {
         let src = DeckSource { members: members(), survey_questions, survey_answers, ..Default::default() };
         let deck = ShowDeck::build(&src, 1, 9);
         let boards = deck.hot_seat.iter().filter(|r| r.kind == RoundKind::FamilyFeud).count();
-        assert_eq!(boards, MAX_MOST_LIKELY_FEUD_BOARDS, "the two local boards play");
-        // Imports offered: 3 answered + 1 unanswered; playing: none of the
-        // CSV boards (the local ones took the slots) + the CSV live vote.
-        assert_eq!(deck.act3_capped, vec![CappedPool { pool: ImportPool::MostLikely, playing: 1, total: 4 }]);
+        assert_eq!(boards, MAX_MOST_LIKELY_FEUD_BOARDS, "two local and two imported boards play");
+        // Imports offered: 3 answered + 1 unanswered; playing: two CSV boards + the CSV live vote.
+        assert_eq!(deck.act3_capped, vec![CappedPool { pool: ImportPool::MostLikely, playing: 3, total: 4 }]);
         assert!(deck.act3_capped.iter().all(|c| c.playing <= c.total));
         assert!(deck.hot_seat.iter().all(|r| !r.id.starts_with(crate::forms_csv::MOST_LIKELY_ID_PREFIX)), "import ids are renumbered");
     }
@@ -9533,21 +9616,21 @@ mod tests {
         let count = |k: &[RoundKind], want: RoundKind| k.iter().filter(|x| **x == want).count();
         let k = kinds(&src);
         assert_eq!((count(&k, WW), count(&k, SS), count(&k, RoundKind::Wyr)), (1, 4, 2), "every import and classic plays: {k:?}");
-        assert_eq!(k.len(), 1 + 4 + 2 + 2 + 2 + 1);
+        assert_eq!(k.len(), 1 + 4 + 2 + 2 + 3 + 1);
         assert!(in_phase_order(&ShowDeck::build(&src, 1, 9)), "{k:?}");
         assert_eq!(k.last(), Some(&J));
         // Only Survey Says! imports, no classics: all of them.
         src.survey_questions.clear();
         src.feud = imports(0, 5);
         assert_eq!(count(&kinds(&src), SS), 5);
-        // Master's safety cap: at most 8 imports, and imports + classics at most 15.
+        // Master's safety cap: at most 10 imports, and imports + classics at most 22.
         src.feud = imports(10, 10);
         let k = kinds(&src);
         assert_eq!(count(&k, WW) + count(&k, SS), MAX_FEUD_HOT_SEAT_ROUNDS);
-        assert_eq!((count(&k, WW), count(&k, SS)), (4, 4), "round-robin under the cap");
+        assert_eq!((count(&k, WW), count(&k, SS)), (5, 5), "round-robin under the cap");
         src.survey_questions = wyr_polls(20);
         let k = kinds(&src);
-        assert_eq!(count(&k, RoundKind::Wyr), 6, "local question cap");
+        assert_eq!(count(&k, RoundKind::Wyr), 8, "local question cap");
         assert_eq!(count(&k, WW) + count(&k, SS), MAX_FEUD_HOT_SEAT_ROUNDS);
         assert!(in_phase_order(&ShowDeck::build(&src, 1, 9)), "{k:?}");
         // An imported Most Likely To the family answered plays even behind 20 classics
@@ -9558,7 +9641,7 @@ mod tests {
         let ml = deck.hot_seat.iter().filter(|r| matches!(r.key, AnswerKey::Board { most_likely: true, .. })).count();
         let k: Vec<RoundKind> = deck.hot_seat.iter().map(|r| r.kind).collect();
         assert_eq!(ml, 1, "the imported Most Likely To plays: {k:?}");
-        assert_eq!(count(&k, RoundKind::Wyr) + ml + count(&k, WW) + count(&k, SS), MAX_HOT_SEAT_ROUNDS, "imports + classics still at most 15");
+        assert_eq!(count(&k, RoundKind::Wyr) + ml + count(&k, WW) + count(&k, SS), 19);
         assert!(in_phase_order(&deck), "{k:?}");
     }
 
@@ -9577,7 +9660,7 @@ mod tests {
         let deck = ShowDeck::build(&src, 1, 9);
         let at: Vec<usize> = deck.hot_seat.iter().enumerate().filter(|(_, r)| r.kind == RoundKind::FamilyFeud).map(|(i, _)| i).collect();
         assert_eq!(at.len(), crate::feud_boards::MAX_SHOW_BOARDS, "DER-79: at most {} boards", crate::feud_boards::MAX_SHOW_BOARDS);
-        assert_eq!(at, [6, 7], "two boards follow six polls");
+        assert_eq!(at, [8, 9, 10], "three boards follow eight polls");
         assert_eq!(deck.hot_seat.last().map(|r| r.kind), Some(RoundKind::PersonalJeopardy), "Jeopardy still closes the act");
         // A short deck: boards go to the end.
         let src = DeckSource { survey_questions: vec![], feud_boards: vec![board("b1", None)], members: members(), ..Default::default() };
@@ -10026,6 +10109,90 @@ something  ".into();
         }
     }
 
+    #[test]
+    fn curation_reserves_receipts_rotates_members_and_reels_only_overflow() {
+        let mut src = DeckSource { members: members(), ..Default::default() };
+        let mut p = quote("q", "ann", PromptCategory::Quote, "Dinner", "More pie");
+        p.assigned_act = AssignedAct::Receipts;
+        p.about_member_id = Some("bob".into());
+        src.prompts.push(p.clone());
+        for i in 0..11 {
+            src.media.push(media(&format!("a{i}"), "ann", MediaKind::Photo, "", AssignedAct::Unassigned, None));
+        }
+        for (id, act) in [("b", AssignedAct::Unassigned), ("first", AssignedAct::Receipts),
+            ("only", AssignedAct::Scrapbook), ("priority", AssignedAct::Jeopardy)] {
+            src.media.push(media(id, "bob", MediaKind::Photo, "", act, None));
+        }
+        let deck = ShowDeck::build(&src, 1, 9);
+        assert_eq!(deck.receipts.len(), 10);
+        let ids: Vec<_> = deck.receipts.iter().filter_map(|r| r.media.as_ref().map(|m| m.media_id.as_str())).collect();
+        assert_eq!(ids, ["first", "a0", "b", "a1", "a2", "a3", "a4", "a5", "a6"]);
+        assert_eq!(deck.receipts[1].title, "Who said this?");
+        assert_eq!(deck.receipts[1].note.as_deref(), Some("Said by BOB (submitted by ANN)"));
+        let reel = scrapbook_photos(&src.media, &src.prompts);
+        assert_eq!(reel.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["only", "a7", "a8", "a9", "a10"]);
+        src.prompts[0].category = PromptCategory::AwardNomination;
+        let deck = ShowDeck::build(&src, 1, 9);
+        assert_eq!(deck.receipts[1].note.as_deref(), Some("Nominated: BOB (by ANN)"));
+        p.about_member_id = Some("gone".into());
+        assert_eq!(prompt_subject(&p, &src.members), "ann");
+        p.about_member_id = Some("bob".into());
+        p.category = PromptCategory::InsideJoke;
+        assert_eq!(prompt_subject(&p, &src.members), "ann");
+    }
+
+    #[test]
+    fn routed_quotes_precede_imports_without_inflating_import_counts() {
+        let mut p = quote("q", "ann", PromptCategory::Quote, "Dinner", "  More pie  ");
+        p.assigned_act = AssignedAct::HotSeat;
+        p.about_member_id = Some("bob".into());
+        let src = DeckSource { members: members(), feud: imports(5, 5), prompts: vec![
+            PromptSubmission { status: SubmissionStatus::Rejected, ..p.clone() },
+            PromptSubmission { answer_text: "  ".into(), ..p.clone() }, p,
+        ], ..Default::default() };
+        let deck = ShowDeck::build(&src, 1, 9);
+        let r = &deck.hot_seat[0];
+        assert_eq!(r.kind, RoundKind::WhoWroteThat);
+        assert_eq!(r.quote.as_deref(), Some("More pie"));
+        assert_eq!(r.note.as_deref(), Some("Said by BOB"));
+        assert_eq!(r.choices.len(), 4);
+        let AnswerKey::Correct(correct) = &r.key else { panic!() };
+        assert_eq!(r.choices.iter().find(|c| &c.id == correct).unwrap().member_id.as_deref(), Some("bob"));
+        assert_eq!(deck.act3_capped, [CappedPool { pool: ImportPool::WhoWroteThat, playing: 4, total: 5 }]);
+    }
+
+    #[test]
+    fn jeopardy_priority_survives_shuffle_and_only_reuses_photos_when_short() {
+        let mut src = jeopardy_source();
+        for category in [PromptCategory::Quote, PromptCategory::AwardNomination] {
+            let mut p = quote("pick", "ann", category, "GM pick", "Best pie");
+            p.assigned_act = AssignedAct::Jeopardy;
+            p.about_member_id = Some("bob".into());
+            src.prompts.push(p);
+        }
+        for (id, act) in [("only", AssignedAct::Scrapbook), ("priority", AssignedAct::Jeopardy),
+                          ("extra", AssignedAct::Unassigned), ("last", AssignedAct::Unassigned)] {
+            src.media.push(media(id, "ann", MediaKind::Photo, "", act, None));
+        }
+        let used = BTreeSet::from(["m1".into(), "m2".into()]);
+        for short in [false, true] {
+            if short { src.media.pop(); }
+            let live = src.media.iter().collect::<Vec<_>>();
+            for seed in 0..16 {
+                let board = jeopardy_play::build_board(&src, &src.members, &live, &used, seed);
+                for i in [0, 2] {
+                    let clue = &board[i].clues[0];
+                    assert!(clue.clue.contains("GM pick"));
+                    assert_eq!(clue.subject.as_deref(), Some("bob"));
+                }
+                let ids: Vec<_> = board[1].clues.iter().map(|c| c.media.as_ref().unwrap().media_id.as_str()).collect();
+                assert_eq!(ids[0], "priority");
+                assert!(!ids.contains(&"only"));
+                assert_eq!(ids.iter().filter(|id| used.contains(**id)).count(), usize::from(short));
+            }
+        }
+    }
+
     /// Quotes from ann, bob and cy; three receipts; two photos (a grab bag).
     fn jeopardy_source() -> DeckSource {
         DeckSource {
@@ -10051,7 +10218,7 @@ something  ".into();
         let members = members();
         let src = jeopardy_source();
         let live: Vec<&SubmissionItem> = src.media.iter().collect();
-        let board = jeopardy_play::build_board(&src, &members, &live, 5);
+        let board = jeopardy_play::build_board(&src, &members, &live, &BTreeSet::new(), 5);
         let titles: Vec<&str> = board.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["Who Said It?", "2026 Receipts", "Family Grab Bag"]);
         for c in &board {
@@ -10069,7 +10236,7 @@ something  ".into();
         assert_eq!(board[2].clues.iter().filter(|k| k.subject.is_none()).count(), 1, "one built-in clue tops it up");
         // Nothing submitted: a full 3x3 of built-in categories.
         let empty = DeckSource { members: members.clone(), ..Default::default() };
-        let board = jeopardy_play::build_board(&empty, &members, &[], 5);
+        let board = jeopardy_play::build_board(&empty, &members, &[], &BTreeSet::new(), 5);
         let titles: Vec<&str> = board.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["Game Night 101", "Rewind Rumble Lore", "Holiday Chaos"]);
         assert!(board.iter().all(|c| c.clues.len() == 3 && c.clues.iter().all(|k| k.subject.is_none() && !k.answer.is_empty())));
@@ -10080,7 +10247,7 @@ something  ".into();
         let pick = |m: &str, c: Option<u32>, custom: Option<&str>| SurveyAnswer { selected_choice: c, custom_answer: custom.map(Into::into), target_member_id: None, ..ml_answer("s", m, "") };
         full.survey_answers = vec![pick("ann", Some(0), Some("Bake them cookies")), pick("bob", Some(1), None), pick("cy", Some(1), Some("Hide in the fridge")), pick("dee", Some(1), Some("Join them"))];
         let live: Vec<&SubmissionItem> = full.media.iter().collect();
-        let board = jeopardy_play::build_board(&full, &members, &live, 5);
+        let board = jeopardy_play::build_board(&full, &members, &live, &BTreeSet::new(), 5);
         let titles: Vec<&str> = board.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["Who Said It?", "Photo Receipts", "2026 Receipts", "Survey Secrets"]);
         assert!(board[3].clues.iter().all(|k| k.subject.is_some()));
@@ -10182,8 +10349,8 @@ something  ".into();
         check(&src, 3);
         src.members.truncate(1);
         check(&src, 2);
-        src.feud = imports(0, 10);
-        check(&src, 8);
+        src.feud = imports(0, 12);
+        check(&src, 10);
     }
 
     #[tokio::test]
@@ -10205,7 +10372,7 @@ something  ".into();
         let count = |kind| deck.hot_seat.iter().filter(|r| r.kind == kind).count();
         let imported = count(RoundKind::SurveySays);
         assert_eq!(playable_imported_feud_rounds(&src.feud, &src.members), imported);
-        assert_eq!((count(RoundKind::Wyr), imported, count(RoundKind::FamilyFeud)), (5, 8, 2));
+        assert_eq!((count(RoundKind::Wyr), imported, count(RoundKind::FamilyFeud)), (6, 8, 2));
         let dir = tempfile::tempdir().unwrap();
         let state = crate::AppState::new(crate::Config::new(dir.path().join("local"))).unwrap();
         let mut store = state.store.lock().await;
@@ -10227,7 +10394,7 @@ something  ".into();
             ..Default::default()
         };
         let deck = ShowDeck::build(&src, 1, 9);
-        assert_eq!(deck.hot_seat.len(), 6 + 1);
+        assert_eq!(deck.hot_seat.len(), 7 + 1);
         let scenario = src.survey_questions.iter().find(|q| q.kind == SurveyQuestionKind::Scenario).unwrap().clone();
         src.survey_questions = vec![scenario; 6];
         src.survey_questions.extend(wyr_polls(1));
@@ -10235,13 +10402,13 @@ something  ".into();
         assert_eq!(deck.hot_seat.len(), 2);
         assert_eq!(deck.hot_seat[0].title, src.survey_questions[6].prompt);
         src.survey_questions.clear();
-        for id in ["a", "b", "c"] {
+        for id in ["a", "b", "c", "d", "e"] {
             src.survey_questions.push(SurveyQuestion { id: id.into(), kind: SurveyQuestionKind::MostLikely, prompt: id.into(), choices: vec![], allow_custom_answer: false });
             src.survey_answers.extend([ml_answer(id, "m0", "m1"), ml_answer(id, "m1", "m2")]);
         }
         src.survey_questions.extend(wyr_polls(4));
         let deck = ShowDeck::build(&src, 1, 9);
-        assert_eq!(deck.hot_seat.iter().filter(|r| r.kind == RoundKind::FamilyFeud).count(), 2);
+        assert_eq!(deck.hot_seat.iter().filter(|r| r.kind == RoundKind::FamilyFeud).count(), 4);
         assert_eq!(deck.hot_seat.iter().filter(|r| r.kind == RoundKind::Wyr).count(), 4);
     }
 
@@ -10250,22 +10417,22 @@ something  ".into();
         use ShowPhase::*;
         let order = [Lobby, Act1Receipts, Act2FreezeFrame, Act4Save2026, Act3HotSeat, Act5WrappedBingo, FinaleAwards];
         assert_eq!(ShowPhase::ALL, order);
-        assert_eq!((MAX_SHOW_SURVEY_ROUNDS, crate::feud_boards::MAX_SHOW_BOARDS, crate::sentence_starters::MAX_SHOW_STARTERS), (6, 2, 2));
+        assert_eq!((MAX_SHOW_SURVEY_ROUNDS, crate::feud_boards::MAX_SHOW_BOARDS, crate::sentence_starters::MAX_SHOW_STARTERS), (8, 3, 3));
         for pair in order.windows(2) {
             assert_eq!(pair[0].next_act(), pair[1]);
         }
-        assert_eq!((MAX_RECEIPTS_ROUNDS, MAX_FREEZE_ROUNDS, MAX_MOST_LIKELY_FEUD_BOARDS), (5, 3, 2));
+        assert_eq!((MAX_RECEIPTS_ROUNDS, MAX_FREEZE_ROUNDS, MAX_MOST_LIKELY_FEUD_BOARDS), (10, 5, 4));
     }
 
     #[test]
     fn der183_media_caps_and_picker_departure() {
         let mut src = rich_source();
-        for i in 0..8 {
+        for i in 0..12 {
             src.media.push(media(&format!("photo{i}"), "ann", MediaKind::Photo, "", AssignedAct::Receipts, None));
             src.media.push(media(&format!("video{i}"), "bob", MediaKind::Video, "", AssignedAct::FreezeFrame, Some(1.0)));
         }
         let deck = ShowDeck::build(&src, 1, 9);
-        assert_eq!((deck.receipts.len(), deck.freeze.len()), (5, 3));
+        assert_eq!((deck.receipts.len(), deck.freeze.len()), (10, 5));
         let seats = [seat("ann"), seat("bob"), seat("cy")];
         let mut e = to_jeopardy(&src, &seats);
         guest_leaves(&mut e, "ann", &seats[1..]);
@@ -11171,7 +11338,7 @@ something  ".into();
                 w.windows(n.len()).any(|x| x == n.as_slice())
             })
         };
-        let board = jeopardy_play::build_board(&src, &members, &[], 5);
+        let board = jeopardy_play::build_board(&src, &members, &[], &BTreeSet::new(), 5);
         let mut about = 0;
         for k in board.iter().flat_map(|c| &c.clues) {
             let Some(id) = k.subject.as_deref() else { continue };

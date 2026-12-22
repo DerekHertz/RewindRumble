@@ -875,8 +875,8 @@ async fn der79_sentence_starter_pitches_stay_with_their_author_and_the_gm_review
 async fn import_reports_how_many_of_each_capped_pool_will_play() {
     let h = harness();
     seed_demo(&h).await;
-    let ss: Vec<Value> = (0..10).map(|i| json!({"prompt": format!("Name a thing {i}"), "respondents": 4, "answers": [{"label": "Cake", "count": 3}, {"label": "Pie", "count": 1}]})).collect();
+    let ss: Vec<Value> = (0..12).map(|i| json!({"prompt": format!("Name a thing {i}"), "respondents": 4, "answers": [{"label": "Cake", "count": 3}, {"label": "Pie", "count": 1}]})).collect();
     let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/import", &json!({"surveySays": ss}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["capped"], json!([{"pool": "surveySays", "playing": 8, "total": 10}]), "{v}");
+    assert_eq!(v["capped"], json!([{"pool": "surveySays", "playing": 10, "total": 12}]), "{v}");
 }

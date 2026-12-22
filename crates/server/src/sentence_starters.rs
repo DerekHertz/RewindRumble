@@ -17,7 +17,7 @@ pub const MAX_STARTER_CHARS: usize = 140;
 pub const MAX_CUSTOM_STARTERS: usize = 80;
 pub const MAX_STARTERS_PER_MEMBER: usize = 5;
 /// "Finish the Sentence…" rounds one show plays (Act 3).
-pub const MAX_SHOW_STARTERS: usize = 2;
+pub const MAX_SHOW_STARTERS: usize = 3;
 /// The blank the TV draws as an underline.
 pub const BLANK: &str = "____";
 
@@ -412,13 +412,13 @@ mod tests {
         book.starters[0].approved = true;
         book.starters.push(SentenceStarter { id: "g1".into(), source: StarterSource::Gm, author_member_id: None, ..book.starters[0].clone() });
         let ids: Vec<String> = book.show_starters(SpiceLevel::Unhinged).into_iter().map(|s| s.id).collect();
-        assert_eq!(ids, ["p1", "g1"]);
+        assert_eq!(ids, ["p1", "g1", "builtin-unhinged-1"]);
         // A disabled built-in is skipped; a hand-edited junk starter never plays.
         book.starters.clear();
         book.builtin_overrides.push(SentenceStarter { approved: false, ..builtin_starters()[0].clone() });
         book.starters.push(pitch("junk", "short", "m1", true));
         let ids: Vec<String> = book.show_starters(SpiceLevel::Unhinged).into_iter().map(|s| s.id).collect();
-        assert_eq!(ids, ["builtin-unhinged-2", "builtin-unhinged-3"]);
+        assert_eq!(ids, ["builtin-unhinged-2", "builtin-unhinged-3", "builtin-unhinged-4"]);
     }
 
     #[test]

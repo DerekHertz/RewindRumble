@@ -825,6 +825,24 @@ async fn settings_moderation_and_member_lifecycle() {
     assert!(m["freezeAtSec"].is_null());
     assert_eq!(m["status"], "approved", "unspecified fields unchanged");
 
+    assert_eq!(send(&h.submit, req(Method::GET, "/api/room/scrapbook")).await.status, StatusCode::NOT_FOUND);
+    let path = format!("/api/gm/prompts/{prompt_id}");
+    let edit = json!({"promptText":"  When? ", "answerText":"  Today ", "aboutMemberId":ov["members"][0]["id"], "assignedAct":"hot-seat"});
+    let edited = send(&h.gm, json_req(Method::PATCH, &path, edit)).await.json();
+    assert_eq!(edited["promptText"], "When?");
+    assert_eq!(edited["answerText"], "Today");
+    assert_eq!(edited["aboutMemberId"], ov["members"][0]["id"]);
+    for invalid in [json!({"promptText":" "}), json!({"answerText":""}), json!({"promptText":"a".repeat(281)}),
+                    json!({"answerText":"a".repeat(1001)}), json!({"aboutMemberId":"ghost","status":"rejected"})] {
+        assert_eq!(send(&h.gm, json_req(Method::PATCH, &path, invalid)).await.status, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(send(&h.gm, json_req(Method::PATCH, &path, json!({}))).await.json(), edited);
+    for clear in [Value::Null, json!("  ")] {
+        let cleared = send(&h.gm, json_req(Method::PATCH, &path, json!({"aboutMemberId":clear}))).await.json();
+        assert!(cleared["aboutMemberId"].is_null());
+        assert_eq!(cleared["assignedAct"], "hot-seat");
+    }
+
     let p = send(&h.gm, json_req(Method::PATCH, &format!("/api/gm/prompts/{prompt_id}"), json!({"status": "rejected", "assignedAct": "awards"}))).await;
     assert_eq!(p.status, StatusCode::OK);
     assert_eq!(p.json()["status"], "rejected");

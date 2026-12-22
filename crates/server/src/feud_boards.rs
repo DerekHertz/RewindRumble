@@ -26,7 +26,7 @@ pub const MAX_BOARD_ANSWER_CHARS: usize = 60;
 pub const MAX_CUSTOM_BOARDS: usize = 80;
 pub const MAX_PITCHES_PER_MEMBER: usize = 5;
 /// Family Feud boards one show plays (Act 3).
-pub const MAX_SHOW_BOARDS: usize = 2;
+pub const MAX_SHOW_BOARDS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -556,12 +556,12 @@ mod tests {
         book.boards[0].approved = true;
         book.boards.push(FeudBoard { id: "g1".into(), source: FeudBoardSource::Gm, author_member_id: None, approved: true, ..book.boards[0].clone() });
         let ids: Vec<String> = book.show_boards(SpiceLevel::Unhinged).into_iter().map(|b| b.id).collect();
-        assert_eq!(ids, ["p1", "g1"]);
+        assert_eq!(ids, ["p1", "g1", "builtin-unhinged-1"]);
         // Free a slot and check that a disabled built-in is skipped.
         book.boards.retain(|b| b.id != "g1");
         book.builtin_overrides.push(FeudBoard { approved: false, ..builtin_boards()[0].clone() });
         let ids: Vec<String> = book.show_boards(SpiceLevel::Unhinged).into_iter().map(|b| b.id).collect();
-        assert_eq!(ids, ["p1", "builtin-unhinged-2"]);
+        assert_eq!(ids, ["p1", "builtin-unhinged-2", "builtin-unhinged-3"]);
     }
 
     #[test]

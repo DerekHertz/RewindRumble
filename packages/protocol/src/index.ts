@@ -68,7 +68,7 @@ export type MediaKind = "photo" | "video";
 
 export type SubmissionStatus = "pending" | "approved" | "rejected";
 
-export type AssignedAct = "unassigned" | "receipts" | "freeze-frame" | "switchboard" | "awards";
+export type AssignedAct = "unassigned" | "receipts" | "freeze-frame" | "hot-seat" | "jeopardy" | "scrapbook";
 
 export interface SubmissionItem {
   id: string;
@@ -275,6 +275,7 @@ export interface GmStudioOverview {
   chatStats: ChatStatsSummary | null;
   /** Playable Who Wrote That and Survey Says rounds reserved in Hot Seat. */
   importedHotSeatRounds?: number;
+  playableSurveySays?: number;
   surveyQuestions: SurveyQuestion[];
   /** Every player's survey answers (GM port only) */
   surveyAnswers: SurveyAnswer[];
@@ -286,6 +287,9 @@ export interface CreateMemberRequest {
 }
 
 export interface ModerateItemRequest {
+  promptText?: string;
+  answerText?: string;
+  aboutMemberId?: string | null;
   status?: SubmissionStatus;
   assignedAct?: AssignedAct;
   happenedAt?: string | null;

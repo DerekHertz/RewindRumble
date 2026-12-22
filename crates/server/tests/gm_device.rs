@@ -836,3 +836,47 @@ async fn a_pairing_expires_on_the_server_and_closes_its_socket() {
     let (_, v) = call(&s.state, laptop(Method::GET, "/api/gm/gm-devices")).await;
     assert_eq!(v["devices"], json!([]), "the slot is free again");
 }
+
+#[tokio::test]
+async fn wifi_scrapbook_serves_only_current_public_photos_without_member_fields() {
+    let s = server().await;
+    let ids = add_media(&s.state, "grandma-rose").await;
+    let url = format!("/api/room/media/{}/file", ids[1]);
+    for (act, status, visible) in [
+        (AssignedAct::Receipts, SubmissionStatus::Approved, false),
+        (AssignedAct::Scrapbook, SubmissionStatus::Pending, true),
+        (AssignedAct::Jeopardy, SubmissionStatus::Approved, false),
+        (AssignedAct::Scrapbook, SubmissionStatus::Rejected, false),
+    ] {
+        {
+            let mut store = s.state.store.lock().await;
+            let m = store.media.iter_mut().find(|m| m.id == ids[1]).unwrap();
+            m.assigned_act = act;
+            m.status = status;
+            m.happened_at = Some("2026-04-09".into());
+        }
+        let list = get_as(&s.state, "/api/room/scrapbook", PHONE, None, &[]).await;
+        assert_eq!(list.status, StatusCode::OK);
+        let expected = json!({"id":ids[1],"url":url,"caption":"Receipt number 1","happenedAt":"2026-04-09"});
+        assert_eq!(list.json["photos"], if visible { json!([expected]) } else { json!([]) });
+        let file = get_as(&s.state, &url, PHONE, None, &[]).await;
+        assert_eq!(file.status, if visible { StatusCode::OK } else { StatusCode::NOT_FOUND });
+    }
+
+    // Auto overflow uses the same ten slots as the live deck. Moving a
+    // selected item to Jeopardy makes the overflow private again.
+    {
+        let mut store = s.state.store.lock().await;
+        let mut copy = store.media.iter().find(|m| m.id == ids[0]).unwrap().clone();
+        for n in 2..=10 {
+            copy.id = format!("med-{n}");
+            store.media.push(copy.clone());
+        }
+        let last = store.media.iter_mut().find(|m| m.id == ids[1]).unwrap();
+        last.assigned_act = AssignedAct::Unassigned;
+        last.status = SubmissionStatus::Approved;
+    }
+    assert_eq!(get_as(&s.state, &url, PHONE, None, &[]).await.status, StatusCode::OK);
+    s.state.store.lock().await.media.last_mut().unwrap().assigned_act = AssignedAct::Jeopardy;
+    assert_eq!(get_as(&s.state, &url, PHONE, None, &[]).await.status, StatusCode::NOT_FOUND);
+}

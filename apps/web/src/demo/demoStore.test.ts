@@ -142,7 +142,14 @@ describe("moderation", () => {
   it("moderates and deletes prompts", () => {
     const store = makeStore();
     const p = store.createPrompt("demo-uncle-leo", { category: "brag-or-disaster", promptText: "Brag", answerText: "Ran a 5k" });
-    expect(store.moderatePrompt(p.id, { status: "rejected", assignedAct: "awards" })).toMatchObject({ status: "rejected", assignedAct: "awards" });
+    const aboutMemberId = store.getOverview().members[0].id;
+    expect(store.moderatePrompt(p.id, { promptText: "  Race? ", answerText: " 5k ", aboutMemberId, assignedAct: "hot-seat" }))
+      .toMatchObject({ promptText: "Race?", answerText: "5k", aboutMemberId, assignedAct: "hot-seat" });
+    for (const patch of [{ promptText: " " }, { answerText: "a".repeat(1001) }, { aboutMemberId: "unknown" }]) {
+      expect(() => store.moderatePrompt(p.id, { status: "rejected", ...patch })).toThrow();
+    }
+    expect(store.moderatePrompt(p.id, { aboutMemberId: " " })).toMatchObject({ status: "pending", aboutMemberId: null });
+    expect(store.moderatePrompt(p.id, { status: "rejected", assignedAct: "jeopardy" })).toMatchObject({ status: "rejected", assignedAct: "jeopardy" });
     store.deletePrompt(p.id);
     expect(store.getOverview().prompts).toHaveLength(0);
   });

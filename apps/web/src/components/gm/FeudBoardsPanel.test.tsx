@@ -13,7 +13,7 @@ const b = (id: string, source: FeudBoardListItem["source"], extra: Partial<FeudB
 });
 
 describe("DER-76 GM Studio: which Family Feud boards play tonight", () => {
-  it("approved pitches first, then GM boards, then built-ins of the show's spice, at most 2", () => {
+  it("approved pitches first, then GM boards, then built-ins of the show's spice, at most 3", () => {
     const boards = [
       b("bi-cozy", "builtin", { spice: "cozy" }),
       b("bi-hot", "builtin", { spice: "unhinged" }),
@@ -24,7 +24,7 @@ describe("DER-76 GM Studio: which Family Feud boards play tonight", () => {
     expect(playingBoardIds(boards.filter((item) => item.source !== "gm"), "unhinged")).toEqual(["p1", "bi-hot"]);
     expect(playingBoardIds(boards.filter((item) => item.source !== "gm"), "cozy")).toEqual(["p1", "bi-cozy"]);
     expect(playingBoardIds([...boards, b("gm2", "gm"), b("gm3", "gm")], "cozy")).toHaveLength(SHOW_BOARDS);
-    expect(playingBoardIds([...boards, b("gm2", "gm"), b("gm3", "gm")], "cozy")).toEqual(["p1", "gm1"]);
+    expect(playingBoardIds([...boards, b("gm2", "gm"), b("gm3", "gm")], "cozy")).toEqual(["p1", "gm1", "gm2"]);
     expect(playingBoardIds([], "cozy")).toEqual([]);
   });
 });

@@ -195,6 +195,7 @@ pub(crate) fn build_overview(state: &AppState, store: &Store) -> GmStudioOvervie
         media: store.media.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
         prompts: store.prompts.clone(),
         chat_stats: store.chat_stats.clone(),
+        playable_survey_says: crate::show::playable_surveys(&store.feud).count(),
         imported_hot_seat_rounds: crate::show::playable_imported_feud_rounds(
             &store.feud,
             &store.members.iter().map(|m| (m.id.clone(), m.name.clone())).collect::<Vec<_>>(),
@@ -522,6 +523,19 @@ async fn moderate_prompt(
     ApiJson(req): ApiJson<ModerateItemRequest>,
 ) -> ApiResult<Json<PromptSubmission>> {
     let mut store = state.store.lock().await;
+    let validate = |value: String, limit: usize| {
+        let text = value.trim();
+        if text.is_empty() || text.chars().count() > limit {
+            return Err(ApiError::bad_request("bad_request", "Prompt and answer must be non-empty and within the character limits"));
+        }
+        Ok(text.to_owned())
+    };
+    let prompt = req.prompt_text.map(|s| validate(s, crate::submit::MAX_PROMPT_CHARS)).transpose()?;
+    let answer = req.answer_text.map(|s| validate(s, crate::submit::MAX_ANSWER_CHARS)).transpose()?;
+    let about = req.about_member_id.map(|id| id.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()));
+    if about.as_ref().and_then(Option::as_ref).is_some_and(|id| store.member(id).is_none()) {
+        return Err(ApiError::bad_request("bad_request", "Unknown roster member"));
+    }
     let p = store
         .prompts
         .iter_mut()
@@ -532,6 +546,15 @@ async fn moderate_prompt(
     }
     if let Some(a) = req.assigned_act {
         p.assigned_act = a;
+    }
+    if let Some(text) = prompt {
+        p.prompt_text = text;
+    }
+    if let Some(text) = answer {
+        p.answer_text = text;
+    }
+    if let Some(id) = about {
+        p.about_member_id = id;
     }
     let out = p.clone();
     store.save_prompts()?;

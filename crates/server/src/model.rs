@@ -164,11 +164,13 @@ pub enum SubmissionStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AssignedAct {
+    #[serde(alias = "switchboard", alias = "awards")]
     Unassigned,
     Receipts,
     FreezeFrame,
-    Switchboard,
-    Awards,
+    HotSeat,
+    Jeopardy,
+    Scrapbook,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -372,6 +374,7 @@ pub struct GmStudioOverview {
     pub chat_stats: Option<ChatStatsSummary>,
     #[serde(default)]
     pub imported_hot_seat_rounds: usize,
+    pub playable_survey_says: usize,
     pub survey_questions: Vec<SurveyQuestion>,
     pub survey_answers: Vec<SurveyAnswer>,
 }
@@ -403,6 +406,10 @@ where
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModerateItemRequest {
+    pub prompt_text: Option<String>,
+    pub answer_text: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub about_member_id: Option<Option<String>>,
     pub status: Option<SubmissionStatus>,
     pub assigned_act: Option<AssignedAct>,
     pub caption: Option<String>,
@@ -630,4 +637,11 @@ pub struct DemoMember {
 
 pub fn now_iso() -> String {
     chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+#[test]
+fn legacy_act_tags_load_as_unassigned() {
+    for tag in [r#""switchboard""#, r#""awards""#] {
+        assert_eq!(serde_json::from_str::<AssignedAct>(tag).unwrap(), AssignedAct::Unassigned);
+    }
 }

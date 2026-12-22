@@ -5239,9 +5239,9 @@ async fn sentence_self_check(world: &World) -> Vec<String> {
     let phases = act3_phases(world).await;
     let in_order = phases.len() == kinds.len() && phases.iter().all(Option::is_some) && phases.windows(2).all(|w| w[0] <= w[1]);
     let count = |k: RoundKind| kinds.iter().filter(|x| **x == k).count();
-    let shape = kinds.last() == Some(&J) && count(J) == 1 && count(S) == 2 && count(F) >= 2 && in_order;
+    let shape = kinds.last() == Some(&J) && count(J) == 1 && count(S) == 3 && count(F) == 3 && in_order;
     if !shape {
-        fails.push(format!("SH17 control: Act 3 must play both sentences, the boards and Jeopardy last, phase by phase: {kinds:?} {phases:?}"));
+        fails.push(format!("SH17 control: Act 3 must play three sentences, three boards and Jeopardy last, phase by phase: {kinds:?} {phases:?}"));
     }
     let state = &world.state;
     let mut r = fresh(world).await;
@@ -5476,12 +5476,12 @@ async fn sentence_seat_check(world: &World) -> Vec<String> {
     fails
 }
 
-/// DER-183: only playable local questions occupy the six survey slots.
+/// DER-183: only playable local questions occupy the eight survey slots.
 async fn survey_cap_control(world: &World) -> bool {
     use rewind_rumble_server::model::{SurveyQuestion, SurveyQuestionKind};
     {
         let mut store = world.state.store.lock().await;
-        store.survey_questions = (0..13).map(|i| SurveyQuestion {
+        store.survey_questions = (0..15).map(|i| SurveyQuestion {
             id: format!("cap-{i}"),
             kind: if i < 6 { SurveyQuestionKind::Scenario } else { SurveyQuestionKind::Wyr },
             prompt: format!("Cap poll {i}"),
@@ -5490,18 +5490,18 @@ async fn survey_cap_control(world: &World) -> bool {
         }).collect();
     }
     let polls: Vec<_> = act3_layout(world).await.into_iter().filter(|(k, _)| *k == RoundKind::Wyr).map(|(_, title)| title).collect();
-    if polls != (6..12).map(|i| format!("Cap poll {i}")).collect::<Vec<_>>() {
+    if polls != (6..14).map(|i| format!("Cap poll {i}")).collect::<Vec<_>>() {
         return false;
     }
-    // Eight bank rounds and two imported live polls leave five local slots.
+    // Ten bank rounds and six imported live polls leave six local slots.
     {
         let mut store = world.state.store.lock().await;
         let sample = store.feud.survey_says[0].clone();
         store.feud.who_wrote_that.clear();
-        store.feud.survey_says = (0..8).map(|i| rewind_rumble_server::feud::SurveySaysRound {
+        store.feud.survey_says = (0..11).map(|i| rewind_rumble_server::feud::SurveySaysRound {
             id: format!("ss-{i}"), prompt: format!("Survey {i}"), ..sample.clone()
         }).collect();
-        for i in 0..2 {
+        for i in 0..6 {
             store.survey_questions.insert(0, SurveyQuestion {
                 id: format!("forms-ml-{i}"), kind: SurveyQuestionKind::MostLikely,
                 prompt: format!("Imported poll {i}"), choices: vec![], allow_custom_answer: false,
@@ -5510,7 +5510,7 @@ async fn survey_cap_control(world: &World) -> bool {
     }
     let layout = act3_layout(world).await;
     let count = |kind| layout.iter().filter(|(k, _)| *k == kind).count();
-    (count(RoundKind::SurveySays), count(RoundKind::MostLikely), count(RoundKind::Wyr)) == (8, 2, 5)
+    (count(RoundKind::SurveySays), count(RoundKind::MostLikely), count(RoundKind::Wyr)) == (10, 6, 6)
 }
 
 /// The explorer's Hot Seat deck, round by round (via `show-jump-round`).

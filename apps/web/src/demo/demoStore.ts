@@ -549,9 +549,19 @@ export class DemoStore {
   moderatePrompt(promptId: string, req: ModerateItemRequest): PromptSubmission {
     const p = this.state.prompts.find((x) => x.id === promptId);
     if (!p) notFound();
+    const prompt = req.promptText?.trim();
+    const answer = req.answerText?.trim();
+    const about = req.aboutMemberId?.trim() || null;
+    if ((prompt !== undefined && (!prompt || [...prompt].length > 280)) ||
+        (answer !== undefined && (!answer || [...answer].length > 1000)) ||
+        (about && !this.state.members.some((m) => m.id === about))) {
+      throw new ApiError(400, "bad_request", "Check prompt, answer and roster member.");
+    }
+    if (prompt !== undefined) p.promptText = prompt;
+    if (answer !== undefined) p.answerText = answer;
+    if (req.aboutMemberId !== undefined) p.aboutMemberId = about;
     if (req.status !== undefined) p.status = req.status;
     if (req.assignedAct !== undefined) p.assignedAct = req.assignedAct as AssignedAct;
-    if (req.caption !== undefined) p.answerText = req.caption;
     return structuredClone(p);
   }
 

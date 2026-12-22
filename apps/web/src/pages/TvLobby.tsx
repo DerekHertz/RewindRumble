@@ -1,3 +1,4 @@
+import { LobbyScrapbook, useScrapbook } from "../components/lobby/LobbyScrapbook";
 import { shouldHeckleGlass } from "../components/lobby/tomatoMath";
 import { tomatoSplatDataUrl } from "../components/lobby/tomatoSplat";
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
@@ -645,6 +646,7 @@ export default function TvLobby() {
   }, [reactions]);
 
   const actShow = isActShow(show) ? show : null;
+  const photos = useScrapbook(status === "live" && !actShow);
   // Act 2: the clip player reports when it really pauses on the freeze frame (and when it rolls again).
   const [clip, setClip] = useState<ClipSignal | null>(null);
   useEffect(() => {
@@ -763,25 +765,28 @@ export default function TvLobby() {
 
       {/* Like the dock and mini-QR, the title card steps aside while the QR is snapped flat (clear quiet zone). */}
       {lobbyHud && (
-        <header className="rr-tv-hud-tl rr-tv-card">
-          <h1 className="rr-tv-title">
-            REWIND RUMBLE <b>{shortYear(room?.year ?? 2026)}</b>
-          </h1>
-          <div className="rr-tv-count" data-testid="tv-count">
-            <PeopleIcon /> {connected.length} / {seats} <small>IN LOBBY</small>
-          </div>
-          {/* Test-readable (#117): the rider set this crown was picked from, in the same render as the name. */}
-          <div className="rr-tv-monarch" data-testid="tv-monarch" data-monarch={monarchId ?? ""} data-slab-riders={[...riders.keys()].join(" ")}>
-            👑 QR Moon Monarch
-            {monarch ? (
-              <>
-                : <strong>{monarch}</strong>
-              </>
-            ) : (
-              " — jump on the QR!"
-            )}
-          </div>
-        </header>
+        <div className="rr-tv-hud-tl-col">
+          <header className="rr-tv-hud-tl rr-tv-card">
+            <h1 className="rr-tv-title">
+              REWIND RUMBLE <b>{shortYear(room?.year ?? 2026)}</b>
+            </h1>
+            <div className="rr-tv-count" data-testid="tv-count">
+              <PeopleIcon /> {connected.length} / {seats} <small>IN LOBBY</small>
+            </div>
+            {/* Test-readable (#117): the rider set this crown was picked from, in the same render as the name. */}
+            <div className="rr-tv-monarch" data-testid="tv-monarch" data-monarch={monarchId ?? ""} data-slab-riders={[...riders.keys()].join(" ")}>
+              👑 QR Moon Monarch
+              {monarch ? (
+                <>
+                  : <strong>{monarch}</strong>
+                </>
+              ) : (
+                " — jump on the QR!"
+              )}
+            </div>
+          </header>
+          {!actShow && photos.length > 0 && <LobbyScrapbook photos={photos} />}
+        </div>
       )}
 
       {/* Kept mounted (act stages hold local state) but hidden while the QR is snapped flat, reloads included. */}

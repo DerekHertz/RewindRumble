@@ -21,9 +21,10 @@ import {
 import type { GmPanelProps } from "./RosterPanel";
 import { FeudBoardsPanel } from "./FeudBoardsPanel";
 import { SentenceStartersPanel } from "./SentenceStartersPanel";
+import { routedPrompts } from "./moderationPlan";
 
-const SHOW_QUESTIONS = 6;
-const MAX_OPEN_WALLS = 4;
+const SHOW_QUESTIONS = 8;
+const MAX_OPEN_WALLS = 6;
 const PLAYS = "▶ Plays tonight";
 const IMPORT = "CSV import · separate cap";
 
@@ -54,7 +55,7 @@ export function classifySurvey(questions: SurveyQuestionInput[], answers: Survey
       playable = written || picked;
     }
     if (!playable) return "Needs answers to play";
-    if (board && boards >= 2) return "Over 2-board cap — won't play";
+    if (board && boards >= 4) return "Over 4-board cap — won't play";
     if (!imported && local >= SHOW_QUESTIONS) return "Over cap — won't play";
     if (board) boards++;
     else classic.push(index);
@@ -65,9 +66,9 @@ export function classifySurvey(questions: SurveyQuestionInput[], answers: Survey
 
   // The server reserves the bank and all kept boards first, even when a
   // board occurs later in the draft. Imported live polls share the rest.
-  const classicBudget = Math.max(0, 15 - Math.min(8, Math.max(0, importedHotSeatRounds)) - boards - openWalls);
+  const classicBudget = Math.max(0, 22 - Math.min(10, Math.max(0, importedHotSeatRounds)) - boards - openWalls);
   for (const index of classic.slice(classicBudget)) {
-    labels[index] = "Over 15-round cap — won't play";
+    labels[index] = "Over 22-round cap — won't play";
   }
   return labels;
 }
@@ -124,7 +125,7 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
   const [draft, setDraft] = useState<SurveyQuestionInput[]>(() => toDraft(questions));
   // Forms Most Likely To imports have their own pool in ShowDeck.
   const local = draft.filter((q) => !q.id?.startsWith("forms-ml-"));
-  const plan = classifySurvey(draft, answers, overview.members.map((m) => m.id), overview.importedHotSeatRounds ?? 0);
+  const plan = classifySurvey(draft, answers, overview.members.map((m) => m.id), (overview.importedHotSeatRounds ?? 0) + routedPrompts(overview.prompts ?? [], overview.members).length);
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

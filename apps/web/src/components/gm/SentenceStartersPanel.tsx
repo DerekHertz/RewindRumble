@@ -1,7 +1,7 @@
 /**
  * DER-79 GM Studio → 🔥 Survey → Finish the Sentence Starters: review player pitches (approve / bench), toggle or edit
  * any starter (a built-in keeps the edit as an override; Restore undoes it), add your own, delete pitches and your own.
- * Up to 2 approved starters play in Act 4 (player pitches first, then the GM's, then the built-ins of the show's spice).
+ * Up to 3 approved starters play in Act 4 (player pitches first, then the GM's, then the built-ins of the show's spice).
  */
 import { useEffect, useState } from "react";
 import { ArcadeButton, ToyBadge, ToyCard } from "@rewind-rumble/design-system";
@@ -11,7 +11,7 @@ import { BuiltinsToggle, keepDraft } from "./BuiltinsToggle";
 import { normalizeStarter, STARTER_BLANK, starterProblem } from "../../lib/sentenceStarters";
 
 /** Starters a show plays at most (`MAX_SHOW_STARTERS`). */
-export const SHOW_STARTERS = 2;
+export const SHOW_STARTERS = 3;
 
 const SOURCE_LABEL: Record<SentenceStarterListItem["source"], string> = { player: "Player pitch", gm: "GM starter", builtin: "Built-in" };
 
