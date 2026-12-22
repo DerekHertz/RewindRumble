@@ -4641,6 +4641,9 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
                 let mut rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
                 let mut world = new_world(base);
                 if t == 0 {
+                    if let Err(message) = rt.block_on(scrapbook_control(&new_world(base))) {
+                        self_fail.lock().unwrap().push(message);
+                    }
                     if !rt.block_on(survey_cap_control(&new_world(base))) {
                         self_fail.lock().unwrap().push("DER-183: survey lineup violated the local or combined cap".into());
                     }
@@ -5474,6 +5477,59 @@ async fn sentence_seat_check(world: &World) -> Vec<String> {
         fails.push("PR #161 checker: a blipped writer made a spectator was not flagged".into());
     }
     fails
+}
+
+/// A frozen show must keep its upcoming photos private even if the GM
+/// changes the live assignments. After reset the same files must be public.
+async fn scrapbook_control(world: &World) -> Result<(), String> {
+    use crate::guard::{build, BodyKind, Ctx};
+    use crate::world::send;
+    use axum::http::Method;
+    use rewind_rumble_server::model::{AssignedAct, MediaKind, SubmissionStatus};
+
+    let state = &world.state;
+    {
+        let mut store = state.store.lock().await;
+        let photo = store.media[0].clone();
+        store.media = (1..=11).map(|i| {
+            let mut m = photo.clone();
+            m.id = format!("photo-{i}");
+            m.kind = MediaKind::Photo;
+            m.status = SubmissionStatus::Approved;
+            m.assigned_act = if i == 11 { AssignedAct::Jeopardy } else { AssignedAct::Unassigned };
+            m
+        }).collect();
+        store.prompts.clear();
+    }
+    let phone = Ctx { name: "phone", gm_listener: true, peer: "192.168.1.55:41000", headers: vec![("host", "192.168.1.5:3001")] };
+    let get = |path: &str| send(world.gm.clone(), build(&Method::GET, path, &BodyKind::None, &phone).unwrap());
+    // Photo 10 falls out of the live lineup. Photo 11 is already on
+    // the frozen Jeopardy board even after a move to scrapbook-only.
+    for (number, act) in [(10, AssignedAct::Receipts), (11, AssignedAct::Scrapbook)] {
+        state.store.lock().await.media[10].assigned_act = AssignedAct::Jeopardy;
+        let mut run = fresh(world).await;
+        exec(state, &mut run, SOp::Start).await;
+        exec(state, &mut run, SOp::Next).await;
+        if get("/api/room/media/photo-1/file").await.0 != 200 {
+            return Err("DER-213: first Receipt was not shown".into());
+        }
+        state.store.lock().await.media[10].assigned_act = act;
+        let id = format!("photo-{number}");
+        let path = format!("/api/room/media/{id}/file");
+        for reset in [false, true] {
+            if reset {
+                exec(state, &mut run, SOp::Reset).await;
+            }
+            let (status, body) = get("/api/room/scrapbook").await;
+            let list: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let listed = list["photos"].as_array().is_some_and(|items| items.iter().any(|p| p["id"] == id));
+            let file = get(&path).await.0;
+            if status != 200 || listed != reset || file != if reset { 200 } else { 404 } {
+                return Err(format!("DER-213: {id} after reset={reset}: list={status}, listed={listed}, file={file}"));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// DER-183: only playable local questions occupy the eight survey slots.
