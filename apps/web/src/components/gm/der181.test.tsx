@@ -462,7 +462,7 @@ describe("D-35 prompt actions", () => {
       moderatePrompt: vi.fn().mockResolvedValue(prompt),
       createSentenceStarter: vi.fn(),
       listFeudBoards: vi.fn().mockResolvedValue({ boards: [board("trip", "gm")] }),
-      updateFeudBoard: vi.fn(),
+      updateFeudBoard: vi.fn().mockResolvedValue({ boards: [] }),
       createFeudBoard: vi.fn(),
     };
     const api = { gm } as unknown as ApiClient;
@@ -492,6 +492,58 @@ describe("D-35 prompt actions", () => {
     await s.click("Save");
     expect(gm.createSentenceStarter).toHaveBeenCalledWith({ text: prompt.promptText });
     expect(s.text()).toContain("Added to Sentence Starters");
+  });
+
+  it.each(["sequential", "overlapping"])("keeps both promotions after %s saves to the same board", async (timing) => {
+    let current = board("trip", "gm");
+    const gm = {
+      listFeudBoards: async () => ({ boards: [current] }),
+      updateFeudBoard: async (_id: string, patch: Pick<FeudBoardListItem, "answers">) => {
+        current = { ...current, ...patch };
+        return { boards: [current] };
+      },
+    };
+    const api = { gm } as unknown as ApiClient;
+    const card = (answerText: string) => PromptTools({ api, members: [], prompt: { ...prompt, id: answerText, answerText }, onSaved: vi.fn() });
+    const s = screen(() => <>{card("Camping")}{card("Hiking")}</>);
+    for (const n of [0, 1]) {
+      await s.click("Send to Family Feud");
+      await s.click("Add to existing board", n);
+    }
+    if (timing === "overlapping") {
+      const saves = s.draw().filter((e) => e.props.onClick && textOf(e) === "Save");
+      await Promise.all(saves.map((e) => (e.props.onClick as () => Promise<void>)()));
+    } else {
+      await s.click("Save");
+      await s.click("Save");
+    }
+    expect(current.answers.map((a) => a.label)).toEqual(["A", "B", "C", "Camping", "Hiking"]);
+    expect(current.answers.every((a) => a.points >= 1)).toBe(true);
+    expect(current.answers.reduce((sum, a) => sum + a.points, 0)).toBe(100);
+  });
+
+  it("takes points from multiple rows without dropping any answer below one", async () => {
+    const { s, gm } = mountTools();
+    await s.click("Send to Family Feud");
+    await s.click("Add to existing board");
+    const points = s.draw().find((e) => e.props["aria-label"] === "Points 4")!;
+    (points.props.onChange as (e: unknown) => void)({ target: { value: "97" } });
+    await s.click("Save");
+    expect(gm.updateFeudBoard).toHaveBeenCalledWith("trip", { answers: [
+      { label: "A", points: 1 }, { label: "B", points: 1 }, { label: "C", points: 1 }, { label: "Camping", points: 97 },
+    ] });
+  });
+
+  it.each(["deleted", "full"])("leaves a newly %s board untouched at save", async (change) => {
+    const { s, gm } = mountTools();
+    await s.click("Send to Family Feud");
+    await s.click("Add to existing board");
+    const full = { ...board("trip", "gm"), answers: [40, 20, 15, 10, 10, 5].map((points, i) => ({ label: String(i), points })) };
+    gm.listFeudBoards.mockResolvedValue({ boards: change === "deleted" ? [] : [full] });
+    await s.click("Save");
+    expect(s.draw().some((e) => e.props.role === "alert")).toBe(true);
+    expect(s.text()).not.toContain("Added to Family Feud");
+    expect(gm.updateFeudBoard).not.toHaveBeenCalled();
   });
 
   it("adds an answer while preserving the existing board total", async () => {

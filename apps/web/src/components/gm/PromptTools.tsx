@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ToyBadge } from "@rewind-rumble/design-system";
-import { FEUD_BOARD_MAX_ANSWERS, type FamilyMember, type FeudBoardListItem, type PromptSubmission } from "@rewind-rumble/protocol";
+import { FEUD_BOARD_MAX_ANSWERS, type FamilyMember, type FeudBoardAnswer, type FeudBoardListItem, type FeudBoardsResponse, type PromptSubmission } from "@rewind-rumble/protocol";
 import { friendlyError, type ApiClient } from "../../api/client";
 import { boardProblem, pitchPoints } from "../../lib/feudBoards";
 import { starterProblem } from "../../lib/sentenceStarters";
@@ -13,6 +13,43 @@ type Props = {
   onSaved: (p: PromptSubmission) => void;
 };
 
+function availableBoards(list: FeudBoardsResponse) {
+  return list.boards.filter((b) => b.answers.length < FEUD_BOARD_MAX_ANSWERS && (b.source !== "builtin" || list.includeBuiltins));
+}
+
+// Keep the submitted row separate from the preview. Only this row is
+// carried forward when another card changes the board before Save.
+function withPromotion(board: FeudBoardListItem, added: FeudBoardAnswer) {
+  const rows = board.answers.map((a) => ({ ...a }));
+  for (let i = 0; i < added.points; i++) {
+    const donor = rows.reduce((best, row) => row.points > best.points ? row : best);
+    if (donor.points <= 1) break;
+    donor.points--;
+  }
+  return [...rows, added];
+}
+
+// Cards share a client. Serialize their read/merge/write so two Save clicks
+// cannot both read the same board while the first update is in flight.
+const pendingPromotion = new WeakMap<ApiClient, Promise<void>>();
+
+function promote(api: ApiClient, boardId: string, added: FeudBoardAnswer) {
+  const previous = pendingPromotion.get(api) ?? Promise.resolve();
+  const save = previous.then(async () => {
+    const boards = availableBoards(await api.gm.listFeudBoards());
+    const latest = boards.find((b) => b.id === boardId);
+    if (!latest) return { boards, issue: "This board is full or no longer available. Choose another board." };
+    const answers = withPromotion(latest, added);
+    const issue = boardProblem(latest.prompt, answers);
+    if (issue) return { boards, issue };
+    const updated = await api.gm.updateFeudBoard(boardId, { answers });
+    return { boards: availableBoards(updated), issue: null };
+  });
+  // A failed request belongs to its own card and must not block the next one.
+  pendingPromotion.set(api, save.then(() => undefined, () => undefined));
+  return save;
+}
+
 export function PromptTools({ api, prompt, members, onSaved }: Props) {
   const [tool, setTool] = useState<Tool | null>(null);
   const [text, setText] = useState("");
@@ -20,7 +57,8 @@ export function PromptTools({ api, prompt, members, onSaved }: Props) {
   const [about, setAbout] = useState("");
   const [boards, setBoards] = useState<FeudBoardListItem[]>([]);
   const [boardId, setBoardId] = useState("");
-  const [answers, setAnswers] = useState<FeudBoardListItem["answers"]>([]);
+  const [draft, setDraft] = useState<FeudBoardAnswer[]>([]);
+  const [added, setAdded] = useState<FeudBoardAnswer>({ label: "", points: 1 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [sent, setSent] = useState(false);
@@ -32,20 +70,17 @@ export function PromptTools({ api, prompt, members, onSaved }: Props) {
     setAnswer(prompt.answerText);
     setAbout(prompt.aboutMemberId ?? "");
     setTool(next);
+    setBoardId("");
     if (next === "new") {
-      setBoardId("");
-      setAnswers(pitchPoints(4).map((points, i) => ({ points, label: i === 0 ? prompt.answerText : "" })));
+      setSent(false);
+      setDraft(pitchPoints(4).map((points, i) => ({ points, label: i === 0 ? prompt.answerText : "" })));
     }
   }
 
   function selectBoard(board: FeudBoardListItem) {
     setBoardId(board.id);
-    setText(board.prompt);
-    // Reserve a point from the largest row, leaving the total at 100 for editing.
-    const highest = Math.max(...board.answers.map((a) => a.points));
-    const donor = board.answers.findIndex((a) => a.points === highest);
-    setAnswers([...board.answers.map((a, i) => i === donor ? { ...a, points: a.points - 1 } : a),
-      { label: prompt.answerText, points: 1 }]);
+    setError("");
+    setAdded({ label: prompt.answerText, points: 1 });
   }
 
   async function existing() {
@@ -53,11 +88,10 @@ export function PromptTools({ api, prompt, members, onSaved }: Props) {
     setError("");
     try {
       const list = await api.gm.listFeudBoards();
-      const available = list.boards.filter((b) => b.answers.length < FEUD_BOARD_MAX_ANSWERS && (b.source !== "builtin" || list.includeBuiltins));
+      const available = availableBoards(list);
       setBoards(available);
       setTool("existing");
       setBoardId("");
-      setAnswers([]);
       if (available.length) selectBoard(available[0]);
     } catch (e) {
       setError(friendlyError(e));
@@ -67,8 +101,16 @@ export function PromptTools({ api, prompt, members, onSaved }: Props) {
   }
 
   const feud = tool === "new" || tool === "existing";
-  const problem = tool === "existing" && !boardId ? "No boards have room for another answer."
-    : feud ? boardProblem(text, answers) : tool === "starter" ? starterProblem(text) : null;
+  const selected = boards.find((b) => b.id === boardId);
+  const answers = tool === "existing" ? (selected ? withPromotion(selected, added) : []) : draft;
+  const problem = tool === "existing" && !selected ? (boards.length ? "Choose a board." : "No boards have room for another answer.")
+    : feud ? boardProblem(selected?.prompt ?? text, answers) : tool === "starter" ? starterProblem(text) : null;
+
+  function changeRow(index: number, patch: Partial<FeudBoardAnswer>) {
+    setError("");
+    if (tool === "existing") setAdded({ ...added, ...patch });
+    else setDraft(draft.map((row, j) => index === j ? { ...row, ...patch } : row));
+  }
 
   async function save() {
     if (!tool || problem || busy) return;
@@ -81,8 +123,17 @@ export function PromptTools({ api, prompt, members, onSaved }: Props) {
         await api.gm.createSentenceStarter({ text });
         setMade(true);
       } else {
-        if (tool === "existing") await api.gm.updateFeudBoard(boardId, { answers });
-        else await api.gm.createFeudBoard({ prompt: text, answers });
+        if (tool === "existing") {
+          const result = await promote(api, boardId, added);
+          setBoards(result.boards);
+          if (result.issue) {
+            if (!result.boards.some((b) => b.id === boardId)) setBoardId("");
+            setError(result.issue);
+            return;
+          }
+        } else {
+          await api.gm.createFeudBoard({ prompt: text, answers });
+        }
         setSent(true);
       }
       setTool(null);
@@ -107,7 +158,11 @@ export function PromptTools({ api, prompt, members, onSaved }: Props) {
         <button type="button" className="rr-tab" data-active={tool === "existing"} onClick={existing}>Add to existing board</button>
       </div>}
       {tool === "existing" ? <label className="rr-label">Board
-        <select className="rr-input rr-select" value={boardId} onChange={(e) => selectBoard(boards[e.target.selectedIndex])}>
+        <select className="rr-input rr-select" value={boardId} onChange={(e) => {
+          const board = boards.find((b) => b.id === e.target.value);
+          if (board) selectBoard(board);
+        }}>
+          {!boardId && <option value="" disabled>Choose a board</option>}
           {boards.map((b) => <option key={b.id} value={b.id}>{b.prompt}</option>)}
         </select>
       </label> : <label className="rr-label">{tool === "starter" ? "Sentence starter" : "Prompt"}
@@ -125,9 +180,11 @@ export function PromptTools({ api, prompt, members, onSaved }: Props) {
       </>}
       {feud && answers.map((a, i) => <div className="rr-row" key={i}>
         <input className="rr-input" aria-label={`Answer ${i + 1}`} placeholder={`Answer ${i + 1}`} value={a.label}
-          onChange={(e) => setAnswers(answers.map((row, j) => i === j ? { ...row, label: e.target.value } : row))} />
+          readOnly={tool === "existing" && i < answers.length - 1}
+          onChange={(e) => changeRow(i, { label: e.target.value })} />
         <input className="rr-input" aria-label={`Points ${i + 1}`} type="number" min={1} max={100} value={a.points}
-          onChange={(e) => setAnswers(answers.map((row, j) => i === j ? { ...row, points: Number(e.target.value) } : row))} />
+          readOnly={tool === "existing" && i < answers.length - 1}
+          onChange={(e) => changeRow(i, { points: Number(e.target.value) })} />
       </div>)}
       {problem && <small>{problem}</small>}
       <div className="rr-row">
