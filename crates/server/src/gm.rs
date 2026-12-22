@@ -43,6 +43,7 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         .route("/spice", get(get_spice).put(put_spice))
         .route("/feud-boards", get(crate::feud_boards::list_handler).post(crate::feud_boards::create_handler))
         .route("/feud-boards/builtins", put(crate::feud_boards::builtins_handler))
+        .route("/feud-boards/{board_id}/answers", post(crate::feud_boards::append_answer_handler))
         .route("/feud-boards/{board_id}", put(crate::feud_boards::update_handler).delete(crate::feud_boards::delete_handler))
         .route("/sentence-starters", get(crate::sentence_starters::list_handler).post(crate::sentence_starters::create_handler))
         .route("/sentence-starters/builtins", put(crate::sentence_starters::builtins_handler))

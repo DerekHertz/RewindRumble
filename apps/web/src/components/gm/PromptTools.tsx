@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ToyBadge } from "@rewind-rumble/design-system";
-import { FEUD_BOARD_MAX_ANSWERS, type FamilyMember, type FeudBoardAnswer, type FeudBoardListItem, type FeudBoardsResponse, type PromptSubmission } from "@rewind-rumble/protocol";
+import { FEUD_BOARD_MAX_ANSWERS, previewFeudAnswer, type FamilyMember, type FeudBoardAnswer, type FeudBoardListItem, type FeudBoardsResponse, type PromptSubmission } from "@rewind-rumble/protocol";
 import { friendlyError, type ApiClient } from "../../api/client";
 import { boardProblem, pitchPoints } from "../../lib/feudBoards";
 import { starterProblem } from "../../lib/sentenceStarters";
@@ -15,39 +15,6 @@ type Props = {
 
 function availableBoards(list: FeudBoardsResponse) {
   return list.boards.filter((b) => b.answers.length < FEUD_BOARD_MAX_ANSWERS && (b.source !== "builtin" || list.includeBuiltins));
-}
-
-// Keep the submitted row separate from the preview. Only this row is
-// carried forward when another card changes the board before Save.
-function withPromotion(board: FeudBoardListItem, added: FeudBoardAnswer) {
-  const rows = board.answers.map((a) => ({ ...a }));
-  for (let i = 0; i < added.points; i++) {
-    const donor = rows.reduce((best, row) => row.points > best.points ? row : best);
-    if (donor.points <= 1) break;
-    donor.points--;
-  }
-  return [...rows, added];
-}
-
-// Cards share a client. Serialize their read/merge/write so two Save clicks
-// cannot both read the same board while the first update is in flight.
-const pendingPromotion = new WeakMap<ApiClient, Promise<void>>();
-
-function promote(api: ApiClient, boardId: string, added: FeudBoardAnswer) {
-  const previous = pendingPromotion.get(api) ?? Promise.resolve();
-  const save = previous.then(async () => {
-    const boards = availableBoards(await api.gm.listFeudBoards());
-    const latest = boards.find((b) => b.id === boardId);
-    if (!latest) return { boards, issue: "This board is full or no longer available. Choose another board." };
-    const answers = withPromotion(latest, added);
-    const issue = boardProblem(latest.prompt, answers);
-    if (issue) return { boards, issue };
-    const updated = await api.gm.updateFeudBoard(boardId, { answers });
-    return { boards: availableBoards(updated), issue: null };
-  });
-  // A failed request belongs to its own card and must not block the next one.
-  pendingPromotion.set(api, save.then(() => undefined, () => undefined));
-  return save;
 }
 
 export function PromptTools({ api, prompt, members, onSaved }: Props) {
@@ -102,7 +69,7 @@ export function PromptTools({ api, prompt, members, onSaved }: Props) {
 
   const feud = tool === "new" || tool === "existing";
   const selected = boards.find((b) => b.id === boardId);
-  const answers = tool === "existing" ? (selected ? withPromotion(selected, added) : []) : draft;
+  const answers = tool === "existing" ? (selected ? previewFeudAnswer(selected.answers, added) : []) : draft;
   const problem = tool === "existing" && !selected ? (boards.length ? "Choose a board." : "No boards have room for another answer.")
     : feud ? boardProblem(selected?.prompt ?? text, answers) : tool === "starter" ? starterProblem(text) : null;
 
@@ -124,13 +91,8 @@ export function PromptTools({ api, prompt, members, onSaved }: Props) {
         setMade(true);
       } else {
         if (tool === "existing") {
-          const result = await promote(api, boardId, added);
-          setBoards(result.boards);
-          if (result.issue) {
-            if (!result.boards.some((b) => b.id === boardId)) setBoardId("");
-            setError(result.issue);
-            return;
-          }
+          const updated = await api.gm.appendFeudBoardAnswer(boardId, added);
+          setBoards(availableBoards(updated));
         } else {
           await api.gm.createFeudBoard({ prompt: text, answers });
         }

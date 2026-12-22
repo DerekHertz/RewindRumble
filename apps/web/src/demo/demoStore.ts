@@ -26,10 +26,11 @@ import type {
   UpdateAvatarRequest,
   UpsertSurveyAnswerRequest,
 } from "@rewind-rumble/protocol";
-import { parseNickname } from "@rewind-rumble/protocol";
+import { FEUD_BOARD_MAX_ANSWERS, parseNickname, previewFeudAnswer } from "@rewind-rumble/protocol";
 import demoFamily from "../../../../content/demo/family.json";
 import { ApiError, type ApiClient, type GmSettingsRequest, type ParseChatInput, type UploadMediaInput } from "../api/client";
 import { answerProblem, normalizeAnswer, pruneAnswers, surveyPreset, SurveyRuleError, validateQuestions } from "../lib/survey";
+import { MAX_FEUD_ANSWER_CHARS } from "../lib/feudBoards";
 import { DemoBingo } from "./demoBingo";
 import { DemoFeudBoards } from "./demoFeudBoards";
 import { DemoSentenceStarters } from "./demoSentenceStarters";
@@ -670,6 +671,23 @@ export function createDemoClient(store: DemoStore): ApiClient {
       loadSurveyPreset: (preset) => run(() => store.loadSurveyPreset(preset)),
       listFeudBoards: () => run(() => store.feud.list()),
       createFeudBoard: (req) => run(() => store.feud.create(req)),
+      appendFeudBoardAnswer: (id, req) => run(() => {
+        const board = store.feud.list().boards.find((b) => b.id === id);
+        if (!board) throw new ApiError(404, "not_found", "Not found");
+        if (Object.keys(req).some((k) => k !== "label" && k !== "points") || typeof req.label !== "string") {
+          throw new ApiError(400, "invalid_body", "Expected an answer and points.");
+        }
+        const label = req.label.replace(/[\p{Cc}\s]+/gu, " ").trim();
+        if (!label || Array.from(label).length > MAX_FEUD_ANSWER_CHARS || board.answers.some((a) => a.label.toLowerCase() === label.toLowerCase())) {
+          throw new ApiError(400, "invalid_feud_board", "Enter a unique answer of 1 to 60 characters.");
+        }
+        if (board.answers.length >= FEUD_BOARD_MAX_ANSWERS) throw new ApiError(400, "board_full", "This board is full. Choose another board.");
+        const slack = board.answers.reduce((sum, a) => sum + Math.max(0, a.points - 1), 0);
+        if (!Number.isInteger(req.points) || req.points < 1 || req.points > slack) {
+          throw new ApiError(400, "insufficient_points", "Choose 1 to " + slack + " points for the new answer.");
+        }
+        return store.feud.update(id, { answers: previewFeudAnswer(board.answers, { label, points: req.points }) });
+      }),
       updateFeudBoard: (id, req) => run(() => store.feud.update(id, req)),
       deleteFeudBoard: (id) => run(() => store.feud.remove(id)),
       setFeudBuiltins: (include) => run(() => store.feud.setIncludeBuiltins(include)),

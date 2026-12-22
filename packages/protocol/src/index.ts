@@ -488,6 +488,23 @@ export interface CreateFeudBoardRequest {
   answers: FeudBoardAnswer[];
 }
 
+/** Body of POST /api/gm/feud-boards/:id/answers. */
+export interface AppendFeudAnswerRequest {
+  label: string;
+  points: number;
+}
+
+/** Preview the server's transfer before ranking, keeping the editable row last. */
+export function previewFeudAnswer(answers: FeudBoardAnswer[], added: AppendFeudAnswerRequest): FeudBoardAnswer[] {
+  const rows = answers.map((a) => ({ ...a }));
+  for (let i = 0; i < added.points && rows.length; i++) {
+    const donor = rows.reduce((best, row) => row.points > best.points ? row : best);
+    if (donor.points <= 1) break;
+    donor.points--;
+  }
+  return [...rows, added];
+}
+
 /** Body of `PUT /api/gm/feud-boards/:id` (any subset). */
 export interface UpdateFeudBoardRequest {
   prompt?: string;

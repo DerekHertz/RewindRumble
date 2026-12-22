@@ -6,7 +6,8 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FeudBoardListItem, GmStudioOverview, SentenceStarterListItem, SurveyAnswer, SurveyQuestion } from "@rewind-rumble/protocol";
-import type { ApiClient } from "../../api/client";
+import { createDemoClient, DemoStore } from "../../demo/demoStore";
+import { ApiError, createApiClient, type ApiClient } from "../../api/client";
 import { BuiltinsToggle, keepDraft, type BuiltinsToggleProps } from "./BuiltinsToggle";
 import { FeudBoardsPanel, playingBoardIds } from "./FeudBoardsPanel";
 import { playingStarterIds, SentenceStartersPanel } from "./SentenceStartersPanel";
@@ -463,6 +464,7 @@ describe("D-35 prompt actions", () => {
       createSentenceStarter: vi.fn(),
       listFeudBoards: vi.fn().mockResolvedValue({ boards: [board("trip", "gm")] }),
       updateFeudBoard: vi.fn().mockResolvedValue({ boards: [] }),
+      appendFeudBoardAnswer: vi.fn().mockResolvedValue({ boards: [] }),
       createFeudBoard: vi.fn(),
     };
     const api = { gm } as unknown as ApiClient;
@@ -495,55 +497,81 @@ describe("D-35 prompt actions", () => {
   });
 
   it.each(["sequential", "overlapping"])("keeps both promotions after %s saves to the same board", async (timing) => {
-    let current = board("trip", "gm");
-    const gm = {
-      listFeudBoards: async () => ({ boards: [current] }),
-      updateFeudBoard: async (_id: string, patch: Pick<FeudBoardListItem, "answers">) => {
-        current = { ...current, ...patch };
-        return { boards: [current] };
-      },
-    };
-    const api = { gm } as unknown as ApiClient;
-    const card = (answerText: string) => PromptTools({ api, members: [], prompt: { ...prompt, id: answerText, answerText }, onSaved: vi.fn() });
-    const s = screen(() => <>{card("Camping")}{card("Hiking")}</>);
+    const store = new DemoStore({ seed: false });
+    const laptop = createDemoClient(store);
+    const tablet = createDemoClient(store);
+    const { prompt: question, answers } = board("trip", "gm");
+    await laptop.gm.createFeudBoard({ prompt: question, answers });
+    const card = (api: ApiClient, answerText: string) => PromptTools({ api, members: [], prompt: { ...prompt, id: answerText, answerText }, onSaved: vi.fn() });
+    const s = screen(() => <>{card(laptop, "Camping")}{card(tablet, "Hiking")}</>);
     for (const n of [0, 1]) {
       await s.click("Send to Family Feud");
       await s.click("Add to existing board", n);
     }
-    if (timing === "overlapping") {
-      const saves = s.draw().filter((e) => e.props.onClick && textOf(e) === "Save");
-      await Promise.all(saves.map((e) => (e.props.onClick as () => Promise<void>)()));
-    } else {
-      await s.click("Save");
-      await s.click("Save");
-    }
+    const saves = s.draw().filter((e) => e.props.onClick && textOf(e) === "Save").map((e) => e.props.onClick as () => Promise<void>);
+    expect(saves).toHaveLength(2);
+    if (timing === "overlapping") await Promise.all(saves.map((save) => save()));
+    else for (const save of saves) await save();
+    expect(s.draw().filter((e) => typeof e.props.children === "string" && e.props.children.includes("Added to Family Feud"))).toHaveLength(2);
+    const [current] = (await laptop.gm.listFeudBoards()).boards;
     expect(current.answers.map((a) => a.label)).toEqual(["A", "B", "C", "Camping", "Hiking"]);
     expect(current.answers.every((a) => a.points >= 1)).toBe(true);
     expect(current.answers.reduce((sum, a) => sum + a.points, 0)).toBe(100);
   });
 
-  it("takes points from multiple rows without dropping any answer below one", async () => {
+  it("uses one GM POST carrying only the promoted answer", async () => {
+    const transport = vi.fn().mockResolvedValue({ boards: [] });
+    const gm = createApiClient(transport).gm;
+    await gm.appendFeudBoardAnswer("trip 1", { label: "Camping", points: 1 });
+    expect(transport).toHaveBeenCalledExactlyOnceWith({
+      method: "POST", path: "/api/gm/feud-boards/trip%201/answers", json: { label: "Camping", points: 1 },
+    });
+  });
+
+  it("mirrors server validation, ranking and point transfer in demo mode", async () => {
+    const gm = createDemoClient(new DemoStore({ seed: false })).gm;
+    const { prompt, answers } = board("trip", "gm");
+    const { boards: [trip] } = await gm.createFeudBoard({ prompt, answers });
+    for (const label of [" a ", " ", "x".repeat(61)]) {
+      await expect(gm.appendFeudBoardAnswer(trip.id, { label, points: 1 })).rejects.toMatchObject({ status: 400 });
+    }
+    for (const points of [0, 98, 1.5]) {
+      await expect(gm.appendFeudBoardAnswer(trip.id, { label: "Camping", points })).rejects.toMatchObject({ status: 400 });
+    }
+    const list = await gm.appendFeudBoardAnswer(trip.id, { label: " Summer\n camp ", points: 97 });
+    expect(list.boards[0].answers).toEqual([
+      { label: "Summer camp", points: 97 }, { label: "A", points: 1 }, { label: "B", points: 1 }, { label: "C", points: 1 },
+    ]);
+    for (const label of ["D", "E"]) await gm.appendFeudBoardAnswer(trip.id, { label, points: 1 });
+    await expect(gm.appendFeudBoardAnswer(trip.id, { label: "F", points: 1 })).rejects.toMatchObject({ code: "board_full" });
+    await expect(gm.appendFeudBoardAnswer("missing", { label: "F", points: 1 })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("sends the requested points with the new answer", async () => {
     const { s, gm } = mountTools();
     await s.click("Send to Family Feud");
     await s.click("Add to existing board");
     const points = s.draw().find((e) => e.props["aria-label"] === "Points 4")!;
     (points.props.onChange as (e: unknown) => void)({ target: { value: "97" } });
     await s.click("Save");
-    expect(gm.updateFeudBoard).toHaveBeenCalledWith("trip", { answers: [
-      { label: "A", points: 1 }, { label: "B", points: 1 }, { label: "C", points: 1 }, { label: "Camping", points: 97 },
-    ] });
+    expect(gm.appendFeudBoardAnswer).toHaveBeenCalledWith("trip", { label: "Camping", points: 97 });
   });
 
-  it.each(["deleted", "full"])("leaves a newly %s board untouched at save", async (change) => {
+  it.each([400, 404])("keeps the draft and explains a rejected promotion (%i)", async (status) => {
     const { s, gm } = mountTools();
     await s.click("Send to Family Feud");
     await s.click("Add to existing board");
-    const full = { ...board("trip", "gm"), answers: [40, 20, 15, 10, 10, 5].map((points, i) => ({ label: String(i), points })) };
-    gm.listFeudBoards.mockResolvedValue({ boards: change === "deleted" ? [] : [full] });
+    const label = s.draw().find((e) => e.props["aria-label"] === "Answer 4")!;
+    (label.props.onChange as (e: unknown) => void)({ target: { value: "Hiking" } });
+    gm.appendFeudBoardAnswer.mockRejectedValueOnce(new ApiError(status, status === 400 ? "board_full" : "not_found", "This board is full."));
     await s.click("Save");
-    expect(s.draw().some((e) => e.props.role === "alert")).toBe(true);
-    expect(s.text()).not.toContain("Added to Family Feud");
+    expect(gm.appendFeudBoardAnswer).toHaveBeenCalledExactlyOnceWith("trip", { label: "Hiking", points: 1 });
+    expect(gm.listFeudBoards).toHaveBeenCalledTimes(1);
     expect(gm.updateFeudBoard).not.toHaveBeenCalled();
+    const alert = s.draw().find((e) => e.props.role === "alert");
+    expect(textOf(alert)).toContain(status === 400 ? "This board is full" : "removed");
+    expect(s.draw().find((e) => e.props["aria-label"] === "Answer 4")?.props.value).toBe("Hiking");
+    expect(s.text()).not.toContain("Added to Family Feud");
   });
 
   it("keeps Blind Box enabled when an earlier prompt edit completes", async () => {
@@ -586,9 +614,9 @@ describe("D-35 prompt actions", () => {
     await s.click("Send to Family Feud");
     await s.click("Add to existing board");
     await s.click("Save");
-    expect(gm.updateFeudBoard).toHaveBeenCalledWith("trip", { answers: [
-      { label: "A", points: 49 }, { label: "B", points: 30 }, { label: "C", points: 20 }, { label: "Camping", points: 1 },
-    ] });
+    expect(gm.appendFeudBoardAnswer).toHaveBeenCalledExactlyOnceWith("trip", { label: "Camping", points: 1 });
+    expect(gm.listFeudBoards).toHaveBeenCalledTimes(1);
+    expect(gm.updateFeudBoard).not.toHaveBeenCalled();
     expect(s.text()).toContain("Added to Family Feud");
   });
 

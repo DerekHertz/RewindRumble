@@ -79,6 +79,116 @@ async fn seed_demo(h: &Harness) {
     assert_eq!(s, StatusCode::OK);
 }
 
+const BOARDS: &str = "/api/gm/feud-boards";
+
+async fn trip_board(h: &Harness, points: &[u32]) -> String {
+    let answers: Vec<_> = points.iter().zip(["A", "B", "C", "D", "E"]).map(|(points, label)| json!({ "label": label, "points": points })).collect();
+    let (status, list) = send(&h.gm, json_req(Method::POST, BOARDS, &json!({ "prompt": "Trip?", "answers": answers }))).await;
+    assert_eq!(status, StatusCode::OK);
+    list["boards"].as_array().unwrap().iter().find(|b| b["prompt"] == "Trip?").unwrap()["id"].as_str().unwrap().into()
+}
+
+fn append(id: &str, label: &str, points: u32) -> Request<Body> {
+    json_req(Method::POST, &format!("{BOARDS}/{id}/answers"), &json!({ "label": label, "points": points }))
+}
+
+async fn saved_answers(h: &Harness, id: &str) -> Vec<Value> {
+    let (_, list) = send(&h.gm, get(BOARDS)).await;
+    let board = list["boards"].as_array().unwrap().iter().find(|b| b["id"] == id).unwrap();
+    let rows = board["answers"].as_array().unwrap();
+    let book: Value = serde_json::from_slice(&std::fs::read(h.data.join("feud-boards.json")).unwrap()).unwrap();
+    let section = if board["source"] == "builtin" { "builtinOverrides" } else { "boards" };
+    let persisted = book[section].as_array().unwrap().iter().find(|b| b["id"] == id).unwrap();
+    assert_eq!(persisted["answers"], board["answers"]);
+    assert_eq!(rows.iter().map(|a| a["points"].as_u64().unwrap()).sum::<u64>(), 100);
+    assert!(rows.iter().all(|a| a["points"].as_u64().unwrap() > 0));
+    rows.clone()
+}
+
+async fn competing_appends(h: &Harness, id: &str) -> ((StatusCode, Value), (StatusCode, Value)) {
+    // Make both clients contend even when the in-memory router can otherwise
+    // finish the first request in a single poll.
+    let hold = h.state.store.lock().await;
+    let (a, b, ()) = tokio::join!(
+        send(&h.gm, append(id, "Camping", 1)),
+        send(&h.gm, append(id, "Hiking", 1)),
+        async {
+            tokio::task::yield_now().await;
+            drop(hold);
+        },
+    );
+    (a, b)
+}
+
+#[tokio::test]
+async fn concurrent_appends_keep_both_confirmed_answers() {
+    let h = harness();
+    let id = trip_board(&h, &[50, 30, 20]).await;
+    let (a, b) = competing_appends(&h, &id).await;
+    assert_eq!((a.0, b.0), (StatusCode::OK, StatusCode::OK));
+    let rows = saved_answers(&h, &id).await;
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[0]["points"], 48);
+    let labels: BTreeSet<_> = rows.iter().map(|a| a["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, BTreeSet::from(["A", "B", "C", "Camping", "Hiking"]));
+}
+
+#[tokio::test]
+async fn concurrent_appends_compete_for_one_remaining_slot() {
+    let h = harness();
+    let id = trip_board(&h, &[35, 25, 20, 12, 8]).await;
+    let (a, b) = competing_appends(&h, &id).await;
+    let (winner, loser) = if a.0 == StatusCode::OK { ("Camping", b) } else {
+        assert_eq!(b.0, StatusCode::OK);
+        ("Hiking", a)
+    };
+    assert_eq!(loser.0, StatusCode::BAD_REQUEST);
+    assert_eq!(loser.1["code"], "board_full");
+    let rows = saved_answers(&h, &id).await;
+    assert_eq!(rows.iter().map(|a| a["label"].as_str().unwrap()).collect::<Vec<_>>(), ["A", "B", "C", "D", "E", winner]);
+}
+
+#[tokio::test]
+async fn append_refusals_preserve_the_board_and_guest_is_unmounted() {
+    let h = harness();
+    let id = trip_board(&h, &[50, 30, 20]).await;
+    let before = snapshot(&h.data);
+    assert_eq!(send(&h.submit, append(&id, "Camping", 1)).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(send(&h.gm, append("missing", "Camping", 1)).await.0, StatusCode::NOT_FOUND);
+    for label in [" a ", "  ", &"x".repeat(61)] {
+        assert_eq!(send(&h.gm, append(&id, label, 1)).await.0, StatusCode::BAD_REQUEST);
+    }
+    for points in [0, 98, u32::MAX] {
+        let (status, body) = send(&h.gm, append(&id, "Camping", points)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["code"], "insufficient_points");
+    }
+    let extra = json!({"label": "Camping", "points": 1, "approved": false});
+    assert_eq!(send(&h.gm, json_req(Method::POST, &format!("{BOARDS}/{id}/answers"), &extra)).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(snapshot(&h.data), before);
+    assert_eq!(saved_answers(&h, &id).await.len(), 3);
+}
+
+#[tokio::test]
+async fn append_preserves_builtin_override_and_matches_regular_board_edit() {
+    let h = harness();
+    let id = "builtin-cozy-1";
+    // All stock boards have six answers. The GM must make room first.
+    let path = format!("{BOARDS}/{id}");
+    let patch = json!({"approved": false, "answers": [{"label":"A","points":50},{"label":"B","points":30},{"label":"C","points":20}]});
+    assert_eq!(send(&h.gm, json_req(Method::PUT, &path, &patch)).await.0, StatusCode::OK);
+    let (status, list) = send(&h.gm, append(id, "  Summer\n camp ", 97)).await;
+    assert_eq!(status, StatusCode::OK);
+    let b = list["boards"].as_array().unwrap().iter().find(|b| b["id"] == id).unwrap();
+    assert_eq!(b["edited"], true);
+    assert_eq!(b["approved"], false);
+    let expected = json!([{"label":"Summer camp","points":97},{"label":"A","points":1},{"label":"B","points":1},{"label":"C","points":1}]);
+    assert_eq!(b["answers"], expected);
+    let saved = saved_answers(&h, id).await;
+    assert_eq!(send(&h.gm, json_req(Method::PUT, &path, &json!({"answers": expected}))).await.0, StatusCode::OK);
+    assert_eq!(saved_answers(&h, id).await, saved);
+}
+
 const FORM_CSV: &str = "\u{FEFF}Timestamp,Name,Email Address,Who is most likely to go MIA for 6 months?,Name something you'd pack for a trip,If your refrigerator could talk...\r\n\
 2026/12/01 9:00,Grandma Rose,rose@example.test,Uncle Leo,\"1. Passport\n2. Snacks\",Please stop opening me at 2am\r\n\
 2026/12/01 9:05,Pops,hal@example.test,Leo or Zoe,\"passports, toothbrush\",\r\n\
