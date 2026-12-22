@@ -1942,32 +1942,37 @@ fn scrapbook_items(store: &crate::store::Store) -> Vec<ScrapbookPhoto> {
 }
 
 async fn scrapbook(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let store = state.store.lock().await;
-    Json(serde_json::json!({ "photos": scrapbook_items(&store) }))
+    // Read the live candidates first, then exclude the current run's
+    // frozen media. Never hold the store and lobby locks together.
+    let mut photos = {
+        let store = state.store.lock().await;
+        scrapbook_items(&store)
+    };
+    let active = state.lobby.state.lock().await.show.active_deck_media_ids();
+    photos.retain(|m| !active.contains(&m.id));
+    Json(serde_json::json!({ "photos": photos }))
 }
 
 /// Room peers can load photos in the lobby reel and media already shown.
-/// The laptop and paired GM devices may load
-/// any (their host cues preview rounds). Id lookup only, like GM Studio's.
+/// The laptop and paired GM devices may preview any submission.
 async fn room_media(State(state): State<AppState>, Path(item_id): Path<String>, req: Request) -> Response {
     let gm = crate::gm_device::has_gm_access(&state, crate::pairing::peer_of(req.extensions()), req.headers());
-    let shown = gm || {
+    let (found, candidate) = {
+        let store = state.store.lock().await;
+        let found = store.media.iter()
+            .find(|m| m.id == item_id && (gm || m.status != crate::model::SubmissionStatus::Rejected))
+            .map(|m| (store.member_dir(&m.member_id).join(&m.file_name), m.mime_type.clone()));
+        let candidate = !gm && found.is_some() && scrapbook_items(&store).iter().any(|m| m.id == item_id);
+        (found, candidate)
+    };
+    if !gm {
         let l = state.lobby.state.lock().await;
         let _ = l.public_show();
         let shown = l.shown_media.lock().unwrap_or_else(|e| e.into_inner()).contains(&item_id);
-        shown
-    };
-    let found = {
-        let store = state.store.lock().await;
-        if !shown && !scrapbook_items(&store).iter().any(|m| m.id == item_id) {
+        if !shown && (!candidate || l.show.active_deck_media_ids().contains(&item_id)) {
             return ApiError::not_found().into_response();
         }
-        store
-            .media
-            .iter()
-            .find(|m| m.id == item_id && (gm || m.status != crate::model::SubmissionStatus::Rejected))
-            .map(|m| (store.member_dir(&m.member_id).join(&m.file_name), m.mime_type.clone()))
-    };
+    }
     match found {
         Some((path, mime)) => crate::files::serve_upload(path, &mime, req).await,
         None => ApiError::not_found().into_response(),

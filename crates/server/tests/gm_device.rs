@@ -880,3 +880,38 @@ async fn wifi_scrapbook_serves_only_current_public_photos_without_member_fields(
     s.state.store.lock().await.media.last_mut().unwrap().assigned_act = AssignedAct::Jeopardy;
     assert_eq!(get_as(&s.state, &url, PHONE, None, &[]).await.status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn mid_show_rerouting_cannot_publish_the_frozen_tenth_receipt() {
+    let s = server().await;
+    let ids = add_media(&s.state, "grandma-rose").await;
+    {
+        let mut store = s.state.store.lock().await;
+        let template = store.media.iter().find(|m| m.id == ids[0]).unwrap().clone();
+        store.media = (1..=11).map(|i| MediaRecord {
+            id: format!("photo-{i}"),
+            assigned_act: if i == 11 { AssignedAct::Jeopardy } else { AssignedAct::Unassigned },
+            ..template.clone()
+        }).collect();
+    }
+
+    let mut gm = Client::connect(s.gm, "/ws/gm", &[]).await;
+    gm.recv_type("show-host-cues").await;
+    gm.send(json!({"type": "show-start"})).await;
+    loop {
+        let msg = gm.recv_type("show-state").await;
+        let show = &msg["show"];
+        if show.to_string().contains("/api/room/media/photo-1/file") {
+            break;
+        }
+        gm.send(json!({"type": "show-next", "expectVersion": show["version"]})).await;
+    }
+    let edit = request(Method::PATCH, "/api/gm/media/photo-11", LAPTOP, &[], Some(json!({"assignedAct":"receipts"})));
+    assert_eq!(send(&s.state, edit).await.status, StatusCode::OK);
+    let reel = get_as(&s.state, "/api/room/scrapbook", PHONE, None, &[]).await;
+    assert_eq!(reel.status, StatusCode::OK);
+    let listed = reel.json["photos"].as_array().unwrap().iter().any(|p| p["id"] == "photo-10");
+    let file = get_as(&s.state, "/api/room/media/photo-10/file", PHONE, None, &[]).await;
+    assert_eq!((listed, file.status), (false, StatusCode::NOT_FOUND));
+    assert_eq!(get_as(&s.state, "/api/room/media/photo-1/file", PHONE, None, &[]).await.status, StatusCode::OK);
+}

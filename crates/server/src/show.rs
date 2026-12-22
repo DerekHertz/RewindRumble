@@ -1,7 +1,7 @@
 //!
 //!
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -5012,6 +5012,26 @@ impl ShowEngine {
     /// before the first snapshot and on every command/tick.
     pub fn configure(&mut self, timers: &TimerConfig) {
         self.auto_advance_disabled = timers.auto_advance_ms == 0;
+    }
+
+    /// A running show owns a frozen lineup independent of later GM moderation.
+    pub fn active_deck_media_ids(&self) -> HashSet<String> {
+        let mut ids = HashSet::new();
+        let Some(run) = &self.run else { return ids };
+        let deck = &run.deck;
+        for round in deck.receipts.iter().chain(&deck.freeze).chain(&deck.hot_seat) {
+            if let Some(media) = &round.media {
+                ids.insert(media.media_id.clone());
+            }
+            if let AnswerKey::Jeopardy(board) = &round.key {
+                for clue in board.iter().flat_map(|category| &category.clues) {
+                    if let Some(media) = &clue.media {
+                        ids.insert(media.media_id.clone());
+                    }
+                }
+            }
+        }
+        ids
     }
 
     pub fn phase(&self) -> ShowPhase {
