@@ -161,3 +161,14 @@ export interface TunnelStatus {
  * code (#131). A phone that receives it stops reconnecting: its link is out of date (#137 round 1).
  */
 export const KICK_REASON_CODE_ROTATED = "The join code changed. Scan the QR on the TV again";
+
+export interface ScrapbookPhoto {
+  id: string;
+  url: string;
+  caption: string;
+  happenedAt?: string;
+}
+
+export interface ScrapbookResponse {
+  photos: ScrapbookPhoto[];
+}

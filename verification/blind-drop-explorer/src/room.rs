@@ -44,10 +44,10 @@ use crate::guard::{build, contexts, snapshot, variants, with_host_cookie, with_r
 use crate::world::{send, Baseline, Who, World};
 
 /// `{member}` / `{item}`: member A's id and baseline media item (see [`concrete`]).
-pub const ROOM_ROUTES: [&str; 6] = ["/api/room/info", "/ws/room", "/ws/gm", "/ws/host", "/api/room/selfie/{member}", "/api/room/media/{item}/file"];
+pub const ROOM_ROUTES: [&str; 7] = ["/api/room/scrapbook", "/api/room/info", "/ws/room", "/ws/gm", "/ws/host", "/api/room/selfie/{member}", "/api/room/media/{item}/file"];
 /// Routes only the GM listener serves (DER-84: the paired host remote too;
 /// DER-86: the room selfie and shown-media files).
-const GM_ONLY: [&str; 4] = ["/ws/gm", "/ws/host", "/api/room/selfie/{member}", "/api/room/media/{item}/file"];
+const GM_ONLY: [&str; 5] = ["/api/room/scrapbook", "/ws/gm", "/ws/host", "/api/room/selfie/{member}", "/api/room/media/{item}/file"];
 /// The room's file routes (answer with the file, not a socket handler).
 const FILES: [&str; 2] = ["/api/room/selfie/{member}", "/api/room/media/{item}/file"];
 
@@ -105,6 +105,10 @@ pub fn run_guard(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
             if path == "/api/room/info" {
                 if s != 200 || !text.contains(&a_name) {
                     self_fail.push(format!("control GET {path} from localhost returned {s}; expected 200 with the roster"));
+                }
+            } else if path == "/api/room/scrapbook" {
+                if s != 200 || !text.contains("\"photos\"") || text.contains("memberId") || text.contains("memberName") {
+                    self_fail.push(format!("control GET {path} expected a photo list without member fields, got {s}"));
                 }
             } else if FILES.contains(&route) {
                 if s != 200 || body.is_empty() {

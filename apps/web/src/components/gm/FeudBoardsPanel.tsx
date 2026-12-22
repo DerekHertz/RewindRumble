@@ -1,7 +1,7 @@
 /**
  * DER-76 GM Studio → 🔥 Survey → Family Feud Boards: review player pitches (approve / bench), edit any board's
  * question, answers and points (a built-in keeps the edit as an override; Restore undoes it), and add new boards.
- * Up to 2 approved boards play in Act 4 (player pitches first, then the GM's, then the built-ins).
+ * Up to 3 approved boards play in Act 4 (player pitches first, then the GM's, then the built-ins).
  */
 import { useEffect, useState } from "react";
 import { ArcadeButton, ToyBadge, ToyCard } from "@rewind-rumble/design-system";
@@ -11,7 +11,7 @@ import { BuiltinsToggle, keepDraft } from "./BuiltinsToggle";
 import { boardPointsTotal, boardProblem, FEUD_POINTS_TOTAL, MAX_FEUD_ANSWER_CHARS, MAX_FEUD_PROMPT_CHARS } from "../../lib/feudBoards";
 
 /** Boards a show plays at most (`MAX_SHOW_BOARDS`). */
-export const SHOW_BOARDS = 2;
+export const SHOW_BOARDS = 3;
 
 const SOURCE_LABEL: Record<FeudBoardListItem["source"], string> = { player: "Player pitch", gm: "GM board", builtin: "Built-in" };
 

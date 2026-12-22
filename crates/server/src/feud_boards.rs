@@ -26,7 +26,7 @@ pub const MAX_BOARD_ANSWER_CHARS: usize = 60;
 pub const MAX_CUSTOM_BOARDS: usize = 80;
 pub const MAX_PITCHES_PER_MEMBER: usize = 5;
 /// Family Feud boards one show plays (Act 3).
-pub const MAX_SHOW_BOARDS: usize = 2;
+pub const MAX_SHOW_BOARDS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -355,6 +355,13 @@ pub struct CreateFeudBoardRequest {
     pub answers: Vec<FeudBoardAnswer>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AppendFeudAnswerRequest {
+    pub label: String,
+    pub points: u32,
+}
+
 /// `PUT /api/gm/feud-boards/{id}`: any field left out is kept.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -466,8 +473,7 @@ pub async fn update_handler(
     ApiJson(req): ApiJson<UpdateFeudBoardRequest>,
 ) -> ApiResult<Json<FeudBoardsResponse>> {
     let mut store = state.store.lock().await;
-    let mut book = store.feud_boards.clone();
-    let current = book.all().into_iter().find(|b| b.id == id).ok_or_else(ApiError::not_found)?;
+    let current = store.feud_boards.all().into_iter().find(|b| b.id == id).ok_or_else(ApiError::not_found)?;
     let (prompt, answers) = match (&req.prompt, &req.answers) {
         (None, None) => (current.prompt.clone(), current.answers.clone()),
         (p, a) => validate_board(p.as_deref().unwrap_or(&current.prompt), a.as_deref().unwrap_or(&current.answers))?,
@@ -479,14 +485,47 @@ pub async fn update_handler(
         updated_at: Some(crate::model::now_iso()),
         ..current
     };
+    save_board(&mut store, next)
+}
+
+/// Read, transfer points and persist under one lock so independent GMs
+/// cannot both confirm edits derived from the same stale answer list.
+pub async fn append_answer_handler(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ApiJson(req): ApiJson<AppendFeudAnswerRequest>,
+) -> ApiResult<Json<FeudBoardsResponse>> {
+    let mut store = state.store.lock().await;
+    let mut board = store.feud_boards.all().into_iter().find(|b| b.id == id).ok_or_else(ApiError::not_found)?;
+    clean_labels(board.answers.iter().map(|a| a.label.as_str()).chain(std::iter::once(req.label.as_str())))?;
+    if board.answers.len() >= MAX_BOARD_ANSWERS {
+        return Err(ApiError::bad_request("board_full", "This board is full. Choose another board."));
+    }
+    let slack: u32 = board.answers.iter().map(|a| a.points.saturating_sub(1)).fold(0, u32::saturating_add);
+    if req.points == 0 || req.points > slack || req.points > BOARD_POINTS_TOTAL {
+        return Err(ApiError::bad_request("insufficient_points", format!("Choose 1 to {slack} points for the new answer.")));
+    }
+    for _ in 0..req.points {
+        // Take one point at a time, preferring the first row on ties.
+        let donor = board.answers.iter_mut().rev().max_by_key(|a| a.points).ok_or_else(|| bad("No answers to draw from"))?;
+        donor.points -= 1;
+    }
+    board.answers.push(FeudBoardAnswer { label: req.label, points: req.points });
+    (_, board.answers) = validate_board(&board.prompt, &board.answers)?;
+    board.updated_at = Some(crate::model::now_iso());
+    save_board(&mut store, board)
+}
+
+fn save_board(store: &mut Store, next: FeudBoard) -> ApiResult<Json<FeudBoardsResponse>> {
+    let mut book = store.feud_boards.clone();
     if next.source == FeudBoardSource::Builtin {
-        book.builtin_overrides.retain(|o| o.id != id);
+        book.builtin_overrides.retain(|o| o.id != next.id);
         book.builtin_overrides.push(next);
-    } else if let Some(slot) = book.boards.iter_mut().find(|b| b.id == id) {
+    } else if let Some(slot) = book.boards.iter_mut().find(|b| b.id == next.id) {
         *slot = next;
     }
     store.replace_feud_boards(book)?;
-    Ok(Json(gm_views(&store)))
+    Ok(Json(gm_views(store)))
 }
 
 /// `PUT /api/gm/feud-boards/builtins`: switch every built-in demo board on or
@@ -556,12 +595,12 @@ mod tests {
         book.boards[0].approved = true;
         book.boards.push(FeudBoard { id: "g1".into(), source: FeudBoardSource::Gm, author_member_id: None, approved: true, ..book.boards[0].clone() });
         let ids: Vec<String> = book.show_boards(SpiceLevel::Unhinged).into_iter().map(|b| b.id).collect();
-        assert_eq!(ids, ["p1", "g1"]);
+        assert_eq!(ids, ["p1", "g1", "builtin-unhinged-1"]);
         // Free a slot and check that a disabled built-in is skipped.
         book.boards.retain(|b| b.id != "g1");
         book.builtin_overrides.push(FeudBoard { approved: false, ..builtin_boards()[0].clone() });
         let ids: Vec<String> = book.show_boards(SpiceLevel::Unhinged).into_iter().map(|b| b.id).collect();
-        assert_eq!(ids, ["p1", "builtin-unhinged-2"]);
+        assert_eq!(ids, ["p1", "builtin-unhinged-2", "builtin-unhinged-3"]);
     }
 
     #[test]

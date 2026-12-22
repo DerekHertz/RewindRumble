@@ -545,3 +545,13 @@
     transition: none;
   }
 }
+
+.rr-prompt-tools {
+  margin: 0;
+  min-width: 0;
+  padding: 10px;
+  border: 2px solid currentColor;
+  border-radius: 14px;
+}
+.rr-prompt-tools .rr-input { min-width: 0; }
+.rr-prompt-tools input[type="number"] { flex: 0 0 5rem; }

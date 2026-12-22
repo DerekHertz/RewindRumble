@@ -2,6 +2,7 @@ import type {
   BingoBoardResponse,
   ChatStatsSummary,
   BuiltinsToggleRequest,
+  AppendFeudAnswerRequest,
   CreateFeudBoardRequest,
   CreateMemberRequest,
   CreatePromptRequest,
@@ -157,6 +158,7 @@ export interface GmApi {
   /** DER-76: every Family Feud board (player pitches, the GM's own, the built-ins). */
   listFeudBoards(): Promise<FeudBoardsResponse>;
   createFeudBoard(req: CreateFeudBoardRequest): Promise<FeudBoardsResponse>;
+  appendFeudBoardAnswer(boardId: string, req: AppendFeudAnswerRequest): Promise<FeudBoardsResponse>;
   /** Edits a board, or approves / benches it; a built-in keeps the edit as an override. */
   updateFeudBoard(boardId: string, req: UpdateFeudBoardRequest): Promise<FeudBoardsResponse>;
   /** Deletes a GM or player board; on a built-in, restores the original. */
@@ -230,6 +232,7 @@ export const paths = {
     surveyPreset: () => "/api/gm/survey/preset",
     feudBoards: () => "/api/gm/feud-boards",
     feudBuiltins: () => "/api/gm/feud-boards/builtins",
+    feudBoardAnswers: (boardId: string) => `/api/gm/feud-boards/${enc(boardId)}/answers`,
     feudBoard: (boardId: string) => `/api/gm/feud-boards/${enc(boardId)}`,
     sentenceStarters: () => "/api/gm/sentence-starters",
     sentenceStarterBuiltins: () => "/api/gm/sentence-starters/builtins",
@@ -334,6 +337,7 @@ export function createApiClient(transport: Transport): ApiClient {
       }),
     listFeudBoards: () => transport({ method: "GET", path: paths.gm.feudBoards() }),
     createFeudBoard: (req) => transport({ method: "POST", path: paths.gm.feudBoards(), json: req }),
+    appendFeudBoardAnswer: (boardId, req) => transport({ method: "POST", path: paths.gm.feudBoardAnswers(boardId), json: req }),
     updateFeudBoard: (boardId, req) => transport({ method: "PUT", path: paths.gm.feudBoard(boardId), json: req }),
     deleteFeudBoard: (boardId) => transport({ method: "DELETE", path: paths.gm.feudBoard(boardId) }),
     setFeudBuiltins: (includeBuiltins) =>

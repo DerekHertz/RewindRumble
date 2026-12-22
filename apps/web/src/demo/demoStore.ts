@@ -26,10 +26,11 @@ import type {
   UpdateAvatarRequest,
   UpsertSurveyAnswerRequest,
 } from "@rewind-rumble/protocol";
-import { parseNickname } from "@rewind-rumble/protocol";
+import { FEUD_BOARD_MAX_ANSWERS, parseNickname, previewFeudAnswer } from "@rewind-rumble/protocol";
 import demoFamily from "../../../../content/demo/family.json";
 import { ApiError, type ApiClient, type GmSettingsRequest, type ParseChatInput, type UploadMediaInput } from "../api/client";
 import { answerProblem, normalizeAnswer, pruneAnswers, surveyPreset, SurveyRuleError, validateQuestions } from "../lib/survey";
+import { MAX_FEUD_ANSWER_CHARS } from "../lib/feudBoards";
 import { DemoBingo } from "./demoBingo";
 import { DemoFeudBoards } from "./demoFeudBoards";
 import { DemoSentenceStarters } from "./demoSentenceStarters";
@@ -549,9 +550,19 @@ export class DemoStore {
   moderatePrompt(promptId: string, req: ModerateItemRequest): PromptSubmission {
     const p = this.state.prompts.find((x) => x.id === promptId);
     if (!p) notFound();
+    const prompt = req.promptText?.trim();
+    const answer = req.answerText?.trim();
+    const about = req.aboutMemberId?.trim() || null;
+    if ((prompt !== undefined && (!prompt || [...prompt].length > 280)) ||
+        (answer !== undefined && (!answer || [...answer].length > 1000)) ||
+        (about && !this.state.members.some((m) => m.id === about))) {
+      throw new ApiError(400, "bad_request", "Check prompt, answer and roster member.");
+    }
+    if (prompt !== undefined) p.promptText = prompt;
+    if (answer !== undefined) p.answerText = answer;
+    if (req.aboutMemberId !== undefined) p.aboutMemberId = about;
     if (req.status !== undefined) p.status = req.status;
     if (req.assignedAct !== undefined) p.assignedAct = req.assignedAct as AssignedAct;
-    if (req.caption !== undefined) p.answerText = req.caption;
     return structuredClone(p);
   }
 
@@ -660,6 +671,23 @@ export function createDemoClient(store: DemoStore): ApiClient {
       loadSurveyPreset: (preset) => run(() => store.loadSurveyPreset(preset)),
       listFeudBoards: () => run(() => store.feud.list()),
       createFeudBoard: (req) => run(() => store.feud.create(req)),
+      appendFeudBoardAnswer: (id, req) => run(() => {
+        const board = store.feud.list().boards.find((b) => b.id === id);
+        if (!board) throw new ApiError(404, "not_found", "Not found");
+        if (Object.keys(req).some((k) => k !== "label" && k !== "points") || typeof req.label !== "string") {
+          throw new ApiError(400, "invalid_body", "Expected an answer and points.");
+        }
+        const label = req.label.replace(/[\p{Cc}\s]+/gu, " ").trim();
+        if (!label || Array.from(label).length > MAX_FEUD_ANSWER_CHARS || board.answers.some((a) => a.label.toLowerCase() === label.toLowerCase())) {
+          throw new ApiError(400, "invalid_feud_board", "Enter a unique answer of 1 to 60 characters.");
+        }
+        if (board.answers.length >= FEUD_BOARD_MAX_ANSWERS) throw new ApiError(400, "board_full", "This board is full. Choose another board.");
+        const slack = board.answers.reduce((sum, a) => sum + Math.max(0, a.points - 1), 0);
+        if (!Number.isInteger(req.points) || req.points < 1 || req.points > slack) {
+          throw new ApiError(400, "insufficient_points", "Choose 1 to " + slack + " points for the new answer.");
+        }
+        return store.feud.update(id, { answers: previewFeudAnswer(board.answers, { label, points: req.points }) });
+      }),
       updateFeudBoard: (id, req) => run(() => store.feud.update(id, req)),
       deleteFeudBoard: (id) => run(() => store.feud.remove(id)),
       setFeudBuiltins: (include) => run(() => store.feud.setIncludeBuiltins(include)),

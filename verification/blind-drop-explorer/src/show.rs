@@ -4641,6 +4641,9 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
                 let mut rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
                 let mut world = new_world(base);
                 if t == 0 {
+                    if let Err(message) = rt.block_on(scrapbook_control(&new_world(base))) {
+                        self_fail.lock().unwrap().push(message);
+                    }
                     if !rt.block_on(survey_cap_control(&new_world(base))) {
                         self_fail.lock().unwrap().push("DER-183: survey lineup violated the local or combined cap".into());
                     }
@@ -5239,9 +5242,9 @@ async fn sentence_self_check(world: &World) -> Vec<String> {
     let phases = act3_phases(world).await;
     let in_order = phases.len() == kinds.len() && phases.iter().all(Option::is_some) && phases.windows(2).all(|w| w[0] <= w[1]);
     let count = |k: RoundKind| kinds.iter().filter(|x| **x == k).count();
-    let shape = kinds.last() == Some(&J) && count(J) == 1 && count(S) == 2 && count(F) >= 2 && in_order;
+    let shape = kinds.last() == Some(&J) && count(J) == 1 && count(S) == 3 && count(F) == 3 && in_order;
     if !shape {
-        fails.push(format!("SH17 control: Act 3 must play both sentences, the boards and Jeopardy last, phase by phase: {kinds:?} {phases:?}"));
+        fails.push(format!("SH17 control: Act 3 must play three sentences, three boards and Jeopardy last, phase by phase: {kinds:?} {phases:?}"));
     }
     let state = &world.state;
     let mut r = fresh(world).await;
@@ -5476,12 +5479,65 @@ async fn sentence_seat_check(world: &World) -> Vec<String> {
     fails
 }
 
-/// DER-183: only playable local questions occupy the six survey slots.
+/// A frozen show must keep its upcoming photos private even if the GM
+/// changes the live assignments. After reset the same files must be public.
+async fn scrapbook_control(world: &World) -> Result<(), String> {
+    use crate::guard::{build, BodyKind, Ctx};
+    use crate::world::send;
+    use axum::http::Method;
+    use rewind_rumble_server::model::{AssignedAct, MediaKind, SubmissionStatus};
+
+    let state = &world.state;
+    {
+        let mut store = state.store.lock().await;
+        let photo = store.media[0].clone();
+        store.media = (1..=11).map(|i| {
+            let mut m = photo.clone();
+            m.id = format!("photo-{i}");
+            m.kind = MediaKind::Photo;
+            m.status = SubmissionStatus::Approved;
+            m.assigned_act = if i == 11 { AssignedAct::Jeopardy } else { AssignedAct::Unassigned };
+            m
+        }).collect();
+        store.prompts.clear();
+    }
+    let phone = Ctx { name: "phone", gm_listener: true, peer: "192.168.1.55:41000", headers: vec![("host", "192.168.1.5:3001")] };
+    let get = |path: &str| send(world.gm.clone(), build(&Method::GET, path, &BodyKind::None, &phone).unwrap());
+    // Photo 10 falls out of the live lineup. Photo 11 is already on
+    // the frozen Jeopardy board even after a move to scrapbook-only.
+    for (number, act) in [(10, AssignedAct::Receipts), (11, AssignedAct::Scrapbook)] {
+        state.store.lock().await.media[10].assigned_act = AssignedAct::Jeopardy;
+        let mut run = fresh(world).await;
+        exec(state, &mut run, SOp::Start).await;
+        exec(state, &mut run, SOp::Next).await;
+        if get("/api/room/media/photo-1/file").await.0 != 200 {
+            return Err("DER-213: first Receipt was not shown".into());
+        }
+        state.store.lock().await.media[10].assigned_act = act;
+        let id = format!("photo-{number}");
+        let path = format!("/api/room/media/{id}/file");
+        for reset in [false, true] {
+            if reset {
+                exec(state, &mut run, SOp::Reset).await;
+            }
+            let (status, body) = get("/api/room/scrapbook").await;
+            let list: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let listed = list["photos"].as_array().is_some_and(|items| items.iter().any(|p| p["id"] == id));
+            let file = get(&path).await.0;
+            if status != 200 || listed != reset || file != if reset { 200 } else { 404 } {
+                return Err(format!("DER-213: {id} after reset={reset}: list={status}, listed={listed}, file={file}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// DER-183: only playable local questions occupy the eight survey slots.
 async fn survey_cap_control(world: &World) -> bool {
     use rewind_rumble_server::model::{SurveyQuestion, SurveyQuestionKind};
     {
         let mut store = world.state.store.lock().await;
-        store.survey_questions = (0..13).map(|i| SurveyQuestion {
+        store.survey_questions = (0..15).map(|i| SurveyQuestion {
             id: format!("cap-{i}"),
             kind: if i < 6 { SurveyQuestionKind::Scenario } else { SurveyQuestionKind::Wyr },
             prompt: format!("Cap poll {i}"),
@@ -5490,18 +5546,18 @@ async fn survey_cap_control(world: &World) -> bool {
         }).collect();
     }
     let polls: Vec<_> = act3_layout(world).await.into_iter().filter(|(k, _)| *k == RoundKind::Wyr).map(|(_, title)| title).collect();
-    if polls != (6..12).map(|i| format!("Cap poll {i}")).collect::<Vec<_>>() {
+    if polls != (6..14).map(|i| format!("Cap poll {i}")).collect::<Vec<_>>() {
         return false;
     }
-    // Eight bank rounds and two imported live polls leave five local slots.
+    // Ten bank rounds and six imported live polls leave six local slots.
     {
         let mut store = world.state.store.lock().await;
         let sample = store.feud.survey_says[0].clone();
         store.feud.who_wrote_that.clear();
-        store.feud.survey_says = (0..8).map(|i| rewind_rumble_server::feud::SurveySaysRound {
+        store.feud.survey_says = (0..11).map(|i| rewind_rumble_server::feud::SurveySaysRound {
             id: format!("ss-{i}"), prompt: format!("Survey {i}"), ..sample.clone()
         }).collect();
-        for i in 0..2 {
+        for i in 0..6 {
             store.survey_questions.insert(0, SurveyQuestion {
                 id: format!("forms-ml-{i}"), kind: SurveyQuestionKind::MostLikely,
                 prompt: format!("Imported poll {i}"), choices: vec![], allow_custom_answer: false,
@@ -5510,7 +5566,7 @@ async fn survey_cap_control(world: &World) -> bool {
     }
     let layout = act3_layout(world).await;
     let count = |kind| layout.iter().filter(|(k, _)| *k == kind).count();
-    (count(RoundKind::SurveySays), count(RoundKind::MostLikely), count(RoundKind::Wyr)) == (8, 2, 5)
+    (count(RoundKind::SurveySays), count(RoundKind::MostLikely), count(RoundKind::Wyr)) == (10, 6, 6)
 }
 
 /// The explorer's Hot Seat deck, round by round (via `show-jump-round`).

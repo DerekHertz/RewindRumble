@@ -1133,7 +1133,7 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
             // Jeopardy blanks the display name above plus this alternate name.
             nicknames: store.members.iter().filter(|m| m.nickname.is_some()).map(|m| (m.id.clone(), m.name.clone())).collect(),
             // DER-86: room media URLs; `/api/room/media/*` serves one only
-            // after a public show frame has carried it.
+            // after a public show frame or the scrapbook has carried it.
             media: store.media.iter().map(|m| m.to_api(UrlScope::Room)).collect(),
             prompts: store.prompts.clone(),
             survey_questions: store.survey_questions.clone(),
@@ -1904,6 +1904,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/room/info", get(room_info))
         .route("/api/room/selfie/{member_id}", get(room_selfie))
         .route("/api/room/media/{item_id}/file", get(room_media))
+        .route("/api/room/scrapbook", get(scrapbook))
         .route("/ws/room", get(ws_room))
         .route("/ws/gm", get(ws_gm))
 }
@@ -1923,28 +1924,55 @@ async fn room_selfie(State(state): State<AppState>, Path(member_id): Path<String
     }
 }
 
-/// DER-86: a submitted media file for the room, only once a public show frame
-/// has carried it (a round's photo or clip; never one a round has not shown
-/// yet, never a Bingo proof photo). The laptop and paired GM devices may load
-/// any (their host cues preview rounds). Id lookup only, like GM Studio's.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScrapbookPhoto {
+    id: String,
+    url: String,
+    caption: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    happened_at: Option<String>,
+}
+
+fn scrapbook_items(store: &crate::store::Store) -> Vec<ScrapbookPhoto> {
+    let media: Vec<_> = store.media.iter().map(|m| m.to_api(UrlScope::Room)).collect();
+    show::scrapbook_photos(&media, &store.prompts).into_iter().map(|m| ScrapbookPhoto {
+        id: m.id.clone(), url: m.media_url.clone(), caption: m.caption.clone(), happened_at: m.happened_at.clone(),
+    }).collect()
+}
+
+async fn scrapbook(State(state): State<AppState>) -> Json<serde_json::Value> {
+    // Read the live candidates first, then exclude the current run's
+    // frozen media. Never hold the store and lobby locks together.
+    let mut photos = {
+        let store = state.store.lock().await;
+        scrapbook_items(&store)
+    };
+    let active = state.lobby.state.lock().await.show.active_deck_media_ids();
+    photos.retain(|m| !active.contains(&m.id));
+    Json(serde_json::json!({ "photos": photos }))
+}
+
+/// Room peers can load photos in the lobby reel and media already shown.
+/// The laptop and paired GM devices may preview any submission.
 async fn room_media(State(state): State<AppState>, Path(item_id): Path<String>, req: Request) -> Response {
     let gm = crate::gm_device::has_gm_access(&state, crate::pairing::peer_of(req.extensions()), req.headers());
+    let (found, candidate) = {
+        let store = state.store.lock().await;
+        let found = store.media.iter()
+            .find(|m| m.id == item_id && (gm || m.status != crate::model::SubmissionStatus::Rejected))
+            .map(|m| (store.member_dir(&m.member_id).join(&m.file_name), m.mime_type.clone()));
+        let candidate = !gm && found.is_some() && scrapbook_items(&store).iter().any(|m| m.id == item_id);
+        (found, candidate)
+    };
     if !gm {
         let l = state.lobby.state.lock().await;
         let _ = l.public_show();
         let shown = l.shown_media.lock().unwrap_or_else(|e| e.into_inner()).contains(&item_id);
-        if !shown {
+        if !shown && (!candidate || l.show.active_deck_media_ids().contains(&item_id)) {
             return ApiError::not_found().into_response();
         }
     }
-    let found = {
-        let store = state.store.lock().await;
-        store
-            .media
-            .iter()
-            .find(|m| m.id == item_id && (gm || m.status != crate::model::SubmissionStatus::Rejected))
-            .map(|m| (store.member_dir(&m.member_id).join(&m.file_name), m.mime_type.clone()))
-    };
     match found {
         Some((path, mime)) => crate::files::serve_upload(path, &mime, req).await,
         None => ApiError::not_found().into_response(),

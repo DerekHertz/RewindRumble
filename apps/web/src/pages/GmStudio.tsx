@@ -10,7 +10,7 @@ import { ChatStatsPanel } from "../components/gm/ChatStatsPanel";
 import { FormsCsvWorkbench } from "../components/gm/FormsCsvWorkbench";
 import { createGmFeudApi } from "../components/gm/gmFeudApi";
 import { ModerationPanel } from "../components/gm/ModerationPanel";
-import { RosterPanel } from "../components/gm/RosterPanel";
+import { RosterPanel, type GmPanelProps } from "../components/gm/RosterPanel";
 import { createRoomCodeApi } from "../components/gm/JoinCodePanel";
 import { liveQuickTunnelUrl, PublicLinkPill, useRoomCodeInfo } from "../components/gm/PublicLinkPill";
 import { SpiceToggle } from "../components/gm/SpiceToggle";
@@ -256,7 +256,10 @@ function GmStudio() {
   }
 
   const pending = overview.media.filter((m) => m.status === "pending").length + overview.prompts.filter((p) => p.status === "pending").length;
-  const panelProps = { api, overview, setOverview, refresh };
+  const panelProps: GmPanelProps = {
+    api, overview, refresh,
+    setOverview: (next) => setOverview((prev) => typeof next === "function" ? (prev && next(prev)) : next),
+  };
 
   return (
     <main className="rr-page rr-wide">

@@ -145,7 +145,7 @@
   color: var(--tv-ink);
   box-shadow: var(--tv-card-shadow);
 }
-.rr-tv-hud-tl,
+.rr-tv-hud-tl-col,
 .rr-tv-hud-tr {
   position: absolute;
   top: 24px;
@@ -155,8 +155,16 @@
   gap: 10px;
   pointer-events: none;
 }
-.rr-tv-hud-tl {
+.rr-tv-hud-tl-col {
   left: 28px;
+  gap: 12px;
+  width: clamp(240px, 21vw, 310px);
+  max-height: calc(100vh - 148px);
+}
+.rr-tv-hud-tl {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
   align-items: stretch;
   padding: 10px 18px 12px;
   min-width: 240px;

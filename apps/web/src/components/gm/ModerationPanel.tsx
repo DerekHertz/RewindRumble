@@ -5,42 +5,28 @@ import { friendlyError } from "../../api/client";
 import { formatBytes, formatTimestamp } from "../../lib/format";
 import { FreezeFramePicker } from "./FreezeFramePicker";
 import type { GmPanelProps } from "./RosterPanel";
+import { FREEZE_CAP, HOT_SEAT_CAP, moderationPlan, RECEIPTS_CAP } from "./moderationPlan";
+import { PromptTools } from "./PromptTools";
 
-type MediaCandidate = Pick<SubmissionItem, "status" | "assignedAct" | "kind" | "freezeAtSec">;
-type PromptCandidate = Pick<PromptSubmission, "status" | "assignedAct">;
-const RECEIPTS_CAP = 5;
-const FREEZE_CAP = 3;
-const PLAYS = "▶ Plays tonight";
-
-/** Classify the full lineup before the GM filters it or switches tabs. */
-export function moderationPlan(media: MediaCandidate[], prompts: PromptCandidate[]) {
-  const eligible = media.filter((m) => m.status !== "rejected");
-  const freeze = eligible.filter((m) => m.kind === "video" &&
-    (m.assignedAct === "freeze-frame" || (m.assignedAct === "unassigned" && m.freezeAtSec != null)));
-  const receipts = [
-    ...eligible.filter((m) => m.assignedAct === "receipts"),
-    ...eligible.filter((m) => m.assignedAct === "unassigned" && !freeze.includes(m)),
-    ...prompts.filter((p) => p.status !== "rejected" && (p.assignedAct === "receipts" || p.assignedAct === "unassigned")),
-  ];
-  const labels = new Map<PromptCandidate, string>();
-  const mark = (items: PromptCandidate[], cap: number) =>
-    items.forEach((item, i) => labels.set(item, i < cap ? PLAYS : "Over cap — won't play"));
-  mark(receipts, RECEIPTS_CAP);
-  mark(freeze, FREEZE_CAP);
-  return { receipts, freeze, label: (item: PromptCandidate) => labels.get(item) };
-}
+export { moderationPlan };
 
 function PlayBadge({ label }: { label?: string }) {
-  return label ? <ToyBadge variant={label === PLAYS ? "mint" : "neutral"}>{label}</ToyBadge> : null;
+  return label ? <ToyBadge variant={label.startsWith("▶") ? "mint" : "neutral"}>{label}</ToyBadge> : null;
 }
 
-export const ACTS: Array<{ id: AssignedAct; label: string; emoji: string }> = [
-  { id: "unassigned", label: "Unassigned", emoji: "📥" },
-  { id: "receipts", label: "Receipts", emoji: "🧾" },
-  { id: "freeze-frame", label: "Freeze Frame", emoji: "⏸️" },
-  { id: "switchboard", label: "Switchboard", emoji: "🎛️" },
-  { id: "awards", label: "Awards", emoji: "🏆" },
-];
+const ACTS: Record<AssignedAct, string> = {
+  unassigned: "📥 Unassigned (Auto)",
+  receipts: "🧾 Act 1: Receipts",
+  "freeze-frame": "⏸️ Act 2: Freeze Frame",
+  "hot-seat": "🔥 Act 4: Hot Seat (Who Wrote That?!)",
+  jeopardy: "❓ Act 4: Personal Jeopardy",
+  scrapbook: "🖼️ Lobby Scrapbook only",
+};
+const routes = {
+  photo: ["unassigned", "receipts", "jeopardy", "scrapbook"],
+  video: ["unassigned", "freeze-frame", "receipts"],
+  prompt: ["unassigned", "receipts", "hot-seat", "jeopardy"],
+} satisfies Record<string, AssignedAct[]>;
 
 const STATUS_VARIANT: Record<SubmissionStatus, ArcadeVariant> = {
   pending: "sunbeam",
@@ -63,13 +49,15 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
   const [tab, setTab] = useState<"media" | "prompts">("media");
   const [status, setStatus] = useState<StatusFilter>("pending");
   const [act, setAct] = useState<ActFilter>("all");
+  const [category, setCategory] = useState("all");
   const [peeked, setPeeked] = useState<Set<string>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const blind = overview.blindBoxMode;
 
   const toggleBlind = async () => {
     try {
-      setOverview(await api.gm.updateSettings({ blindBoxMode: !blind }));
+      const { blindBoxMode } = await api.gm.updateSettings({ blindBoxMode: !blind });
+      setOverview((prev) => ({ ...prev, blindBoxMode }));
       setPeeked(new Set());
       play("toot");
     } catch (e) {
@@ -83,9 +71,9 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
     [status, act],
   );
 
-  const { receipts, freeze, label } = moderationPlan(overview.media, overview.prompts);
+  const { receipts, freeze, hot, scrapbook, label } = moderationPlan(overview.media, overview.prompts, overview.members, overview.playableSurveySays);
   const media = useMemo(() => overview.media.filter(matches), [overview.media, matches]);
-  const prompts = useMemo(() => overview.prompts.filter(matches), [overview.prompts, matches]);
+  const prompts = useMemo(() => overview.prompts.filter((p) => matches(p) && (category === "all" || p.category === category)), [overview.prompts, matches, category]);
   const source = tab === "media" ? overview.media : overview.prompts;
   const count = (s: StatusFilter) => source.filter((x) => s === "all" || x.status === s).length;
   const memberName = (id: string | null | undefined) => overview.members.find((m) => m.id === id)?.name;
@@ -94,17 +82,20 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
     setError(null);
     try {
       const updated = await api.gm.moderateMedia(item.id, req);
-      setOverview({ ...overview, media: overview.media.map((m) => (m.id === updated.id ? updated : m)) });
+      setOverview((prev) => ({ ...prev, media: prev.media.map((m) => (m.id === updated.id ? updated : m)) }));
       play(req.status === "approved" ? "success" : "click");
     } catch (e) {
       setError(friendlyError(e));
     }
   };
+  const applyPrompt = (updated: PromptSubmission) => {
+    setOverview((prev) => ({ ...prev, prompts: prev.prompts.map((p) => p.id === updated.id ? updated : p) }));
+  };
   const updatePrompt = async (p: PromptSubmission, req: ModerateItemRequest) => {
     setError(null);
     try {
       const updated = await api.gm.moderatePrompt(p.id, req);
-      setOverview({ ...overview, prompts: overview.prompts.map((x) => (x.id === updated.id ? updated : x)) });
+      applyPrompt(updated);
       play(req.status === "approved" ? "success" : "click");
     } catch (e) {
       setError(friendlyError(e));
@@ -113,7 +104,7 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
   const removeMedia = async (item: SubmissionItem) => {
     try {
       await api.gm.deleteMedia(item.id);
-      setOverview({ ...overview, media: overview.media.filter((m) => m.id !== item.id) });
+      setOverview((prev) => ({ ...prev, media: prev.media.filter((m) => m.id !== item.id) }));
     } catch (e) {
       setError(friendlyError(e));
     }
@@ -121,7 +112,7 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
   const removePrompt = async (p: PromptSubmission) => {
     try {
       await api.gm.deletePrompt(p.id);
-      setOverview({ ...overview, prompts: overview.prompts.filter((x) => x.id !== p.id) });
+      setOverview((prev) => ({ ...prev, prompts: prev.prompts.filter((x) => x.id !== p.id) }));
     } catch (e) {
       setError(friendlyError(e));
     }
@@ -170,8 +161,10 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
       </div>
 
       <div className="rr-row rr-wrap">
-        <ToyBadge variant="sky">Act 1 Receipts: {receipts.length} eligible / {RECEIPTS_CAP} max</ToyBadge>
-        <ToyBadge variant="sky">Act 2 Freeze Frame: {freeze.length} eligible / {FREEZE_CAP} max</ToyBadge>
+        <ToyBadge variant="sky">Act 1 Receipts: {receipts.length} / {RECEIPTS_CAP}</ToyBadge>
+        <ToyBadge variant="sky">Act 2 Freeze Frame: {freeze.length} / {FREEZE_CAP}</ToyBadge>
+        <ToyBadge variant="sky">Act 4 Hot Seat quotes: {hot.length} / {HOT_SEAT_CAP}</ToyBadge>
+        <ToyBadge variant="sky">Lobby Scrapbook: {scrapbook.length} photos</ToyBadge>
       </div>
       <div className="rr-filters">
         <div className="rr-chips" role="radiogroup" aria-label="Filter by status">
@@ -185,13 +178,15 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
           Act
           <select className="rr-input rr-select" value={act} onChange={(e) => setAct(e.target.value as ActFilter)}>
             <option value="all">All acts</option>
-            {ACTS.map((a) => (
-              <option key={a.id} value={a.id}>
-                {a.emoji} {a.label}
-              </option>
-            ))}
+            {Object.entries(ACTS).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
           </select>
         </label>
+        {tab === "prompts" && <label className="rr-label rr-row">Prompt Category
+          <select className="rr-input rr-select" value={category} onChange={(e) => setCategory(e.target.value)}>
+            <option value="all">All categories</option>
+            {Object.entries(PROMPT_LABEL).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>}
       </div>
 
       {error ? <ToastBanner tone="error" title="Couldn't update" description={error} /> : null}
@@ -239,7 +234,10 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
                     {hidden ? "👀 Peek" : "🙈 Hide again"}
                   </button>
                 ) : null}
+                {!hidden && <PromptTools api={api} prompt={p} members={overview.members}
+                  onSaved={applyPrompt} />}
                 <ModerationActions
+                  kind="prompt"
                   status={p.status}
                   act={p.assignedAct}
                   onUpdate={(req) => updatePrompt(p, req)}
@@ -255,11 +253,13 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
 }
 
 function ModerationActions({
+  kind,
   status,
   act,
   onUpdate,
   onDelete,
 }: {
+  kind: keyof typeof routes;
   status: SubmissionStatus;
   act: AssignedAct;
   onUpdate: (req: ModerateItemRequest) => Promise<void>;
@@ -281,11 +281,7 @@ function ModerationActions({
           value={act}
           onChange={(e) => onUpdate({ assignedAct: e.target.value as AssignedAct })}
         >
-          {ACTS.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.emoji} {a.id === "unassigned" ? "Assign act…" : a.label}
-            </option>
-          ))}
+          {routes[kind].map((id) => <option key={id} value={id}>{ACTS[id]}</option>)}
         </select>
       </div>
       {confirm ? (
@@ -346,7 +342,7 @@ function MediaCard({
         <PlayBadge label={playLabel} />
         <ToyBadge variant={STATUS_VARIANT[item.status]}>{item.status}</ToyBadge>
         {item.assignedAct !== "unassigned" ? (
-          <ToyBadge variant="neutral">{ACTS.find((a) => a.id === item.assignedAct)?.emoji} {ACTS.find((a) => a.id === item.assignedAct)?.label}</ToyBadge>
+          <ToyBadge variant="neutral">{ACTS[item.assignedAct]}</ToyBadge>
         ) : null}
         {typeof item.freezeAtSec === "number" ? <ToyBadge variant="lavender">⏸ {formatTimestamp(item.freezeAtSec)}</ToyBadge> : null}
       </div>
@@ -424,7 +420,7 @@ function MediaCard({
           ) : null}
         </>
       ) : null}
-      <ModerationActions status={item.status} act={item.assignedAct} onUpdate={onUpdate} onDelete={onDelete} />
+      <ModerationActions kind={item.kind} status={item.status} act={item.assignedAct} onUpdate={onUpdate} onDelete={onDelete} />
     </ToyCard>
   );
 }

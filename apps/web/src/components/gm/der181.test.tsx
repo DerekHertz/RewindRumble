@@ -6,12 +6,14 @@
 import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { FeudBoardListItem, GmStudioOverview, SentenceStarterListItem, SurveyAnswer, SurveyQuestion } from "@rewind-rumble/protocol";
-import type { ApiClient } from "../../api/client";
+import { createDemoClient, DemoStore } from "../../demo/demoStore";
+import { ApiError, createApiClient, type ApiClient } from "../../api/client";
 import { BuiltinsToggle, keepDraft, type BuiltinsToggleProps } from "./BuiltinsToggle";
 import { FeudBoardsPanel, playingBoardIds } from "./FeudBoardsPanel";
 import { playingStarterIds, SentenceStartersPanel } from "./SentenceStartersPanel";
 import presets from "../../../../../content/survey-presets.json";
-import { moderationPlan } from "./ModerationPanel";
+import { PromptTools } from "./PromptTools";
+import { moderationPlan, ModerationPanel } from "./ModerationPanel";
 import { Portal } from "../../pages/SubmitPortal";
 import { PromptsStep } from "../submit/PromptsStep";
 import { SurveyStep } from "../submit/SurveyStep";
@@ -36,6 +38,7 @@ vi.mock("react", async (original) => ({
   },
   useRef: (current: unknown) => ({ current }),
   useMemo: (fn: () => unknown) => fn(),
+  useCallback: (fn: unknown) => fn,
 }));
 vi.mock("@rewind-rumble/design-system", async (original) => ({
   ...(await original<typeof import("@rewind-rumble/design-system")>()),
@@ -106,7 +109,7 @@ const starter = (id: string, source: SentenceStarterListItem["source"]): Sentenc
 describe("DER-181: which boards and starters play with the built-ins off", () => {
   it("leaves only the GM's and the players'", () => {
     const boards = [board("bi", "builtin"), board("gm", "gm"), board("p", "player")];
-    expect(playingBoardIds(boards, "cozy")).toEqual(["p", "gm"]);
+    expect(playingBoardIds(boards, "cozy")).toEqual(["p", "gm", "bi"]);
     expect(playingBoardIds(boards.slice(0, 2), "cozy")).toEqual(["gm", "bi"]);
     expect(playingBoardIds(boards.slice(0, 2), "cozy", false)).toEqual(["gm"]);
     expect(playingBoardIds(boards, "cozy", false)).toEqual(["p", "gm"]);
@@ -194,11 +197,11 @@ describe("DER-183: tonight's lineup", () => {
   const play = "▶ Plays tonight";
   const over = "Over cap — won't play";
   const needs = "Needs answers to play";
-  it("fills six slots from the unanswered Unhinged deck", () => {
+  it("fills seven slots from the unanswered Unhinged deck", () => {
     const plan = classifySurvey(presets.unhinged as SurveyQuestion[], [], ids);
-    expect(plan.filter((s) => s === play)).toHaveLength(6);
+    expect(plan.filter((s) => s === play)).toHaveLength(7);
     expect(plan.slice(2, 6)).toEqual(Array(4).fill(needs));
-    expect(plan.at(-1)).toBe(over);
+    expect(plan).not.toContain(over);
   });
   it("keeps a live poll after six unanswered scenarios", () => {
     const scenario = { ...QUESTION, kind: "scenario" as const };
@@ -206,26 +209,31 @@ describe("DER-183: tonight's lineup", () => {
     expect(classifySurvey([scenario], [ANSWER], ids)).toEqual([play]);
     expect(classifySurvey([{ ...scenario, choices: [] }], [{ ...ANSWER, memberId: "1", customAnswer: "pie" }], ids)).toEqual([play]);
   });
-  it("does not charge a local slot for a third ML board", () => {
-    const ml = ["a", "b", "c"].map((id) => ({ ...QUESTION, kind: "most-likely" as const, id }));
+  it("does not charge a local slot for a fifth ML board", () => {
+    const ml = ["a", "b", "c", "d", "e"].map((id) => ({ ...QUESTION, kind: "most-likely" as const, id }));
     const votes = ml.flatMap(({ id }) => ["1", "2"].map((memberId) => ({ ...ANSWER, questionId: id, memberId, targetMemberId: memberId })));
-    expect(classifySurvey([...ml, ...Array(4).fill(QUESTION)], votes, ids)).toEqual([play, play, "Over 2-board cap — won't play", play, play, play, play]);
+    expect(classifySurvey([...ml, ...Array(4).fill(QUESTION)], votes, ids)).toEqual([play, play, play, play, "Over 4-board cap — won't play", play, play, play, play]);
   });
-  const photo = { status: "approved", kind: "photo", assignedAct: "receipts" } as const;
-  it("marks the sixth approved Receipt and fourth Freeze clip over cap", () => {
-    const photos = Array.from({ length: 6 }, () => ({ ...photo }));
-    const clips = Array.from({ length: 4 }, () => ({ ...photo, kind: "video" as const, assignedAct: "freeze-frame" as const }));
+  const photo = { memberId: "1", status: "approved", kind: "photo", assignedAct: "receipts" } as const;
+  const prompt = { memberId: "1", category: "quote", answerText: "Hi", status: "pending", assignedAct: "receipts" } as const;
+  it("reels the eleventh receipt and benches the sixth freeze clip", () => {
+    const photos = Array.from({ length: 11 }, () => ({ ...photo }));
+    const clips = Array.from({ length: 6 }, () => ({ ...photo, kind: "video" as const, assignedAct: "freeze-frame" as const }));
     const plan = moderationPlan([...photos, ...clips], []);
-    expect(plan.receipts).toEqual(photos);
-    expect(photos.map(plan.label)).toEqual([...Array(5).fill(play), over]);
-    expect(clips.map(plan.label)).toEqual([play, play, play, over]);
+    expect(plan.receipts).toEqual(photos.slice(0, 10));
+    expect(photos.map(plan.label)).toEqual([...Array(10).fill("▶ Plays in Act 1"), "🖼️ Overflow → Lobby Scrapbook"]);
+    expect(clips.map(plan.label)).toEqual([...Array(5).fill("▶ Plays in Act 2"), over]);
   });
-  it("puts assigned media before pending unassigned media, then prompts", () => {
+  it("reserves explicit prompts before rotating auto photos and interleaves Hot Seat with Survey Says", () => {
     const pending = { ...photo, status: "pending", assignedAct: "unassigned" } as const;
-    const prompt = { status: "pending", assignedAct: "receipts" } as const;
-    const plan = moderationPlan([pending, photo, { ...photo, status: "rejected" }], [prompt]);
-    expect(plan.receipts).toEqual([photo, pending, prompt]);
-    expect(plan.label(prompt)).toBe(play);
+    const next = { ...pending, memberId: "2" };
+    const hot = Array.from({ length: 9 }, () => ({ ...prompt, assignedAct: "hot-seat" as const }));
+    const plan = moderationPlan([pending, photo, { ...photo, status: "rejected" }, pending, next],
+      [prompt, ...hot], [{ id: "1" }], 3);
+    expect(plan.receipts).toEqual([photo, prompt, pending, next, pending]);
+    expect(plan.label(prompt)).toBe("▶ Plays in Act 1");
+    expect(plan.hot).toHaveLength(7);
+    expect(hot.map(plan.label)).toEqual([...Array(7).fill("▶ Plays in Hot Seat"), over, over]);
   });
 });
 
@@ -257,29 +265,29 @@ describe("DER-181: SurveyPanel Clear all", () => {
   const votes = (qs: SurveyQuestion[]) => qs.flatMap(({ id }) => ids.slice(0, 2).map((memberId) =>
     ({ ...ANSWER, questionId: id, memberId, targetMemberId: memberId, selectedChoice: null })));
   const play = "▶ Plays tonight";
-  const over = "Over 15-round cap — won't play";
-  it("reserves four open walls independently of boards and classic rounds", async () => {
+  const over = "Over 22-round cap — won't play";
+  it("reserves six open walls independently of boards and classic rounds", async () => {
     const ml = Array.from({ length: 7 }, (_, i) => ({ ...boards("ml")[0], id: "ml" + i }));
     const open = Array.from({ length: 8 }, (_, i) => ({ ...QUESTION, id: "o" + i, kind: "open" as const, choices: [] }));
     const qs = [...polls.slice(0, 3), ...ml, ...open];
     const written = votes(open).map((a) => ({ ...a, targetMemberId: null, customAnswer: "yes" }));
     const answers = [...votes(ml), ...written];
     const plan = classifySurvey(qs, answers, ids);
-    expect(plan.filter((label) => label === play)).toHaveLength(9);
-    expect(plan.slice(-4)).toEqual(Array(4).fill("Over cap — won't play"));
-    expect(classifySurvey(qs, answers, ids, 8).slice(0, 3)).toEqual([play, over, over]);
+    expect(plan.filter((label) => label === play)).toHaveLength(13);
+    expect(plan.slice(-2)).toEqual(Array(2).fill("Over cap — won't play"));
+    expect(classifySurvey(qs, answers, ids, 10).slice(0, 3)).toEqual([play, play, over]);
     expect(classifySurvey(open, [written[0], written[0], { ...written[1], customAnswer: " " }], ids)[0]).toBe("Needs answers to play");
     const { s } = await mount(qs, answers, { ids });
-    expect(s.text()).toContain("4 open walls (9 of 18 will play)");
+    expect(s.text()).toContain("6 open walls (13 of 18 will play)");
   });
 
-  it("reserves both imported boards before allocating the five remaining classic slots", async () => {
+  it("keeps all six classic slots behind two imported boards", async () => {
     const ml = boards("forms-ml-");
     const qs = [...polls, ...ml];
     expect(classifySurvey(qs, votes(ml), ids).slice(0, 6)).toEqual(Array(6).fill(play));
-    expect(classifySurvey(qs, votes(ml), ids, 8).slice(0, 6)).toEqual([...Array(5).fill(play), over]);
+    expect(classifySurvey(qs, votes(ml), ids, 8).slice(0, 6)).toEqual([...Array(6).fill(play)]);
     const { s } = await mount(qs, votes(ml), { ids, importedHotSeatRounds: 8 });
-    expect(s.text()).toContain("5 of 6 will play");
+    expect(s.text()).toContain("6 of 6 will play");
   });
   it("does not charge local boards twice", () => {
     const ml = boards("local-");
@@ -287,12 +295,12 @@ describe("DER-181: SurveyPanel Clear all", () => {
   });
   it("allocates classic slots to imported live polls in draft order", () => {
     const qs = [...boards("forms-ml-"), ...polls];
-    expect(classifySurvey(qs, [], ids, 8)).toEqual([...Array(2).fill("CSV import · separate cap"), ...Array(5).fill(play), over]);
+    expect(classifySurvey(qs, [], ids, 8)).toEqual([...Array(2).fill("CSV import · separate cap"), ...Array(6).fill(play)]);
   });
 
-  it("counts only the first six questions in a long draft", async () => {
-    const { s } = await mount(Array.from({ length: 7 }, (_, i) => ({ ...QUESTION, id: `q${i}` })));
-    expect(s.text()).toContain("6 of 7 will play");
+  it("counts only the first eight questions in a long draft", async () => {
+    const { s } = await mount(Array.from({ length: 9 }, (_, i) => ({ ...QUESTION, id: `q${i}` })));
+    expect(s.text()).toContain("8 of 9 will play");
     const mixed = await mount([QUESTION, { ...QUESTION, id: "forms-ml-1", kind: "most-likely" }]);
     expect(mixed.s.text()).toContain("1 of 1 will play");
   });
@@ -445,4 +453,183 @@ it("saves and clears one open answer with no choices or note", async () => {
   await s.click("Clear my answer");
   expect(deleteSurveyAnswer).toHaveBeenCalledWith("demo", question.id);
   expect(s.text()).toContain("0 / 1 answered");
+});
+
+describe("D-35 prompt actions", () => {
+  const prompt = { id: "p", promptText: "Where were we ____", answerText: "Camping", status: "pending", category: "quote",
+    assignedAct: "unassigned", memberId: "ann", memberName: "Ann", createdAt: "" } as const;
+  const mountTools = () => {
+    const gm = {
+      moderatePrompt: vi.fn().mockResolvedValue(prompt),
+      createSentenceStarter: vi.fn(),
+      listFeudBoards: vi.fn().mockResolvedValue({ boards: [board("trip", "gm")] }),
+      updateFeudBoard: vi.fn().mockResolvedValue({ boards: [] }),
+      appendFeudBoardAnswer: vi.fn().mockResolvedValue({ boards: [] }),
+      createFeudBoard: vi.fn(),
+    };
+    const api = { gm } as unknown as ApiClient;
+    const onSaved = vi.fn();
+    const s = screen(() => PromptTools({ prompt, api, members: [], onSaved }));
+    return { s, gm, onSaved };
+  };
+
+  it("mounts no editor or promotion tools behind Blind Box until Peek", async () => {
+    const overview = { prompts: [prompt], media: [], members: [], blindBoxMode: true } as unknown as GmStudioOverview;
+    const s = screen(() => ModerationPanel({ overview, api: {} as ApiClient, setOverview: vi.fn(), refresh: vi.fn() }));
+    await s.click("Prompt Answers");
+    expect(s.draw().some((e) => e.type === PromptTools)).toBe(false);
+    expect(s.text()).not.toContain("Camping");
+    await s.click("Peek");
+    expect(s.draw().some((e) => e.type === PromptTools)).toBe(true);
+    expect(s.text()).toContain("Camping");
+  });
+
+  it("saves edits and creates a starter from the submitted question", async () => {
+    const { s, gm, onSaved } = mountTools();
+    await s.click("✏️ Edit");
+    await s.click("Save");
+    expect(gm.moderatePrompt).toHaveBeenCalledWith("p", { promptText: prompt.promptText, answerText: "Camping", aboutMemberId: null });
+    expect(onSaved).toHaveBeenCalledWith(prompt);
+    await s.click("Make Sentence Starter");
+    await s.click("Save");
+    expect(gm.createSentenceStarter).toHaveBeenCalledWith({ text: prompt.promptText });
+    expect(s.text()).toContain("Added to Sentence Starters");
+  });
+
+  it.each(["sequential", "overlapping"])("keeps both promotions after %s saves to the same board", async (timing) => {
+    const store = new DemoStore({ seed: false });
+    const laptop = createDemoClient(store);
+    const tablet = createDemoClient(store);
+    const { prompt: question, answers } = board("trip", "gm");
+    await laptop.gm.createFeudBoard({ prompt: question, answers });
+    const card = (api: ApiClient, answerText: string) => PromptTools({ api, members: [], prompt: { ...prompt, id: answerText, answerText }, onSaved: vi.fn() });
+    const s = screen(() => <>{card(laptop, "Camping")}{card(tablet, "Hiking")}</>);
+    for (const n of [0, 1]) {
+      await s.click("Send to Family Feud");
+      await s.click("Add to existing board", n);
+    }
+    const saves = s.draw().filter((e) => e.props.onClick && textOf(e) === "Save").map((e) => e.props.onClick as () => Promise<void>);
+    expect(saves).toHaveLength(2);
+    if (timing === "overlapping") await Promise.all(saves.map((save) => save()));
+    else for (const save of saves) await save();
+    expect(s.draw().filter((e) => typeof e.props.children === "string" && e.props.children.includes("Added to Family Feud"))).toHaveLength(2);
+    const [current] = (await laptop.gm.listFeudBoards()).boards;
+    expect(current.answers.map((a) => a.label)).toEqual(["A", "B", "C", "Camping", "Hiking"]);
+    expect(current.answers.every((a) => a.points >= 1)).toBe(true);
+    expect(current.answers.reduce((sum, a) => sum + a.points, 0)).toBe(100);
+  });
+
+  it("uses one GM POST carrying only the promoted answer", async () => {
+    const transport = vi.fn().mockResolvedValue({ boards: [] });
+    const gm = createApiClient(transport).gm;
+    await gm.appendFeudBoardAnswer("trip 1", { label: "Camping", points: 1 });
+    expect(transport).toHaveBeenCalledExactlyOnceWith({
+      method: "POST", path: "/api/gm/feud-boards/trip%201/answers", json: { label: "Camping", points: 1 },
+    });
+  });
+
+  it("mirrors server validation, ranking and point transfer in demo mode", async () => {
+    const gm = createDemoClient(new DemoStore({ seed: false })).gm;
+    const { prompt, answers } = board("trip", "gm");
+    const { boards: [trip] } = await gm.createFeudBoard({ prompt, answers });
+    for (const label of [" a ", " ", "x".repeat(61)]) {
+      await expect(gm.appendFeudBoardAnswer(trip.id, { label, points: 1 })).rejects.toMatchObject({ status: 400 });
+    }
+    for (const points of [0, 98, 1.5]) {
+      await expect(gm.appendFeudBoardAnswer(trip.id, { label: "Camping", points })).rejects.toMatchObject({ status: 400 });
+    }
+    const list = await gm.appendFeudBoardAnswer(trip.id, { label: " Summer\n camp ", points: 97 });
+    expect(list.boards[0].answers).toEqual([
+      { label: "Summer camp", points: 97 }, { label: "A", points: 1 }, { label: "B", points: 1 }, { label: "C", points: 1 },
+    ]);
+    for (const label of ["D", "E"]) await gm.appendFeudBoardAnswer(trip.id, { label, points: 1 });
+    await expect(gm.appendFeudBoardAnswer(trip.id, { label: "F", points: 1 })).rejects.toMatchObject({ code: "board_full" });
+    await expect(gm.appendFeudBoardAnswer("missing", { label: "F", points: 1 })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it("sends the requested points with the new answer", async () => {
+    const { s, gm } = mountTools();
+    await s.click("Send to Family Feud");
+    await s.click("Add to existing board");
+    const points = s.draw().find((e) => e.props["aria-label"] === "Points 4")!;
+    (points.props.onChange as (e: unknown) => void)({ target: { value: "97" } });
+    await s.click("Save");
+    expect(gm.appendFeudBoardAnswer).toHaveBeenCalledWith("trip", { label: "Camping", points: 97 });
+  });
+
+  it.each([400, 404])("keeps the draft and explains a rejected promotion (%i)", async (status) => {
+    const { s, gm } = mountTools();
+    await s.click("Send to Family Feud");
+    await s.click("Add to existing board");
+    const label = s.draw().find((e) => e.props["aria-label"] === "Answer 4")!;
+    (label.props.onChange as (e: unknown) => void)({ target: { value: "Hiking" } });
+    gm.appendFeudBoardAnswer.mockRejectedValueOnce(new ApiError(status, status === 400 ? "board_full" : "not_found", "This board is full."));
+    await s.click("Save");
+    expect(gm.appendFeudBoardAnswer).toHaveBeenCalledExactlyOnceWith("trip", { label: "Hiking", points: 1 });
+    expect(gm.listFeudBoards).toHaveBeenCalledTimes(1);
+    expect(gm.updateFeudBoard).not.toHaveBeenCalled();
+    const alert = s.draw().find((e) => e.props.role === "alert");
+    expect(textOf(alert)).toContain(status === 400 ? "This board is full" : "removed");
+    expect(s.draw().find((e) => e.props["aria-label"] === "Answer 4")?.props.value).toBe("Hiking");
+    expect(s.text()).not.toContain("Added to Family Feud");
+  });
+
+  it("keeps Blind Box enabled when an earlier prompt edit completes", async () => {
+    let overview = { prompts: [prompt, { ...prompt, id: "other", answerText: "Hiking" }], media: [], members: [],
+      blindBoxMode: false } as unknown as GmStudioOverview;
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const api = { gm: {
+      moderatePrompt: async (_id: string, patch: { answerText: string }) => {
+        await pending;
+        return { ...prompt, answerText: patch.answerText };
+      },
+      updateSettings: async () => ({ ...overview, blindBoxMode: true }),
+    } } as unknown as ApiClient;
+    const setOverview = (next: GmStudioOverview | ((prev: GmStudioOverview) => GmStudioOverview)) => {
+      overview = typeof next === "function" ? next(overview) : next;
+    };
+    const s = screen(() => {
+      const panel = ModerationPanel({ overview, api, setOverview, refresh: vi.fn() });
+      const tools = elements(panel).find((e) => e.type === PromptTools);
+      return <>{panel}{tools && PromptTools(tools.props as unknown as Parameters<typeof PromptTools>[0])}</>;
+    });
+    await s.click("Prompt Answers");
+    await s.click("✏️ Edit");
+    const answer = s.draw().find((e) => e.type === "textarea" && e.props.value === "Camping")!;
+    (answer.props.onChange as (e: unknown) => void)({ target: { value: "Cabin" } });
+    await s.click("Save");
+    const toggle = s.draw().find((e) => e.props.role === "switch")!;
+    await (toggle.props.onClick as () => Promise<void>)();
+    expect(s.text()).not.toContain("Hiking");
+    release();
+    await s.settle();
+    expect(overview.prompts[0].answerText).toBe("Cabin");
+    expect(overview.blindBoxMode).toBe(true);
+    expect(s.text()).not.toContain("Hiking");
+  });
+
+  it("adds an answer while preserving the existing board total", async () => {
+    const { s, gm } = mountTools();
+    await s.click("Send to Family Feud");
+    await s.click("Add to existing board");
+    await s.click("Save");
+    expect(gm.appendFeudBoardAnswer).toHaveBeenCalledExactlyOnceWith("trip", { label: "Camping", points: 1 });
+    expect(gm.listFeudBoards).toHaveBeenCalledTimes(1);
+    expect(gm.updateFeudBoard).not.toHaveBeenCalled();
+    expect(s.text()).toContain("Added to Family Feud");
+  });
+
+  it("prefills a new board with the prompt and answer and four point values totaling 100", async () => {
+    const { s, gm } = mountTools();
+    await s.click("Send to Family Feud");
+    for (const n of [2, 3, 4]) {
+      const row = s.draw().find((e) => e.props["aria-label"] === "Answer " + n)!;
+      (row.props.onChange as (e: unknown) => void)({ target: { value: "Trip " + n } });
+    }
+    await s.click("Save");
+    expect(gm.createFeudBoard).toHaveBeenCalledWith({ prompt: prompt.promptText, answers: [
+      { label: "Camping", points: 40 }, { label: "Trip 2", points: 30 }, { label: "Trip 3", points: 20 }, { label: "Trip 4", points: 10 },
+    ] });
+  });
 });

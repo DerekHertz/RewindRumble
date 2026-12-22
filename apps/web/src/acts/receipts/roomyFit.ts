@@ -64,8 +64,8 @@ export const RC_CHROME = ["plate", "answered", "answeredPadY", "answeredPadR", "
 /** The answered counter shows at most this many faces (quiz.tsx `AnsweredCounter`), each 30px, 18px apart (acts.css). */
 export const RC_MAX_FACES = 10;
 export const RC_FACE_STEP = 18;
-/** The worst-case round plate: Receipts has at most 8 rounds (crates/server/src/show.rs `MAX_RECEIPTS_ROUNDS`). */
-export const RC_WORST_ROUND = "Round 8 / 8";
+/** The worst-case round plate: Receipts has at most 10 rounds (crates/server/src/show.rs `MAX_RECEIPTS_ROUNDS`). */
+export const RC_WORST_ROUND = "Round 10 / 10";
 
 /** The card's content width (inside its padding and border) at `v` and `fit`. */
 export const receiptsInner = (v: Viewport, fit: number) => roomyZoneWidth(v) - 2 * px(RC_ROOMY.pad, fluidUnit(v, fit)) - 2 * CARD_BORDER;

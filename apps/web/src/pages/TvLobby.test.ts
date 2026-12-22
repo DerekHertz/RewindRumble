@@ -1,3 +1,4 @@
+import { LobbyScrapbook, loadScrapbook } from "../components/lobby/LobbyScrapbook";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
@@ -567,4 +568,30 @@ it("caps and expires glass splats and cancels in-flight impacts on snap", () => 
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe("TV lobby scrapbook", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("renders an empty reel as nothing and shows the first dated photo with controls", () => {
+    const photo = { id: "one", url: "/api/room/media/one/file", caption: "Snow day", happenedAt: "2026-01-01" };
+    expect(renderToStaticMarkup(createElement(LobbyScrapbook, { photos: [] }))).toBe("");
+    const html = renderToStaticMarkup(createElement(LobbyScrapbook, { photos: [photo, { ...photo, id: "two" }] }));
+    for (const text of [photo.url, photo.caption, "Jan 2026", "2026 Scrapbook · 1 / 2", "Prev", "Pause", "Next"]) expect(html).toContain(text);
+  });
+
+  it("skips demo requests, silently handles failures and retries on a fresh load", async () => {
+    const location = { search: "?demo=1" };
+    vi.stubGlobal("window", { location, sessionStorage: null });
+    const request = vi.fn().mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ photos: [{ id: "new" }] }) });
+    vi.stubGlobal("fetch", request);
+    const { signal } = new AbortController();
+    expect(await loadScrapbook(signal)).toEqual([]);
+    expect(request).not.toHaveBeenCalled();
+    location.search = "";
+    expect(await loadScrapbook(signal)).toEqual([]);
+    expect(await loadScrapbook(signal)).toEqual([{ id: "new" }]);
+    expect(request).toHaveBeenCalledWith("/api/room/scrapbook", { signal, cache: "no-store" });
+  });
 });

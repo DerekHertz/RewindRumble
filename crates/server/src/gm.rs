@@ -43,6 +43,7 @@ pub fn router(limits: &Limits) -> Router<AppState> {
         .route("/spice", get(get_spice).put(put_spice))
         .route("/feud-boards", get(crate::feud_boards::list_handler).post(crate::feud_boards::create_handler))
         .route("/feud-boards/builtins", put(crate::feud_boards::builtins_handler))
+        .route("/feud-boards/{board_id}/answers", post(crate::feud_boards::append_answer_handler))
         .route("/feud-boards/{board_id}", put(crate::feud_boards::update_handler).delete(crate::feud_boards::delete_handler))
         .route("/sentence-starters", get(crate::sentence_starters::list_handler).post(crate::sentence_starters::create_handler))
         .route("/sentence-starters/builtins", put(crate::sentence_starters::builtins_handler))
@@ -195,6 +196,7 @@ pub(crate) fn build_overview(state: &AppState, store: &Store) -> GmStudioOvervie
         media: store.media.iter().map(|m| m.to_api(UrlScope::Gm)).collect(),
         prompts: store.prompts.clone(),
         chat_stats: store.chat_stats.clone(),
+        playable_survey_says: crate::show::playable_surveys(&store.feud).count(),
         imported_hot_seat_rounds: crate::show::playable_imported_feud_rounds(
             &store.feud,
             &store.members.iter().map(|m| (m.id.clone(), m.name.clone())).collect::<Vec<_>>(),
@@ -522,6 +524,19 @@ async fn moderate_prompt(
     ApiJson(req): ApiJson<ModerateItemRequest>,
 ) -> ApiResult<Json<PromptSubmission>> {
     let mut store = state.store.lock().await;
+    let validate = |value: String, limit: usize| {
+        let text = value.trim();
+        if text.is_empty() || text.chars().count() > limit {
+            return Err(ApiError::bad_request("bad_request", "Prompt and answer must be non-empty and within the character limits"));
+        }
+        Ok(text.to_owned())
+    };
+    let prompt = req.prompt_text.map(|s| validate(s, crate::submit::MAX_PROMPT_CHARS)).transpose()?;
+    let answer = req.answer_text.map(|s| validate(s, crate::submit::MAX_ANSWER_CHARS)).transpose()?;
+    let about = req.about_member_id.map(|id| id.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()));
+    if about.as_ref().and_then(Option::as_ref).is_some_and(|id| store.member(id).is_none()) {
+        return Err(ApiError::bad_request("bad_request", "Unknown roster member"));
+    }
     let p = store
         .prompts
         .iter_mut()
@@ -532,6 +547,15 @@ async fn moderate_prompt(
     }
     if let Some(a) = req.assigned_act {
         p.assigned_act = a;
+    }
+    if let Some(text) = prompt {
+        p.prompt_text = text;
+    }
+    if let Some(text) = answer {
+        p.answer_text = text;
+    }
+    if let Some(id) = about {
+        p.about_member_id = id;
     }
     let out = p.clone();
     store.save_prompts()?;
