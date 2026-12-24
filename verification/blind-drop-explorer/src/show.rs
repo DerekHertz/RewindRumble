@@ -643,7 +643,7 @@ fn gm_frame(op: SOp, version: u64) -> Option<Value> {
 }
 
 /// Field names that are answer keys (or host-only data).
-pub const ANSWER_KEYS: [&str; 7] = ["revealData", "correctChoiceId", "actualValue", "correctSide", "surveyTally", "liveAnswers", "seatPicks"];
+pub const ANSWER_KEYS: [&str; 9] = ["aboutName", "answer", "revealData", "correctChoiceId", "actualValue", "correctSide", "surveyTally", "liveAnswers", "seatPicks"];
 
 fn has_key(v: &Value, key: &str) -> bool {
     match v {
@@ -762,7 +762,9 @@ pub fn public_leak(show: &Value, model_revealed: Option<&BTreeMap<usize, BTreeSe
         return Some("public show state carries liveAnswers".into());
     }
     // DER-77: Personal Jeopardy never shows picks (it takes none).
-    let hot_seat_vote = show["phase"] == "act3_hot_seat" && show["step"] == "vote" && show["prompt"]["kind"] != "personal_jeopardy";
+    let hot_seat_vote = show["phase"] == "act3_hot_seat" && show["step"] == "vote" && matches!(
+        show["prompt"]["kind"].as_str(), Some("wyr" | "most_likely" | "read_the_room")
+    );
     if show.get("livePicks").is_some() && !hot_seat_vote {
         return Some(format!("`livePicks` is public at step {} of {} (only an open Hot Seat vote may show picks)", show["step"], show["phase"]));
     }
@@ -1886,7 +1888,7 @@ fn live_picks_error(after: &ShowStateSnapshot, recorded: &[LiveAnswer], sitting_
         }
     }
     if let Some(p) = after.view.quiz().and_then(|q| q.prompt.as_ref().filter(|_| q.step.is_open())) {
-        if after.view.phase() == ShowPhase::Act3HotSeat && matches!(p.kind, RoundKind::WhoWroteThat | RoundKind::SurveySays) {
+        if after.view.phase() == ShowPhase::Act3HotSeat && matches!(p.kind, RoundKind::WhoWroteThat | RoundKind::SurveySays | RoundKind::SpotTheMinority) {
             // DER-109: a survey "whose answer is this" round is secret-answer too.
             return after.live_picks.as_ref().map(|_| "livePicks public on a secret-answer survey round".into());
         }
@@ -1981,7 +1983,7 @@ fn open_feud(s: &ShowStateSnapshot) -> Option<&ShowPrompt> {
 }
 
 /// DER-76: Alice's approved pitch. The deck plays player pitches first, so it
-/// is the first board (Act 3 round 2); the built-ins follow (rounds 7, 12).
+/// is the first board, followed by all matching built-ins.
 fn pitched_board(author: &str) -> FeudBoardBook {
     let answers = [("Grandma's lasagna", 40), ("The dog", 30), ("A slipper", 20), ("The remote", 10)];
     FeudBoardBook {
@@ -4711,8 +4713,11 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
                     if let Err(message) = rt.block_on(scrapbook_control(&new_world(base))) {
                         self_fail.lock().unwrap().push(message);
                     }
-                    if !rt.block_on(survey_cap_control(&new_world(base))) {
-                        self_fail.lock().unwrap().push("DER-183: survey lineup violated the local or combined cap".into());
+                    if let Err(message) = rt.block_on(guess_control(&wall_world(base))) {
+                        self_fail.lock().unwrap().push(message);
+                    }
+                    if !rt.block_on(survey_lineup_control(&new_world(base))) {
+                        self_fail.lock().unwrap().push("D-36: survey lineup omitted a playable round".into());
                     }
                     for e in rt.block_on(self_check(&world)) {
                         self_fail.lock().unwrap().push(e);
@@ -5315,9 +5320,13 @@ async fn sentence_self_check(world: &World) -> Vec<String> {
     let phases = act3_phases(world).await;
     let in_order = phases.len() == kinds.len() && phases.iter().all(Option::is_some) && phases.windows(2).all(|w| w[0] <= w[1]);
     let count = |k: RoundKind| kinds.iter().filter(|x| **x == k).count();
-    let shape = kinds.last() == Some(&J) && count(J) == 1 && count(S) == 3 && count(F) == 3 && in_order;
+    // This fixture enables every built-in matching its spice plus Alice's approved pitch.
+    let spice = lobby::deck_source(&world.state).await.spice;
+    let starters = rewind_rumble_server::sentence_starters::builtin_starters().iter().filter(|s| s.spice == Some(spice)).count();
+    let boards = 1 + rewind_rumble_server::feud_boards::builtin_boards().iter().filter(|b| b.spice == Some(spice)).count();
+    let shape = kinds.last() == Some(&J) && count(J) == 1 && count(S) == starters && count(F) == boards && in_order;
     if !shape {
-        fails.push(format!("SH17 control: Act 3 must play three sentences, three boards and Jeopardy last, phase by phase: {kinds:?} {phases:?}"));
+        fails.push(format!("SH17 control: Act 3 must play {starters} sentences, {boards} boards and Jeopardy last, phase by phase: {kinds:?} {phases:?}"));
     }
     let state = &world.state;
     let mut r = fresh(world).await;
@@ -5576,9 +5585,10 @@ async fn scrapbook_control(world: &World) -> Result<(), String> {
     }
     let phone = Ctx { name: "phone", gm_listener: true, peer: "192.168.1.55:41000", headers: vec![("host", "192.168.1.5:3001")] };
     let get = |path: &str| send(world.gm.clone(), build(&Method::GET, path, &BodyKind::None, &phone).unwrap());
-    // Photo 10 falls out of the live lineup. Photo 11 is already on
+    // Photo 10 moves to the scrapbook. Photo 11 is already on
     // the frozen Jeopardy board even after a move to scrapbook-only.
-    for (number, act) in [(10, AssignedAct::Receipts), (11, AssignedAct::Scrapbook)] {
+    for number in [10, 11] {
+        state.store.lock().await.media[9].assigned_act = AssignedAct::Unassigned;
         state.store.lock().await.media[10].assigned_act = AssignedAct::Jeopardy;
         let mut run = fresh(world).await;
         exec(state, &mut run, SOp::Start).await;
@@ -5586,7 +5596,7 @@ async fn scrapbook_control(world: &World) -> Result<(), String> {
         if get("/api/room/media/photo-1/file").await.0 != 200 {
             return Err("DER-213: first Receipt was not shown".into());
         }
-        state.store.lock().await.media[10].assigned_act = act;
+        state.store.lock().await.media[number - 1].assigned_act = AssignedAct::Scrapbook;
         let id = format!("photo-{number}");
         let path = format!("/api/room/media/{id}/file");
         for step in [None, Some(SOp::Reveal), Some(SOp::Jump(ShowPhase::Act2FreezeFrame)), Some(SOp::Reset)] {
@@ -5606,8 +5616,73 @@ async fn scrapbook_control(world: &World) -> Result<(), String> {
     Ok(())
 }
 
-/// DER-183: only playable local questions occupy the eight survey slots.
-async fn survey_cap_control(world: &World) -> bool {
+/// D-36: drive a minority picker's own phone, then guess a non-player name.
+async fn guess_control(world: &World) -> Result<(), String> {
+    use rewind_rumble_server::model::{AssignedAct, PromptCategory, PromptSubmission, SubmissionStatus, SurveyQuestionKind};
+    let state = &world.state;
+    {
+        let mut store = state.store.lock().await;
+        let q = &mut store.survey_questions[0];
+        q.kind = SurveyQuestionKind::Wyr;
+        q.choices = vec!["Day".into(), "Night".into()];
+        let a = world.fx(Who::A).id.clone();
+        for vote in &mut store.survey_answers {
+            vote.custom_answer = None;
+            vote.selected_choice = Some(u32::from(vote.member_id == a));
+        }
+        store.prompts = vec![PromptSubmission {
+            id: "visitor".into(), category: PromptCategory::Quote, member_id: a, member_name: "Alice".into(),
+            prompt_text: "Dinner".into(), answer_text: "More soup, Zephyr!".into(),
+            about_name: Some("Zephyr".into()), about_member_id: None,
+            assigned_act: AssignedAct::HotSeat, status: SubmissionStatus::Approved, created_at: "x".into(),
+        }];
+    }
+    let layout = act3_layout(world).await;
+    for (kind, title, op) in [
+        (RoundKind::SpotTheMinority, "Best line?", SOp::AnswerRight(0)),
+        (RoundKind::WhoWroteThat, "Dinner", SOp::AnswerText(0)),
+    ] {
+        let at = layout.iter().position(|(k, t)| *k == kind && t == title).ok_or_else(|| format!("D-36: missing {kind:?}"))?;
+        let mut r = fresh(world).await;
+        for step in [SOp::Jump(ShowPhase::Act3HotSeat), SOp::JumpRound(at), op] {
+            exec(state, &mut r, step).await;
+        }
+        let s = lobby::snapshot(state).await.show_state;
+        let cues = lobby::host_cues(state).await;
+        let p = s.view.quiz().and_then(|q| q.prompt.as_ref()).ok_or("D-36: no open prompt")?;
+        let write = kind == RoundKind::WhoWroteThat;
+        if p.kind != kind || p.allow_text != write || p.choices.len() != if write { 0 } else { 4 }
+            || !cues.sitting_out.is_empty() || cues.live_answers.len() != 1 || s.view.step() != ShowStep::Vote
+        {
+            return Err(format!("D-36: expected an accepted {kind:?} guess from Alice"));
+        }
+        let mut frames = vec![json!(s)];
+        while let Ok(m) = r.events.try_recv() {
+            frames.push(json!(m));
+        }
+        for frame in frames {
+            if has_key(&frame, "livePicks") || ANSWER_KEYS.iter().any(|k| has_key(&frame, k))
+                || frame.to_string().contains("Zephyr") || frame.to_string().contains("the dog did it")
+            {
+                return Err(format!("D-36: spoiler before reveal on {kind:?}: {frame}"));
+            }
+        }
+        let mut leak = json!(s);
+        leak["livePicks"] = json!({});
+        if public_leak(&leak, None, None).is_none() {
+            return Err(format!("D-36: missed planted livePicks for {kind:?}"));
+        }
+        exec(state, &mut r, SOp::Reveal).await;
+        let shown = json!(lobby::snapshot(state).await.show_state);
+        if shown["step"] != "reveal" || (write && shown["revealData"]["note"] != "Said by Zephyr") {
+            return Err(format!("D-36: missing {kind:?} reveal"));
+        }
+    }
+    Ok(())
+}
+
+/// Every playable local question remains alongside all imported rounds.
+async fn survey_lineup_control(world: &World) -> bool {
     use rewind_rumble_server::model::{SurveyQuestion, SurveyQuestionKind};
     {
         let mut store = world.state.store.lock().await;
@@ -5620,10 +5695,10 @@ async fn survey_cap_control(world: &World) -> bool {
         }).collect();
     }
     let polls: Vec<_> = act3_layout(world).await.into_iter().filter(|(k, _)| *k == RoundKind::Wyr).map(|(_, title)| title).collect();
-    if polls != (6..14).map(|i| format!("Cap poll {i}")).collect::<Vec<_>>() {
+    if polls != (6..15).map(|i| format!("Cap poll {i}")).collect::<Vec<_>>() {
         return false;
     }
-    // Ten bank rounds and six imported live polls leave six local slots.
+    // Eleven bank rounds and six imported live polls leave all nine locals intact.
     {
         let mut store = world.state.store.lock().await;
         let sample = store.feud.survey_says[0].clone();
@@ -5640,7 +5715,7 @@ async fn survey_cap_control(world: &World) -> bool {
     }
     let layout = act3_layout(world).await;
     let count = |kind| layout.iter().filter(|(k, _)| *k == kind).count();
-    (count(RoundKind::SurveySays), count(RoundKind::MostLikely), count(RoundKind::Wyr)) == (10, 6, 6)
+    (count(RoundKind::SurveySays), count(RoundKind::MostLikely), count(RoundKind::Wyr)) == (11, 6, 9)
 }
 
 /// The explorer's Hot Seat deck, round by round (via `show-jump-round`).

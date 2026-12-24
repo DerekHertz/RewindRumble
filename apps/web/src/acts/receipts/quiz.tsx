@@ -160,9 +160,15 @@ export function PointsStrip({ reveal, snapshot }: { reveal: RevealData; snapshot
   );
 }
 
+export function nameGuessLine(reveal: RevealData, seatId: string) {
+  const points = reveal.points[seatId];
+  const result = reveal.alreadyScored ? "Replay" : reveal.winnerSeatIds.includes(seatId) ? "Correct!" : "";
+  return [result, reveal.note, points && !reveal.alreadyScored ? "+" + points.toLocaleString() : ""].filter(Boolean).join(" ");
+}
+
 /** Free-text answers on the reveal (anonymous on the TV: the room guesses who wrote what). */
 export function TextAnswers({ reveal }: { reveal: RevealData }) {
-  const texts = [...reveal.textAnswers.map((t) => t.text), ...reveal.customAnswers].slice(0, 4);
+  const texts = [...reveal.textAnswers.map((t) => t.text), ...reveal.customAnswers.slice(0, 4)];
   if (texts.length === 0) return null;
   return (
     <ul className="rr-act-texts" aria-label="Written answers">
@@ -269,12 +275,12 @@ export function QuizAnswerPad({
         </p>
       )}
       {prompt.allowText && (
-        <form className="rr-quiz-text" onSubmit={submitText}>
+        <form className="rr-quiz-text" data-name-guess={!prompt.choices.length || undefined} onSubmit={submitText}>
           <ArcadeInput
             label={prompt.choices.length ? "…or write your own" : "Your answer"}
             value={text}
             maxLength={MAX_TEXT_ANSWER}
-            placeholder="Type something funny"
+            placeholder={prompt.choices.length ? "Type something funny" : "Type a name"}
             onChange={(e) => setText(e.target.value)}
           />
           <ArcadeButton type="submit" variant="sky" size={simpleMode ? "xl" : "lg"} fullWidth disabled={!text.trim()} loading={pending === "text"} icon={<Send aria-hidden size={22} />}>

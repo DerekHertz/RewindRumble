@@ -511,6 +511,7 @@ async fn create_prompt(
         prompt_text,
         answer_text,
         about_member_id: about,
+        about_name: None,
         status: SubmissionStatus::Pending,
         assigned_act: AssignedAct::Unassigned,
         created_at: now.clone(),

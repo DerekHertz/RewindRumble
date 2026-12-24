@@ -102,6 +102,7 @@ export interface PromptSubmission {
   answerText: string;
   /** Optional family member targeted by quote or award nomination */
   aboutMemberId?: string | null;
+  aboutName?: string | null;
   status: SubmissionStatus;
   assignedAct: AssignedAct;
   createdAt: string;
@@ -273,7 +274,7 @@ export interface GmStudioOverview {
   media: SubmissionItem[];
   prompts: PromptSubmission[];
   chatStats: ChatStatsSummary | null;
-  /** Playable Who Wrote That and Survey Says rounds reserved in Hot Seat. */
+  /** Playable Who Wrote That and Survey Says rounds imported into Hot Seat. */
   importedHotSeatRounds?: number;
   playableSurveySays?: number;
   surveyQuestions: SurveyQuestion[];
@@ -290,6 +291,7 @@ export interface ModerateItemRequest {
   promptText?: string;
   answerText?: string;
   aboutMemberId?: string | null;
+  aboutName?: string | null;
   status?: SubmissionStatus;
   assignedAct?: AssignedAct;
   happenedAt?: string | null;
@@ -425,7 +427,7 @@ export interface FormsCsvImportResponse {
   mostLikelyVotes: number;
   surveySays: number;
   whoWroteThat: number;
-  /** Every Act 3 pool the show's caps cut, with how many of the pack's rounds will play. */
+  /** Compatibility with older import responses. All playable rounds now play. */
   capped: CappedPool[];
 }
 

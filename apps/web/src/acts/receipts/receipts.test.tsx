@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import type { PlayActProps, TvActProps } from "../types";
-import { ReceiptsPlayView, ReceiptsTvStage } from "./index";
+import { ReceiptsPlayView, ReceiptsTvStage, receiptsModule } from "./index";
 import { afterSend } from "./quiz";
 import { act1Intro, act1Prompt, act1Reveal, prompt, reveal, room } from "./testFixtures";
 
@@ -14,6 +14,26 @@ const phone = (show: PlayActProps<"act1_receipts">["show"], simpleMode: boolean)
 const asAct1 = <S,>(s: S) => s as unknown as TvActProps<"act1_receipts">["show"];
 
 describe("Receipts TV stage", () => {
+  it("uses the wrapping plate for triple-digit rounds", () => {
+    const html = tv(asAct1({ ...act1Prompt([], prompt()), roundIndex: 123, totalRounds: 125 }));
+    expect(html).toContain("Round 124 / 125");
+    expect(html).not.toContain('data-roomy="true"');
+  });
+
+  it("asks for a name and reveals the attribution and every guess", () => {
+    const card = prompt({ kind: "funny_prompt", choices: [], allowText: true, title: "Who said this?" });
+    const open = asAct1(act1Prompt([], card));
+    expect(phone(open, true)).toContain("Type a name");
+    expect(tv(open)).not.toContain("Sky");
+    const textAnswers = Array.from({ length: 6 }, (_, i) => ({ seatId: String(i), text: "guess-" + i }));
+    const shown = asAct1({ ...act1Reveal(reveal({ correctChoiceId: undefined, note: "Said by Sky", textAnswers })), prompt: card });
+    const html = tv(shown);
+    expect(html).toContain("Said by Sky");
+    expect(html).not.toContain("nobody!");
+    expect(receiptsModule.revealLine?.(shown, "0")).toContain("Said by Sky");
+    for (const { text } of textAnswers) expect(html).toContain(text);
+  });
+
   it("shows the month track before revealing the real date and each pin", () => {
     const photo = prompt({ kind: "photo_date", choices: [], title: "When in 2026 did this happen?" });
     const open = asAct1(act1Prompt([], photo));

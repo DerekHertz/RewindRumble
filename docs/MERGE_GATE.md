@@ -19,9 +19,9 @@ if ($LASTEXITCODE) { throw "Staleness check failed" }
 ```
 
 <!-- rr-rule cap-sync -->
-Run `pnpm check:rules` to compare the GM panels and verification journeys
-with the Rust show caps. A changed cap needs matching display and journey
-expectations. These checks do not issue a merge receipt.
+Run `pnpm check:rules` to catch round limits in the Rust show deck, GM panels
+and verification journeys. Every eligible round plays. Submission limits and
+Personal Jeopardy’s grid size still apply. These checks do not issue a merge receipt.
 
 <!-- rr-rule merge-receipt -->
 

@@ -445,7 +445,7 @@ describe("PR #153 Codex P1: roomy Hot Seat chrome never clips horizontally", () 
     }
     // The model's round counter and mode pill are the widest the show draws ("10 / 11", "Would You Rather").
     expect(textWidth(HS_WORST_ROUND, 10)).toBeGreaterThanOrEqual(textWidth("10 / 11", 10));
-    expect(textWidth(HS_WORST_ROUND, 10)).toBeGreaterThanOrEqual(textWidth("22 / 22", 10)); // MAX_HOT_SEAT_ROUNDS
+    expect(textWidth(HS_WORST_ROUND, 10)).toBeGreaterThanOrEqual(textWidth("222 / 222", 10));
     expect(HS_MAX_VOTERS).toBeGreaterThanOrEqual(12);
   });
 

@@ -534,6 +534,14 @@ async fn moderate_prompt(
     let prompt = req.prompt_text.map(|s| validate(s, crate::submit::MAX_PROMPT_CHARS)).transpose()?;
     let answer = req.answer_text.map(|s| validate(s, crate::submit::MAX_ANSWER_CHARS)).transpose()?;
     let about = req.about_member_id.map(|id| id.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()));
+    let name = req.about_name.map(|value| {
+        value.map(|s| s.replace(char::is_control, " ").trim().to_owned()).filter(|s| !s.is_empty())
+    });
+    if let Some(Some(name)) = &name {
+        if name.chars().count() > 80 || matches!(about, Some(Some(_))) {
+            return Err(ApiError::bad_request("bad_request", "Use one roster member or a name of at most 80 characters"));
+        }
+    }
     if about.as_ref().and_then(Option::as_ref).is_some_and(|id| store.member(id).is_none()) {
         return Err(ApiError::bad_request("bad_request", "Unknown roster member"));
     }
@@ -555,7 +563,16 @@ async fn moderate_prompt(
         p.answer_text = text;
     }
     if let Some(id) = about {
+        if id.is_some() {
+            p.about_name = None;
+        }
         p.about_member_id = id;
+    }
+    if let Some(name) = name {
+        if name.is_some() {
+            p.about_member_id = None;
+        }
+        p.about_name = name;
     }
     let out = p.clone();
     store.save_prompts()?;

@@ -979,14 +979,13 @@ async fn der79_sentence_starter_pitches_stay_with_their_author_and_the_gm_review
     assert!(list["starters"].as_array().unwrap().iter().all(|s| s["authorMemberId"] != "cousin-sam"));
 }
 
-/// PR #161 round 2: the import response names every pool the show's caps
-/// cut short, from the deck the next show would build.
 #[tokio::test]
-async fn import_reports_how_many_of_each_capped_pool_will_play() {
+async fn import_keeps_every_playable_survey() {
     let h = harness();
     seed_demo(&h).await;
     let ss: Vec<Value> = (0..12).map(|i| json!({"prompt": format!("Name a thing {i}"), "respondents": 4, "answers": [{"label": "Cake", "count": 3}, {"label": "Pie", "count": 1}]})).collect();
     let (s, v) = send(&h.gm, json_req(Method::POST, "/api/gm/forms-csv/import", &json!({"surveySays": ss}))).await;
     assert_eq!(s, StatusCode::OK, "{v}");
-    assert_eq!(v["capped"], json!([{"pool": "surveySays", "playing": 10, "total": 12}]), "{v}");
+    assert_eq!(v["surveySays"], 12);
+    assert_eq!(v["capped"], json!([]), "{v}");
 }

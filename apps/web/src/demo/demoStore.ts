@@ -553,6 +553,10 @@ export class DemoStore {
     const prompt = req.promptText?.trim();
     const answer = req.answerText?.trim();
     const about = req.aboutMemberId?.trim() || null;
+    const name = req.aboutName?.replace(/\p{Cc}/gu, " ").trim() || null;
+    if (name && (about || [...name].length > 80)) {
+      throw new ApiError(400, "bad_request", "Use one roster member or a name of at most 80 characters.");
+    }
     if ((prompt !== undefined && (!prompt || [...prompt].length > 280)) ||
         (answer !== undefined && (!answer || [...answer].length > 1000)) ||
         (about && !this.state.members.some((m) => m.id === about))) {
@@ -560,7 +564,8 @@ export class DemoStore {
     }
     if (prompt !== undefined) p.promptText = prompt;
     if (answer !== undefined) p.answerText = answer;
-    if (req.aboutMemberId !== undefined) p.aboutMemberId = about;
+    if (req.aboutMemberId !== undefined || name) p.aboutMemberId = about;
+    if (req.aboutName !== undefined || about) p.aboutName = name;
     if (req.status !== undefined) p.status = req.status;
     if (req.assignedAct !== undefined) p.assignedAct = req.assignedAct as AssignedAct;
     return structuredClone(p);

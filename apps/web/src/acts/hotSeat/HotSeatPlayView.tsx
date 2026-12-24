@@ -40,6 +40,7 @@ import {
 import { useJeopardySubject } from "./jeopardySubject";
 import { useSentenceMine } from "./sentenceMine";
 import { sitOutLockIn, useSitOutLockedIn, useSittingOut } from "./sittingOut";
+import { nameGuessLine } from "../receipts/quiz";
 import type { HotSeatMember, HotSeatOpenShow, HotSeatPlayProps, HotSeatRevealShow } from "./types";
 import "./hotSeat.css";
 
@@ -133,7 +134,7 @@ function VoteRound({
           {show.roundIndex + 1} / {show.totalRounds}
         </span>
       </p>
-      <HowItWorks kind={prompt.kind} surveyRespondents={prompt.surveyRespondents} />
+      {prompt.choices.length > 0 && <HowItWorks kind={prompt.kind} surveyRespondents={prompt.surveyRespondents} />}
       <h2 className="rr-hsp-question">{prompt.title}</h2>
       {prompt.body ? <p className="rr-hsp-note">{prompt.body}</p> : null}
       {prompt.kind === "who_wrote_that" && prompt.quote ? (
@@ -201,7 +202,7 @@ function VoteChoices({
           Your pick: <b>{pick.label}</b>
         </p>
       ) : null}
-      <ChoiceList
+      {prompt.choices.length > 0 && <ChoiceList
         prompt={prompt}
         simpleMode={simpleMode}
         members={members}
@@ -212,9 +213,10 @@ function VoteChoices({
             label: c.label,
           })
         }
-      />
+      />}
       {prompt.allowText ? (
         <WriteIn
+          nameOnly={!prompt.choices.length}
           simpleMode={simpleMode}
           onSubmit={(raw) => {
             const msg = textAnswer(prompt.roundId, raw);
@@ -629,9 +631,9 @@ export function ChoiceList({ prompt, simpleMode, members, pickedId, onPick }: Ch
   );
 }
 
-function WriteIn({ simpleMode, onSubmit }: { simpleMode: boolean; onSubmit: (text: string) => void }) {
+function WriteIn({ simpleMode, nameOnly, onSubmit }: { simpleMode: boolean; nameOnly: boolean; onSubmit: (text: string) => void }) {
   // Simple Mode keeps the screen to big buttons until someone asks for the keyboard.
-  const [open, setOpen] = useState(!simpleMode);
+  const [open, setOpen] = useState(nameOnly || !simpleMode);
   const [draft, setDraft] = useState("");
   if (!open) {
     return (
@@ -645,13 +647,14 @@ function WriteIn({ simpleMode, onSubmit }: { simpleMode: boolean; onSubmit: (tex
     <form
       className="rr-hsp-write"
       data-testid="hotseat-write"
+      data-name-guess={nameOnly || undefined}
       onSubmit={(e) => {
         e.preventDefault();
         if (ready) onSubmit(draft);
       }}
     >
       <label className="rr-hsp-write-label" htmlFor="rr-hsp-write-text">
-        Or write your own
+        {nameOnly ? "Your guess" : "Or write your own"}
       </label>
       <textarea
         id="rr-hsp-write-text"
@@ -659,13 +662,13 @@ function WriteIn({ simpleMode, onSubmit }: { simpleMode: boolean; onSubmit: (tex
         value={draft}
         maxLength={MAX_TEXT_CHARS}
         rows={2}
-        placeholder="Something unhinged..."
+        placeholder={nameOnly ? "Type a name" : "Something unhinged..."}
         onChange={(e) => setDraft(e.target.value)}
       />
       <button type="submit" className="rr-hsp-send" disabled={!ready}>
         Send it
       </button>
-      {simpleMode ? (
+      {simpleMode && !nameOnly ? (
         <button type="button" className="rr-hsp-back" onClick={() => setOpen(false)}>
           Back
         </button>
@@ -726,6 +729,7 @@ export function pointsLabel(pts: number): string {
 
 export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   const { prompt, revealData } = show;
+  if (prompt.kind === "who_wrote_that" && prompt.allowText && !prompt.choices.length) return nameGuessLine(revealData, seatId);
   const pts = revealData.points[seatId] ?? 0;
   const scored = pts > 0 ? `${pointsLabel(pts)}!` : null;
   if (prompt.kind === "finish_sentence" || prompt.kind === "open_wall") return sentenceRevealLine(show.sentence, seatId, pts, !!revealData.alreadyScored, prompt.kind === "open_wall" ? "answer" : "ending");

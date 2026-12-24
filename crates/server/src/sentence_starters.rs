@@ -16,8 +16,6 @@ pub const MAX_STARTER_CHARS: usize = 140;
 /// GM-made plus player-pitched starters kept on disk.
 pub const MAX_CUSTOM_STARTERS: usize = 80;
 pub const MAX_STARTERS_PER_MEMBER: usize = 5;
-/// "Finish the Sentence…" rounds one show plays (Act 3).
-pub const MAX_SHOW_STARTERS: usize = 3;
 /// The blank the TV draws as an underline.
 pub const BLANK: &str = "____";
 
@@ -130,8 +128,8 @@ impl SentenceStarterBook {
     }
 
     /// What one show plays: approved player pitches, then approved GM
-    /// starters, then (unless switched off) approved built-ins of the show's spice; at most
-    /// [`MAX_SHOW_STARTERS`], each normalized ([`playable_starter`]).
+    /// starters, then (unless switched off) approved built-ins of the show's spice,
+    /// each normalized ([`playable_starter`]).
     pub fn show_starters(&self, spice: SpiceLevel) -> Vec<SentenceStarter> {
         let rank = |s: &SentenceStarter| match s.source {
             StarterSource::Player => 0,
@@ -145,7 +143,6 @@ impl SentenceStarterBook {
             .filter_map(|s| playable_starter(&s.text).map(|text| SentenceStarter { text, ..s }))
             .collect();
         picks.sort_by_key(rank);
-        picks.truncate(MAX_SHOW_STARTERS);
         picks
     }
 
@@ -405,20 +402,22 @@ mod tests {
     fn show_starters_prefer_player_then_gm_then_spice_builtins() {
         let mut book = SentenceStarterBook::default();
         let cozy = book.show_starters(SpiceLevel::Cozy);
-        assert_eq!(cozy.len(), MAX_SHOW_STARTERS);
+        assert_eq!(cozy.len(), 6);
         assert!(cozy.iter().all(|s| s.spice == Some(SpiceLevel::Cozy)));
         book.starters.push(pitch("p1", "Never trust a cousin who ____", "m1", false));
         assert!(book.show_starters(SpiceLevel::Unhinged).iter().all(|s| s.id != "p1"), "unapproved pitch played");
         book.starters[0].approved = true;
         book.starters.push(SentenceStarter { id: "g1".into(), source: StarterSource::Gm, author_member_id: None, ..book.starters[0].clone() });
         let ids: Vec<String> = book.show_starters(SpiceLevel::Unhinged).into_iter().map(|s| s.id).collect();
-        assert_eq!(ids, ["p1", "g1", "builtin-unhinged-1"]);
+        assert_eq!(ids.len(), 8);
+        assert_eq!(ids[..3], ["p1", "g1", "builtin-unhinged-1"]);
         // A disabled built-in is skipped; a hand-edited junk starter never plays.
         book.starters.clear();
         book.builtin_overrides.push(SentenceStarter { approved: false, ..builtin_starters()[0].clone() });
         book.starters.push(pitch("junk", "short", "m1", true));
         let ids: Vec<String> = book.show_starters(SpiceLevel::Unhinged).into_iter().map(|s| s.id).collect();
-        assert_eq!(ids, ["builtin-unhinged-2", "builtin-unhinged-3", "builtin-unhinged-4"]);
+        assert_eq!(ids.len(), 5);
+        assert_eq!(ids[..3], ["builtin-unhinged-2", "builtin-unhinged-3", "builtin-unhinged-4"]);
     }
 
     #[test]

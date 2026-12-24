@@ -1,7 +1,7 @@
 /**
  * DER-76 GM Studio → 🔥 Survey → Family Feud Boards: review player pitches (approve / bench), edit any board's
  * question, answers and points (a built-in keeps the edit as an override; Restore undoes it), and add new boards.
- * Up to 3 approved boards play in Act 4 (player pitches first, then the GM's, then the built-ins).
+ * All eligible boards play in Act 4 (player pitches first, then the GM's, then the built-ins).
  */
 import { useEffect, useState } from "react";
 import { ArcadeButton, ToyBadge, ToyCard } from "@rewind-rumble/design-system";
@@ -9,9 +9,6 @@ import { FEUD_BOARD_MAX_ANSWERS, type FeudBoardAnswer, type FeudBoardListItem, t
 import { friendlyError, type ApiClient } from "../../api/client";
 import { BuiltinsToggle, keepDraft } from "./BuiltinsToggle";
 import { boardPointsTotal, boardProblem, FEUD_POINTS_TOTAL, MAX_FEUD_ANSWER_CHARS, MAX_FEUD_PROMPT_CHARS } from "../../lib/feudBoards";
-
-/** Boards a show plays at most (`MAX_SHOW_BOARDS`). */
-export const SHOW_BOARDS = 3;
 
 const SOURCE_LABEL: Record<FeudBoardListItem["source"], string> = { player: "Player pitch", gm: "GM board", builtin: "Built-in" };
 
@@ -37,7 +34,7 @@ const NEW_BOARD: Draft = {
 export function playingBoardIds(boards: FeudBoardListItem[], spice: SpiceLevel | null | undefined, includeBuiltins = true): string[] {
   const order = ["player", "gm", "builtin"] as const;
   const fits = (b: FeudBoardListItem) => b.source !== "builtin" || (includeBuiltins && (!b.spice || !spice || b.spice === spice));
-  return order.flatMap((s) => boards.filter((b) => b.source === s && b.approved && fits(b))).slice(0, SHOW_BOARDS).map((b) => b.id);
+  return order.flatMap((s) => boards.filter((b) => b.source === s && b.approved && fits(b))).map((b) => b.id);
 }
 
 export function FeudBoardsPanel({ api, spice }: { api: ApiClient; spice?: SpiceLevel | null }) {
@@ -98,7 +95,7 @@ export function FeudBoardsPanel({ api, spice }: { api: ApiClient; spice?: SpiceL
         {pending > 0 ? <ToyBadge variant="sunbeam">{pending} pitch{pending === 1 ? "" : "es"} to review</ToyBadge> : null}
       </div>
       <p className="rr-hint">
-        Up to {SHOW_BOARDS} approved boards play in Act 4: player pitches first, then yours, then the built-ins. Each board has{" "}
+        {playing.size} approved boards play in Act 4, starting with player pitches, then yours and the built-ins. Each board has{" "}
         3–{FEUD_BOARD_MAX_ANSWERS} answers worth {FEUD_POINTS_TOTAL} points in all. A pitch's author can't buzz in on it.
       </p>
       {error ? (

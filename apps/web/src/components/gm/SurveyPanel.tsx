@@ -21,30 +21,20 @@ import {
 import type { GmPanelProps } from "./RosterPanel";
 import { FeudBoardsPanel } from "./FeudBoardsPanel";
 import { SentenceStartersPanel } from "./SentenceStartersPanel";
-import { routedPrompts } from "./moderationPlan";
 
-const SHOW_QUESTIONS = 8;
-const MAX_OPEN_WALLS = 6;
 const PLAYS = "▶ Plays tonight";
-const IMPORT = "CSV import · separate cap";
+const BOARD = "▶ Plays as Feud board";
+const WALL = "▶ Plays as Open Wall";
+const NEEDS = "Needs answers to play";
 
-/** Apply the show's local and shared board limits in draft order. */
-export function classifySurvey(questions: SurveyQuestionInput[], answers: SurveyAnswer[], memberIds: string[], importedHotSeatRounds = 0) {
+export function classifySurvey(questions: SurveyQuestionInput[], answers: SurveyAnswer[], memberIds: string[]) {
   const roster = new Set(memberIds);
-  let openWalls = 0;
-  let boards = 0;
-  let local = 0;
-  const classic: number[] = [];
-  const labels: string[] = questions.map((q, index) => {
+  return questions.map((q) => {
     const votes = answers.filter((a) => a.questionId === q.id);
     if (q.kind === "open") {
       const writers = new Set(votes.filter((a) => roster.has(a.memberId) && a.customAnswer?.trim()).map((a) => a.memberId));
-      if (writers.size < 2) return "Needs answers to play";
-      if (openWalls >= MAX_OPEN_WALLS) return "Over cap — won't play";
-      openWalls++;
-      return PLAYS;
+      return writers.size >= 2 ? WALL : NEEDS;
     }
-    const imported = q.id?.startsWith("forms-ml-");
     const targets = new Set(votes.map((v) => v.targetMemberId).filter((id) => id && roster.has(id)));
     const board = q.kind === "most-likely" && targets.size >= 2;
     // A verdict needs a decoy. A live Most Likely vote also needs two members.
@@ -54,23 +44,9 @@ export function classifySurvey(questions: SurveyQuestionInput[], answers: Survey
       const picked = playable && votes.some((a) => a.selectedChoice != null && a.selectedChoice >= 0 && a.selectedChoice < q.choices.length);
       playable = written || picked;
     }
-    if (!playable) return "Needs answers to play";
-    if (board && boards >= 4) return "Over 4-board cap — won't play";
-    if (!imported && local >= SHOW_QUESTIONS) return "Over cap — won't play";
-    if (board) boards++;
-    else classic.push(index);
-    if (imported) return IMPORT;
-    local++;
-    return PLAYS;
+    if (!playable) return NEEDS;
+    return board ? BOARD : PLAYS;
   });
-
-  // The server reserves the bank and all kept boards first, even when a
-  // board occurs later in the draft. Imported live polls share the rest.
-  const classicBudget = Math.max(0, 22 - Math.min(10, Math.max(0, importedHotSeatRounds)) - boards - openWalls);
-  for (const index of classic.slice(classicBudget)) {
-    labels[index] = "Over 22-round cap — won't play";
-  }
-  return labels;
 }
 
 /** D-27: the two starter decks are the Cozy and Unhinged prompt banks (`content/survey-presets.json`). */
@@ -124,8 +100,7 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
   const answers = overview.surveyAnswers;
   const [draft, setDraft] = useState<SurveyQuestionInput[]>(() => toDraft(questions));
   // Forms Most Likely To imports have their own pool in ShowDeck.
-  const local = draft.filter((q) => !q.id?.startsWith("forms-ml-"));
-  const plan = classifySurvey(draft, answers, overview.members.map((m) => m.id), (overview.importedHotSeatRounds ?? 0) + routedPrompts(overview.prompts ?? [], overview.members).length);
+  const plan = classifySurvey(draft, answers, overview.members.map((m) => m.id));
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -342,7 +317,7 @@ export function SurveyPanel({ api, overview, setOverview, spice }: GmPanelProps 
           their page loads. Answers to deleted questions (or picks that no longer fit) are removed.
         </p>
         <ToyBadge variant="sky">
-          Plays up to {SHOW_QUESTIONS} {draft.some((q) => q.kind === "open") ? `classic + ${MAX_OPEN_WALLS} open walls` : "local questions"} ({plan.filter((label) => label === PLAYS).length} of {local.length} will play)
+          {plan.filter((label) => label !== NEEDS).length} of {draft.length} will play
         </ToyBadge>
         <ol className="rr-survey-editor">
           {draft.map((q, i) => (
@@ -521,7 +496,7 @@ function QuestionEditor({
 }) {
   return (
     <li className="rr-survey-edit" data-kind={q.kind} role="group" aria-label={`Question ${n}`}>
-      <ToyBadge variant={playLabel === PLAYS ? "mint" : "neutral"}>{playLabel}</ToyBadge>
+      <ToyBadge variant={playLabel === NEEDS ? "neutral" : "mint"}>{playLabel}</ToyBadge>
       <div className="rr-row rr-wrap">
         <span className="rr-survey-num">#{n}</span>
         <select

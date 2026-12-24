@@ -121,6 +121,27 @@ describe("HotSeatTvStage", () => {
     expect(html).toContain("11 questions");
   });
 
+  it("shows the keyboard in both modes and names the non-player only on reveal", () => {
+    const prompt = { ...WHO_WROTE_PROMPT, choices: [], allowText: true };
+    const open = voteShow(prompt);
+    for (const simpleMode of [true, false]) {
+      const pad = play(open, { simpleMode });
+      expect(pad).toContain("Your guess");
+      expect(pad).toContain("Type a name");
+    }
+    expect(tv(open)).not.toContain("Said by Sky");
+    expect(tv(open)).toContain("Guess the name");
+    expect(tv(open)).not.toContain("family member");
+    const shown = { ...asReveal(whoWroteReveal), prompt, revealData: {
+      ...asReveal(whoWroteReveal).revealData, note: "Said by Sky", correctChoiceId: undefined,
+      textAnswers: [{ seatId: "m-derek", text: "Wrong guess" }, { seatId: "m-nana", text: "SKY!" }],
+      winnerSeatIds: ["m-nana"], points: { "m-derek": 100, "m-nana": 1100 },
+    } };
+    for (const text of ["Said by Sky", "Wrong guess", "SKY!"]) expect(tv(shown)).toContain(text);
+    expect(revealLine(shown, "m-nana")).toContain("Correct! Said by Sky");
+    expect(revealLine(shown, "m-derek")).toContain("Said by Sky +100");
+  });
+
   it("vote (wyr): question, Side A vs Side B and live progress", () => {
     const html = tv(voteShow(WYR_PROMPT));
     expect(html).toContain('data-kind="wyr"');
