@@ -6,6 +6,7 @@ import { useState, type CSSProperties } from "react";
 import type { RevealData, ShowMedia, ShowPrompt } from "@rewind-rumble/protocol";
 import { Gavel, Receipt } from "lucide-react";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
+import { StagePhoto } from "../shared/StagePhoto";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import { HowToPlay } from "../shared/howToPlay";
 import type { RoomyScale } from "../shared/roomyFit";
@@ -20,7 +21,7 @@ function Exhibit({ media }: { media: ShowMedia }) {
       {media.kind === "video" ? (
         <video src={media.url} muted loop autoPlay playsInline preload="auto" aria-label="Exhibit video" />
       ) : (
-        <img src={media.url} alt="Exhibit photo" decoding="async" />
+        <StagePhoto url={media.url} alt="Exhibit photo" />
       )}
       <figcaption className="rr-receipts-tag">Exhibit A</figcaption>
     </figure>

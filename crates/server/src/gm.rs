@@ -515,7 +515,7 @@ async fn media_file(
             None => crate::bingo::media_file(&store, &item_id).ok_or_else(ApiError::not_found)?,
         }
     };
-    Ok(serve_upload(path, &mime, req).await)
+    Ok(crate::files::serve_upload_resized(path, &mime, crate::files::parse_display_width(req.uri().query()), &state.photo_cache, req).await)
 }
 
 async fn moderate_prompt(

@@ -233,7 +233,12 @@ describe("DER-77 Personal Jeopardy on the TV", () => {
     const view = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_PHOTO, ...JEOPARDY_REPS, revealedAnswer: "secret" });
     const html = tv(jeopardyVoteShow(view));
     expect(html).toMatch(/data-testid="hotseat-jeopardy-clue" data-has-photo="true"/);
-    expect(html).toContain(`src="${JEOPARDY_ACTIVE_PHOTO.media!.url}"`);
+    expect(html).toContain(`src="${JEOPARDY_ACTIVE_PHOTO.media!.url}?w=1600"`);
+    expect(html).toMatch(/<img[^>]*fetchpriority="high"/i);
+    const media = { mediaId: "v", kind: "video" as const, url: "/api/room/media/v/file" };
+    const active = { ...JEOPARDY_ACTIVE_PHOTO, media };
+    const video = tv(jeopardyVoteShow(jeopardyView({ phase: "clue", active })));
+    expect(video).toContain('<video src="/api/room/media/v/file"');
     expect(html).toContain(">Photo Receipts<");
     expect(html).toMatch(/data-testid="hotseat-jeopardy-value">400</);
     expect(html).toContain("📣 Nana vs Jess");

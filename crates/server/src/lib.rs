@@ -292,6 +292,7 @@ pub fn default_lan_submit_base(gm_addr: SocketAddr, submit_addr: SocketAddr, lan
 }
 
 pub struct Inner {
+    pub photo_cache: Arc<files::DisplayPhotoCache>,
     pub config: Config,
     pub store: Mutex<Store>,
     pub limiter: RateLimiter,
@@ -332,6 +333,7 @@ impl AppState {
         let gm_device_session = std::time::Duration::from_millis(config.limits.gm_device_session_ms);
         let host_session = std::time::Duration::from_millis(config.limits.host_session_ms);
         Ok(Self(Arc::new(Inner {
+            photo_cache: Arc::default(),
             config,
             store: Mutex::new(store),
             limiter,

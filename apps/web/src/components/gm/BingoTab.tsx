@@ -1,4 +1,5 @@
 /** GM Studio → 2026 Bingo: per-person 5×5 goal cards, one-step Google Docs import and a square editor. */
+import { displayPhotoUrl } from "../../lib/photoCache";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import { Camera, Check, ClipboardPaste, FileJson, ImagePlus, RotateCcw, Star, Trash2, Trophy, X } from "lucide-react";
 import { ArcadeButton, ArcadeInput, ArcadeTextarea, StickerAvatar, ToastBanner, ToyCard, useArcadeSfx } from "@rewind-rumble/design-system";
@@ -636,7 +637,7 @@ function SquareInspector({ api, cell, index, busy, onChange, onUpload }: Inspect
       </div>
       <div className="rr-bingo-proof">
         {cell.mediaId ? (
-          <img className="rr-bingo-proof__img" src={api.gm.bingoMediaUrl(cell.mediaId)} alt={`Proof for “${cell.text || `square ${index + 1}`}”`} />
+          <img className="rr-bingo-proof__img" src={displayPhotoUrl(api.gm.bingoMediaUrl(cell.mediaId), 480)} alt={`Proof for “${cell.text || `square ${index + 1}`}”`} />
         ) : null}
         <div className="rr-bingo-proof__actions">
           <ArcadeButton size="sm" variant="sky" icon={<ImagePlus size={18} />} disabled={busy} onClick={() => fileRef.current?.click()}>
