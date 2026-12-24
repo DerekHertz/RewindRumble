@@ -2,7 +2,6 @@
 //! defensive headers.
 
 use std::collections::{HashSet, VecDeque};
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::UNIX_EPOCH;
@@ -11,7 +10,11 @@ use axum::body::{Body, Bytes};
 use axum::extract::Request;
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
-use image::{codecs::jpeg::JpegEncoder, imageops::FilterType, DynamicImage, ImageDecoder, ImageFormat, ImageReader};
+use image::{
+    codecs::{jpeg::JpegEncoder, png::PngEncoder},
+    imageops::FilterType,
+    DynamicImage, ImageDecoder, ImageEncoder, ImageReader,
+};
 use tokio::sync::{watch, Semaphore};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
@@ -97,6 +100,7 @@ fn resize_photo(path: &Path, len: u64, target: u32) -> image::ImageResult<Option
     // Match ImageReader::decode's allocation check when decoding with EXIF access.
     image::Limits::default().reserve(decoder.total_bytes())?;
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
+    let icc = decoder.icc_profile().ok().flatten().filter(|p| !p.is_empty());
     let mut img = DynamicImage::from_decoder(decoder)?;
     img.apply_orientation(orientation);
     if w.max(h) > target {
@@ -104,10 +108,18 @@ fn resize_photo(path: &Path, len: u64, target: u32) -> image::ImageResult<Option
     }
     let mut bytes = Vec::new();
     let mime = if img.color().has_alpha() {
-        img.write_to(&mut Cursor::new(&mut bytes), ImageFormat::Png)?;
+        let mut encoder = PngEncoder::new(&mut bytes);
+        if let Some(profile) = icc {
+            let _ = encoder.set_icc_profile(profile);
+        }
+        img.write_with_encoder(encoder)?;
         "image/png"
     } else {
-        JpegEncoder::new_with_quality(&mut bytes, 82).encode_image(&img.into_rgb8())?;
+        let mut encoder = JpegEncoder::new_with_quality(&mut bytes, 82);
+        if let Some(profile) = icc {
+            let _ = encoder.set_icc_profile(profile);
+        }
+        encoder.encode_image(&img.into_rgb8())?;
         "image/jpeg"
     };
     Ok(Some(Photo { bytes: bytes.into(), mime }))
@@ -187,7 +199,8 @@ fn upload_headers(mut res: Response, mime: &str) -> Response {
 mod tests {
     use super::*;
     use axum::body::to_bytes;
-    use image::{GenericImageView, ImageEncoder, Rgb, RgbImage};
+    use image::{GenericImageView, Rgb, RgbImage};
+    use std::io::Cursor;
 
     #[test]
     fn display_width_clamps_positive_u32_only() {
@@ -216,6 +229,38 @@ mod tests {
         assert!(cache.get(&b).is_some());
         assert!(cache.get(&c).is_some());
         assert!(cache.get(&key(2, 101, 960)).is_none());
+    }
+
+    async fn assert_display_icc(original: &[u8], mime: &str, target: u32, profile: &[u8]) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo");
+        std::fs::write(&path, original).unwrap();
+        let photo = display_photo(&DisplayPhotoCache::default(), &path, mime, target).await.unwrap();
+        assert_eq!(photo.mime, mime);
+        let mut decoder = ImageReader::new(Cursor::new(photo.bytes))
+            .with_guessed_format().unwrap().into_decoder().unwrap();
+        assert_eq!(decoder.dimensions(), (target, 40));
+        assert_eq!(decoder.icc_profile().unwrap().as_deref(), Some(profile));
+    }
+
+    #[tokio::test]
+    async fn display_jpeg_preserves_icc_profile() {
+        let profile = b"JPEG ICC\0\xff";
+        let mut original = Vec::new();
+        let mut encoder = JpegEncoder::new(&mut original);
+        encoder.set_icc_profile(profile.to_vec()).unwrap();
+        encoder.encode_image(&RgbImage::new(2000, 50)).unwrap();
+        assert_display_icc(&original, "image/jpeg", 1600, profile).await;
+    }
+
+    #[tokio::test]
+    async fn display_alpha_png_preserves_icc_profile() {
+        let profile = b"PNG ICC\0\xfe";
+        let mut original = Vec::new();
+        let mut encoder = PngEncoder::new(&mut original);
+        encoder.set_icc_profile(profile.to_vec()).unwrap();
+        image::RgbaImage::new(600, 50).write_with_encoder(encoder).unwrap();
+        assert_display_icc(&original, "image/png", 480, profile).await;
     }
 
     #[tokio::test]
