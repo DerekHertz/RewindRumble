@@ -967,19 +967,37 @@ export default async function lobby(s) {
         const reset = producer.locator('[data-pace="reset"]');
         await reset.click();
         await reset.getByText("Tap again to reset the show").waitFor();
+        const requested = tv.waitForResponse(gmUrl(s, photo.url + "?w=1600"));
         await reset.click();
+        const response = await requested;
         await waitTv('[data-show-phase="lobby"][data-qr-snapped="false"]');
         const reel = tv.getByTestId("tv-scrapbook");
-        const image = reel.locator(`img[src="/api/room/media/${id}/file"]`);
+        const image = reel.locator('img[src^="blob:"]');
         await image.waitFor();
         await image.evaluate((img) => img.decode());
+        const shown = await image.evaluate(async (img) => Array.from(new Uint8Array(await (await fetch(img.src)).arrayBuffer())));
+        proof.check("TV decoded the Blob from the seeded 1600px request", response.ok() && (await response.body()).equals(Buffer.from(shown)));
         proof.check("TV shows the seeded photo with its caption", await reel.isVisible() && await reel.locator("figcaption").innerText() === caption);
         await shot(tv, "tv-scrapbook");
+        const disposal = await image.evaluateHandle((img) => {
+          const src = img.src;
+          const revoke = URL.revokeObjectURL;
+          const record = { revoked: false };
+          URL.revokeObjectURL = (url) => {
+            revoke.call(URL, url);
+            if (url === src) {
+              record.revoked = true;
+              URL.revokeObjectURL = revoke;
+            }
+          };
+          return record;
+        });
         await gm.getByRole("button", { name: /SNAP QR FLAT/ }).click();
         await waitTv('[data-qr-snapped="true"]');
         await reel.waitFor({ state: "hidden" });
         await waitTv('[data-qr-morph="flat"]');
         proof.check("Snapped QR hides the reel", await tvAttr("data-qr-snapped") === "true" && await reel.isHidden());
+        proof.check("Unmounting the reel revokes the displayed Blob URL", await disposal.evaluate((record) => record.revoked));
         await gm.getByRole("button", { name: /RELEASE 3D QR/ }).click();
         await waitTv('[data-qr-snapped="false"][data-qr-morph="chaos"]');
         await reel.waitFor();

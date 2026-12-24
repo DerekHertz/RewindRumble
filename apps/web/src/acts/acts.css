@@ -508,6 +508,11 @@
   box-shadow: 0 14px 26px -12px rgba(8, 10, 28, 0.55);
   transform: rotate(-2deg);
 }
+.rr-stage-photo[data-loaded="false"] { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .rr-stage-photo { transition: opacity 180ms ease-out; }
+}
+.rr-receipts-exhibit img { aspect-ratio: 4 / 3; }
 .rr-receipts-exhibit img,
 .rr-receipts-exhibit video {
   display: block;

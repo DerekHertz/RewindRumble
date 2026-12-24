@@ -25,6 +25,7 @@ test = false
 doc = false
 
 [dependencies]
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 rewind-rumble-chat-parser = { path = "../chat-parser" }
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.8", features = ["multipart", "ws"] }
@@ -61,4 +62,3 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 http-body-util = "0.1"
 tokio-tungstenite = "0.29"
 futures-util = "0.3"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

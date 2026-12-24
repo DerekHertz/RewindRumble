@@ -62,7 +62,8 @@ describe("Receipts TV stage", () => {
 
   it("prompt shows the evidence, the question, every choice and N / M answered (connected seats only)", () => {
     const html = tv(asAct1(act1Prompt(["m-mia", "m-jo"], prompt({ media: { mediaId: "x", kind: "photo", url: "/api/gm/media/x/file" } }))));
-    expect(html).toContain('src="/api/gm/media/x/file"');
+    expect(html).toContain('src="/api/gm/media/x/file?w=1600"');
+    expect(html).toMatch(/<img[^>]*fetchpriority="high"/i);
     expect(html).toContain("Who sent in this photo?");
     expect(html).toContain("Round 2 / 5");
     for (const label of ["Mia", "Grandma Jo", "Sam"]) expect(html).toContain(label);

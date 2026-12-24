@@ -1,3 +1,4 @@
+import { displayPhotoUrl } from "../../lib/photoCache";
 import { useCallback, useMemo, useState } from "react";
 import { ArcadeButton, ToastBanner, ToyBadge, ToyCard, useArcadeSfx, type ArcadeVariant } from "@rewind-rumble/design-system";
 import type { AssignedAct, ModerateItemRequest, PromptSubmission, SubmissionItem, SubmissionStatus } from "@rewind-rumble/protocol";
@@ -331,7 +332,7 @@ function MediaCard({
   return (
     <ToyCard padding="sm" className="rr-mod-card">
       <div className="rr-mod-thumb" data-blurred={hidden}>
-        {item.kind === "video" ? <video src={src} muted playsInline preload="metadata" /> : <img src={src} alt="" loading="lazy" />}
+        {item.kind === "video" ? <video src={src} muted playsInline preload="metadata" /> : <img src={displayPhotoUrl(src, 480)} alt="" loading="lazy" />}
         {hidden ? (
           <button type="button" className="rr-blind-overlay" onClick={onPeek}>
             🙈 <span>Peek</span>

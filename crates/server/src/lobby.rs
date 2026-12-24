@@ -1460,6 +1460,9 @@ async fn run_show_command(state: &AppState, conn_id: u64, cmd: ShowGmCommand, ho
     match &result {
         Ok(Outcome::Changed) => {
             broadcast_show(state, &l);
+            if matches!(cmd, ShowGmCommand::ShowStart { .. }) || (before == RoomPhase::Lobby && deck.is_some()) {
+                warm_photos(state, l.show.active_deck_media_ids(), &state.photo_cache.deck);
+            }
             if l.show.room_phase() != before {
                 broadcast_snapshot(state, &l, &roster);
             }
@@ -1941,6 +1944,37 @@ fn scrapbook_items(store: &crate::store::Store) -> Vec<ScrapbookPhoto> {
     }).collect()
 }
 
+/// One worker per source, sharing the cache's single warm-up slot. While busy,
+/// keep only the latest list. Dropping the app closes both channels.
+fn warm_photos(state: &AppState, ids: HashSet<String>, batch: &crate::files::WarmList) {
+    if ids.is_empty() {
+        return;
+    }
+    let sender = batch.get_or_init(|| {
+        let (sender, mut lists) = tokio::sync::watch::channel(HashSet::<String>::new());
+        let weak = std::sync::Arc::downgrade(&state.0);
+        tokio::spawn(async move {
+            while lists.changed().await.is_ok() {
+                let photos = {
+                    let Some(state) = weak.upgrade() else { return };
+                    let store = state.store.lock().await;
+                    let ids = lists.borrow_and_update();
+                    store.media.iter()
+                        .filter(|m| ids.contains(&m.id) && m.kind == crate::model::MediaKind::Photo)
+                        .map(|m| (store.member_dir(&m.member_id).join(&m.file_name), m.mime_type.clone()))
+                        .collect::<Vec<_>>()
+                };
+                for (path, mime) in photos {
+                    let Some(state) = weak.upgrade() else { return };
+                    crate::files::warm_display_photo(&state.photo_cache, &path, &mime, 1600).await;
+                }
+            }
+        });
+        sender
+    });
+    sender.send_replace(ids);
+}
+
 async fn scrapbook(State(state): State<AppState>) -> Json<serde_json::Value> {
     // Read the live candidates first, then exclude the current run's
     // frozen media. Never hold the store and lobby locks together.
@@ -1950,6 +1984,7 @@ async fn scrapbook(State(state): State<AppState>) -> Json<serde_json::Value> {
     };
     let active = state.lobby.state.lock().await.show.active_deck_media_ids();
     photos.retain(|m| !active.contains(&m.id));
+    warm_photos(&state, photos.iter().map(|m| m.id.clone()).collect(), &state.photo_cache.scrapbook);
     Json(serde_json::json!({ "photos": photos }))
 }
 
@@ -1974,7 +2009,10 @@ async fn room_media(State(state): State<AppState>, Path(item_id): Path<String>, 
         }
     }
     match found {
-        Some((path, mime)) => crate::files::serve_upload(path, &mime, req).await,
+        Some((path, mime)) => {
+            let width = crate::files::parse_display_width(req.uri().query());
+            crate::files::serve_upload_resized(path, &mime, width, &state.photo_cache, req).await
+        }
         None => ApiError::not_found().into_response(),
     }
 }

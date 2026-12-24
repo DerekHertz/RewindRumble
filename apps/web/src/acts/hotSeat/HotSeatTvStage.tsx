@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { HOT_SEAT_PHASE_TITLES } from "@rewind-rumble/protocol";
 import type { FeudBoardView, FeudTeam, HotSeatPhase, JeopardyPublicState, RevealData, SentencePublicState, ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
+import { StagePhoto } from "../shared/StagePhoto";
 import { TextAnswers } from "../receipts/quiz";
 import { feudTileCompact } from "./feudFit";
 import { jeopardyAnswerCompact, jeopardyClueCompact } from "./jeopardyFit";
@@ -1235,7 +1236,7 @@ function JeopardyClueCard({ jeopardy, members }: { jeopardy: JeopardyPublicState
               {media.kind === "video" ? (
                 <video src={media.url} muted autoPlay loop playsInline aria-label="Photo receipt" />
               ) : (
-                <img src={media.url} alt="Photo receipt" />
+                <StagePhoto url={media.url} alt="Photo receipt" />
               )}
             </figure>
           ) : null}

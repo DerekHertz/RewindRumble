@@ -842,6 +842,15 @@ async fn wifi_scrapbook_serves_only_current_public_photos_without_member_fields(
     let s = server().await;
     let ids = add_media(&s.state, "grandma-rose").await;
     let url = format!("/api/room/media/{}/file", ids[1]);
+    let resized = format!("{url}?w=1600");
+    let gm_url = format!("/api/gm/media/{}/file?w=1600", ids[1]);
+    let path = s.state.store.lock().await.member_dir("grandma-rose").join("med-1.png");
+    image::RgbImage::new(1700, 85).save(path).unwrap();
+    // Prime the shared entry through GM first. It must never bypass later room checks.
+    let preview = get_as(&s.state, &gm_url, LAPTOP, None, &[]).await;
+    assert_eq!(preview.status, StatusCode::OK);
+    assert_eq!(preview.headers[header::CONTENT_TYPE], "image/jpeg");
+    assert_eq!(get_as(&s.state, &gm_url, PHONE, None, &[]).await.status, StatusCode::FORBIDDEN);
     for (act, status, visible) in [
         (AssignedAct::Receipts, SubmissionStatus::Approved, false),
         (AssignedAct::Scrapbook, SubmissionStatus::Pending, true),
@@ -861,6 +870,18 @@ async fn wifi_scrapbook_serves_only_current_public_photos_without_member_fields(
         assert_eq!(list.json["photos"], if visible { json!([expected]) } else { json!([]) });
         let file = get_as(&s.state, &url, PHONE, None, &[]).await;
         assert_eq!(file.status, if visible { StatusCode::OK } else { StatusCode::NOT_FOUND });
+        let display = get_as(&s.state, &resized, PHONE, None, &[]).await;
+        assert_eq!(display.status, file.status);
+        if visible {
+            assert_eq!(file.headers[header::CONTENT_TYPE], "image/png");
+            for response in [&preview, &display] {
+                assert_eq!(response.headers[header::CONTENT_TYPE], "image/jpeg");
+                assert_eq!(response.headers[header::CACHE_CONTROL], "private, no-store");
+                assert_eq!(response.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+                assert_eq!(response.headers[header::CONTENT_SECURITY_POLICY], "default-src 'none'; sandbox");
+                assert_eq!(response.headers[header::CONTENT_DISPOSITION], "inline");
+            }
+        }
     }
 
     // Even after ten other receipts, unassigned photos stay private.
@@ -912,5 +933,9 @@ async fn mid_show_rerouting_cannot_publish_the_frozen_tenth_receipt() {
     let listed = reel.json["photos"].as_array().unwrap().iter().any(|p| p["id"] == "photo-10");
     let file = get_as(&s.state, "/api/room/media/photo-10/file", PHONE, None, &[]).await;
     assert_eq!((listed, file.status), (false, StatusCode::NOT_FOUND));
+    for id in ["photo-10", "photo-11"] {
+        let file = get_as(&s.state, &format!("/api/room/media/{id}/file?w=1600"), PHONE, None, &[]).await;
+        assert_eq!(file.status, StatusCode::NOT_FOUND);
+    }
     assert_eq!(get_as(&s.state, "/api/room/media/photo-1/file", PHONE, None, &[]).await.status, StatusCode::OK);
 }
