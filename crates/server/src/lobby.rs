@@ -1944,29 +1944,35 @@ fn scrapbook_items(store: &crate::store::Store) -> Vec<ScrapbookPhoto> {
     }).collect()
 }
 
-/// Coalesce repeat requests for the same reel. The two sources share one
-/// resize slot. Keep only a weak reference between photos during shutdown.
-fn warm_photos(state: &AppState, ids: HashSet<String>, batch: &std::sync::Arc<tokio::sync::Semaphore>) {
+/// One worker per source, sharing the cache's single warm-up slot. While busy,
+/// keep only the latest list. Dropping the app closes both channels.
+fn warm_photos(state: &AppState, ids: HashSet<String>, batch: &crate::files::WarmList) {
     if ids.is_empty() {
         return;
     }
-    let Ok(slot) = batch.clone().try_acquire_owned() else { return };
-    let weak = std::sync::Arc::downgrade(&state.0);
-    tokio::spawn(async move {
-        let _slot = slot;
-        let photos = {
-            let Some(state) = weak.upgrade() else { return };
-            let store = state.store.lock().await;
-            store.media.iter()
-                .filter(|m| ids.contains(&m.id) && m.kind == crate::model::MediaKind::Photo)
-                .map(|m| (store.member_dir(&m.member_id).join(&m.file_name), m.mime_type.clone()))
-                .collect::<Vec<_>>()
-        };
-        for (path, mime) in photos {
-            let Some(state) = weak.upgrade() else { break };
-            crate::files::warm_display_photo(&state.photo_cache, &path, &mime, 1600).await;
-        }
+    let sender = batch.get_or_init(|| {
+        let (sender, mut lists) = tokio::sync::watch::channel(HashSet::<String>::new());
+        let weak = std::sync::Arc::downgrade(&state.0);
+        tokio::spawn(async move {
+            while lists.changed().await.is_ok() {
+                let photos = {
+                    let Some(state) = weak.upgrade() else { return };
+                    let store = state.store.lock().await;
+                    let ids = lists.borrow_and_update();
+                    store.media.iter()
+                        .filter(|m| ids.contains(&m.id) && m.kind == crate::model::MediaKind::Photo)
+                        .map(|m| (store.member_dir(&m.member_id).join(&m.file_name), m.mime_type.clone()))
+                        .collect::<Vec<_>>()
+                };
+                for (path, mime) in photos {
+                    let Some(state) = weak.upgrade() else { return };
+                    crate::files::warm_display_photo(&state.photo_cache, &path, &mime, 1600).await;
+                }
+            }
+        });
+        sender
     });
+    sender.send_replace(ids);
 }
 
 async fn scrapbook(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -2003,7 +2009,10 @@ async fn room_media(State(state): State<AppState>, Path(item_id): Path<String>, 
         }
     }
     match found {
-        Some((path, mime)) => crate::files::serve_upload_resized(path, &mime, crate::files::parse_display_width(req.uri().query()), &state.photo_cache, req).await,
+        Some((path, mime)) => {
+            let width = crate::files::parse_display_width(req.uri().query());
+            crate::files::serve_upload_resized(path, &mime, width, &state.photo_cache, req).await
+        }
         None => ApiError::not_found().into_response(),
     }
 }

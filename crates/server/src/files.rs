@@ -1,10 +1,10 @@
 //! Serving stored uploads with HTTP Range support (video scrubbing) and
 //! defensive headers.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::UNIX_EPOCH;
 
 use axum::body::{Body, Bytes};
@@ -51,13 +51,15 @@ impl Entries {
     }
 }
 
+pub(crate) type WarmList = OnceLock<watch::Sender<HashSet<String>>>;
+
 /// Only encoded bytes are shared. Readers must authorize each request independently.
 pub struct DisplayPhotoCache {
     entries: watch::Sender<Entries>,
     decoders: Arc<Semaphore>,
     warmer: Semaphore,
-    pub(crate) scrapbook: Arc<Semaphore>,
-    pub(crate) deck: Arc<Semaphore>,
+    pub(crate) scrapbook: WarmList,
+    pub(crate) deck: WarmList,
 }
 
 impl Default for DisplayPhotoCache {
@@ -66,8 +68,8 @@ impl Default for DisplayPhotoCache {
             entries: watch::Sender::new(Entries::default()),
             decoders: Arc::new(Semaphore::new(2)),
             warmer: Semaphore::new(1),
-            scrapbook: Arc::new(Semaphore::new(1)),
-            deck: Arc::new(Semaphore::new(1)),
+            scrapbook: WarmList::new(),
+            deck: WarmList::new(),
         }
     }
 }
@@ -92,6 +94,8 @@ fn resize_photo(path: &Path, len: u64, target: u32) -> image::ImageResult<Option
     if w.max(h) <= target && len <= 350_000 {
         return Ok(None);
     }
+    // Match ImageReader::decode's allocation check when decoding with EXIF access.
+    image::Limits::default().reserve(decoder.total_bytes())?;
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder)?;
     img.apply_orientation(orientation);
@@ -262,14 +266,24 @@ mod tests {
         }
         let mut updates = state.photo_cache.entries.subscribe();
         let slot = state.photo_cache.warmer.acquire().await.unwrap();
-        let req = Request::builder().uri("/api/room/scrapbook").header("host", "localhost").body(Body::empty()).unwrap();
-        let response = timeout(Duration::from_secs(2), gm_app(state.clone()).oneshot(req)).await.unwrap().unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+        let list = || gm_app(state.clone()).oneshot(Request::builder().uri("/api/room/scrapbook")
+            .header("host", "localhost").body(Body::empty()).unwrap());
+        assert_eq!(timeout(Duration::from_secs(2), list()).await.unwrap().unwrap().status(), StatusCode::OK);
+        // A second lobby opens after moderation adds a photo while the first resize is pending.
+        {
+            let mut store = state.store.lock().await;
+            let mut added = store.media[0].clone();
+            added.id = "late".into();
+            added.file_name = "late.png".into();
+            image::RgbImage::new(1700, 85).save(store.member_dir("ann").join(&added.file_name)).unwrap();
+            store.media.push(added);
+        }
+        assert_eq!(timeout(Duration::from_secs(2), list()).await.unwrap().unwrap().status(), StatusCode::OK);
         let (gm, _rx, _) = connect(&state, Channel::Gm, None).await.unwrap();
         timeout(Duration::from_secs(2), handle_text(&state, gm, Channel::Gm, r#"{"type":"show-start"}"#)).await.unwrap();
         assert_eq!(updates.borrow().bytes, 0);
         drop(slot);
-        let warmed = timeout(Duration::from_secs(10), updates.wait_for(|c| c.fifo.len() == 2)).await.unwrap().unwrap();
+        let warmed = timeout(Duration::from_secs(10), updates.wait_for(|c| c.fifo.len() == 3)).await.unwrap().unwrap();
         assert!(warmed.fifo.iter().all(|(key, _)| key.3 == 1600));
     }
 
