@@ -5,7 +5,7 @@ import { friendlyError } from "../../api/client";
 import { formatBytes, formatTimestamp } from "../../lib/format";
 import { FreezeFramePicker } from "./FreezeFramePicker";
 import type { GmPanelProps } from "./RosterPanel";
-import { FREEZE_CAP, HOT_SEAT_CAP, moderationPlan, RECEIPTS_CAP } from "./moderationPlan";
+import { moderationPlan } from "./moderationPlan";
 import { PromptTools } from "./PromptTools";
 
 export { moderationPlan };
@@ -71,7 +71,7 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
     [status, act],
   );
 
-  const { receipts, freeze, hot, scrapbook, label } = moderationPlan(overview.media, overview.prompts, overview.members, overview.playableSurveySays);
+  const { receipts, freeze, hot, scrapbook, label } = moderationPlan(overview.media, overview.prompts, overview.members);
   const media = useMemo(() => overview.media.filter(matches), [overview.media, matches]);
   const prompts = useMemo(() => overview.prompts.filter((p) => matches(p) && (category === "all" || p.category === category)), [overview.prompts, matches, category]);
   const source = tab === "media" ? overview.media : overview.prompts;
@@ -161,9 +161,9 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
       </div>
 
       <div className="rr-row rr-wrap">
-        <ToyBadge variant="sky">Act 1 Receipts: {receipts.length} / {RECEIPTS_CAP}</ToyBadge>
-        <ToyBadge variant="sky">Act 2 Freeze Frame: {freeze.length} / {FREEZE_CAP}</ToyBadge>
-        <ToyBadge variant="sky">Act 4 Hot Seat quotes: {hot.length} / {HOT_SEAT_CAP}</ToyBadge>
+        <ToyBadge variant="sky">Act 1 Receipts: {receipts.length}</ToyBadge>
+        <ToyBadge variant="sky">Act 2 Freeze Frame: {freeze.length}</ToyBadge>
+        <ToyBadge variant="sky">Act 4 Hot Seat quotes: {hot.length}</ToyBadge>
         <ToyBadge variant="sky">Lobby Scrapbook: {scrapbook.length} photos</ToyBadge>
       </div>
       <div className="rr-filters">
@@ -217,6 +217,7 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
         <div className="rr-mod-grid">
           {prompts.map((p) => {
             const hidden = blind && !peeked.has(p.id);
+            const about = memberName(p.aboutMemberId) || p.aboutName;
             return (
               <ToyCard key={p.id} padding="sm" className="rr-mod-card">
                 <div className="rr-row rr-wrap">
@@ -227,7 +228,7 @@ export function ModerationPanel({ api, overview, setOverview }: GmPanelProps) {
                 <p className="rr-hint">from {p.memberName}</p>
                 <div className="rr-quote" data-hidden={hidden}>
                   {hidden ? "🙈 Hidden in Blind Box Mode" : `“${p.answerText}”`}
-                  {!hidden && memberName(p.aboutMemberId) ? <em> — about {memberName(p.aboutMemberId)}</em> : null}
+                  {!hidden && about ? <em> — about {about}</em> : null}
                 </div>
                 {blind ? (
                   <button type="button" className="rr-link-button" onClick={() => peek(p.id)}>

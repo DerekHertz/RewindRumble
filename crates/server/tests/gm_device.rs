@@ -863,8 +863,7 @@ async fn wifi_scrapbook_serves_only_current_public_photos_without_member_fields(
         assert_eq!(file.status, if visible { StatusCode::OK } else { StatusCode::NOT_FOUND });
     }
 
-    // Auto overflow uses the same ten slots as the live deck. Moving a
-    // selected item to Jeopardy makes the overflow private again.
+    // Even after ten other receipts, unassigned photos stay private.
     {
         let mut store = s.state.store.lock().await;
         let mut copy = store.media.iter().find(|m| m.id == ids[0]).unwrap().clone();
@@ -876,7 +875,7 @@ async fn wifi_scrapbook_serves_only_current_public_photos_without_member_fields(
         last.assigned_act = AssignedAct::Unassigned;
         last.status = SubmissionStatus::Approved;
     }
-    assert_eq!(get_as(&s.state, &url, PHONE, None, &[]).await.status, StatusCode::OK);
+    assert_eq!(get_as(&s.state, &url, PHONE, None, &[]).await.status, StatusCode::NOT_FOUND);
     s.state.store.lock().await.media.last_mut().unwrap().assigned_act = AssignedAct::Jeopardy;
     assert_eq!(get_as(&s.state, &url, PHONE, None, &[]).await.status, StatusCode::NOT_FOUND);
 }
@@ -906,7 +905,7 @@ async fn mid_show_rerouting_cannot_publish_the_frozen_tenth_receipt() {
         }
         gm.send(json!({"type": "show-next", "expectVersion": show["version"]})).await;
     }
-    let edit = request(Method::PATCH, "/api/gm/media/photo-11", LAPTOP, &[], Some(json!({"assignedAct":"receipts"})));
+    let edit = request(Method::PATCH, "/api/gm/media/photo-10", LAPTOP, &[], Some(json!({"assignedAct":"scrapbook"})));
     assert_eq!(send(&s.state, edit).await.status, StatusCode::OK);
     let reel = get_as(&s.state, "/api/room/scrapbook", PHONE, None, &[]).await;
     assert_eq!(reel.status, StatusCode::OK);

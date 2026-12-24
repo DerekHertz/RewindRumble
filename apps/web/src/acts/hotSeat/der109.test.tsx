@@ -1,6 +1,6 @@
 /**
  * DER-109: survey-results rounds (the pregame question is never re-asked: the family guesses about the answers, and
- * whoever a round is about sits it out). DER-110: Act 3's phases (the TV's title card, the GM's round strip).
+ * voters sit out a unanimous verdict). DER-110: Act 3's phases (the TV's title card, the GM's round strip).
  */
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -30,6 +30,7 @@ const SPOT_PROMPT: ShowPrompt = {
 
 const VERDICT_PROMPT: ShowPrompt = {
   ...MOST_LIKELY_PROMPT,
+  roundId: "a3-0",
   body: "All 2 family members who answered named the same person! Who?",
   phase: "most_likely",
   surveyRespondents: 2,
@@ -42,8 +43,18 @@ const play = (show: HotSeatShow, seatId: string) =>
 afterEach(() => clearSittingOut());
 
 describe("DER-109 survey-results rounds", () => {
-  it("the phone the round is about (told privately) sits it out; every other phone guesses", () => {
+  it("every minority ballot has the same four names, including on the secret picker's phone", () => {
     const show = voteShow(SPOT_PROMPT, []);
+    for (const { memberId } of SPOT_PROMPT.choices) {
+      const pad = play(show, memberId!);
+      expect(pad).not.toContain("hotseat-sitting-out");
+      expect(pad.match(/data-choice-id=/g)).toHaveLength(4);
+      for (const choice of SPOT_PROMPT.choices) expect(pad).toContain(choice.label);
+    }
+  });
+
+  it("the phone the round is about (told privately) sits it out; every other phone guesses", () => {
+    const show = voteShow(VERDICT_PROMPT, []);
     noteSittingOut("m-nana", { roundId: "a3-0" });
     const nana = play(show, "m-nana");
     expect(nana).toContain('data-testid="hotseat-sitting-out"');
@@ -54,7 +65,7 @@ describe("DER-109 survey-results rounds", () => {
   });
 
   it("the sit-out phone gets its own decoy lock-in, and shows it once the server confirms (PR #173 round 2)", () => {
-    const show = voteShow(SPOT_PROMPT, []);
+    const show = voteShow(VERDICT_PROMPT, []);
     noteSittingOut("m-nana", { roundId: "a3-0", lockedIn: false });
     const before = play(show, "m-nana");
     expect(before).toContain('data-testid="hotseat-sitout-lock-in"');
@@ -130,7 +141,7 @@ describe("DER-109 survey-results rounds", () => {
 
 describe("DER-109 the secret sit-out stays secret until the reveal", () => {
   // The server sends `answeredCount` instead of seat ids while someone secretly sits the round out.
-  const secretVote = (answered: number) => ({ ...voteShow(SPOT_PROMPT, []), answeredCount: answered }) as HotSeatShow;
+  const secretVote = (answered: number) => ({ ...voteShow(VERDICT_PROMPT, []), answeredCount: answered }) as HotSeatShow;
 
   it("the TV shows a bare count: no voter faces, no total that counts the seat sitting out", () => {
     const show = secretVote(3);

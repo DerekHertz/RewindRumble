@@ -54,6 +54,26 @@ const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
 /** DER-77: `seat` holds one of the two buzzers (`faceoffGoldSeatId` / `faceoffCoralSeatId`) on a Feud or Jeopardy view. */
 export const isRep = (view, seat) => !!seat && (view?.faceoffGoldSeatId === seat || view?.faceoffCoralSeatId === seat);
 
+/** Compare against the GM's approved lists, independently of the server's round outline. */
+export async function checkAct3Lineup(s, proof, chips) {
+  const spice = (await http(gmUrl(s, "/api/gm/spice"))).json.spice;
+  for (const [route, key, field, kind] of [
+    ["sentence-starters", "starters", "text", "finish_sentence"],
+    ["feud-boards", "boards", "prompt", "family_feud"],
+  ]) {
+    const list = (await http(gmUrl(s, "/api/gm/" + route))).json;
+    const expected = ["player", "gm", "builtin"].flatMap((source) =>
+      list[key].filter((item) => item.source === source && item.approved &&
+        (source !== "builtin" || (list.includeBuiltins && (!item.spice || item.spice === spice)))).map((item) => item[field].trim()),
+    );
+    // Most Likely boards have the same kind, but play in an earlier phase.
+    const actual = chips.filter((chip) => chip.kind === kind).map((chip) => chip.title);
+    const playing = kind === "family_feud" ? actual.filter((title) => expected.includes(title)) : actual;
+    proof.check("GM strip plays every eligible " + (key === "boards" ? "board" : "starter") + " in deck order",
+      expected.length > 0 && JSON.stringify(playing) === JSON.stringify(expected), { expected, actual });
+  }
+}
+
 /** DER-110: Act 4's phases in play order. */
 export const ACT3_PHASES = ["would_you_rather", "finish_sentence", "most_likely", "family_feud", "personal_jeopardy"];
 /** The round kinds each phase holds (a Family Feud board of the family's Most Likely To picks plays in Most Likely To). */
@@ -1317,16 +1337,17 @@ export default async function show(s) {
     await proof.step(`Act 4 · Finish the Sentence (DER-79): the GM jumps to it, ${CROWD} players write, the all-in beat opens the vote, nobody votes for themselves, the crown pays once; then the GM jumps to a Feud board and Personal Jeopardy`, async () => {
       const strip = producer.getByTestId("gm-round-jumper");
       await strip.waitFor({ timeout: 10_000 });
-      const chips = () => strip.locator("button[data-jump-round]").evaluateAll((bs) => bs.map((b) => ({ index: Number(b.dataset.jumpRound), kind: b.dataset.kind, disabled: b.disabled })));
-      const order = (await chips()).map((c) => c.kind);
+      const chips = () => strip.locator("button[data-jump-round]").evaluateAll((bs) => bs.map((b) => ({ index: Number(b.dataset.jumpRound), kind: b.dataset.kind, title: b.title.trim(), disabled: b.disabled })));
+      const lineup = await chips();
+      await checkAct3Lineup(s, proof, lineup);
+      const order = lineup.map((c) => c.kind);
       const act3Total = (await showOf(s)).totalRounds;
       const items = await act3StripItems(strip);
       const phaseProblem = act3PhaseProblem(items);
       // Every round plays (the strip has one chip per round), phase by phase (DER-110), Personal Jeopardy last.
       proof.check(
-        "GM: the `Jump to round` strip has one chip per Act 4 round: all 3 Finish the Sentence rounds, the Family Feud boards, each phase named once and in order, Personal Jeopardy last",
+        "GM: the `Jump to round` strip has one chip per Act 4 round: all eligible Finish the Sentence rounds, the Family Feud boards, each phase named once and in order, Personal Jeopardy last",
         order.length === act3Total &&
-          order.filter((k) => k === "finish_sentence").length === 3 &&
           order.filter((k) => k === "family_feud").length >= 2 &&
           order.filter((k) => k === "personal_jeopardy").length === 1 &&
           order.at(-1) === "personal_jeopardy" &&

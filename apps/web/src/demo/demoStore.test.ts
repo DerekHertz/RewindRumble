@@ -139,6 +139,19 @@ describe("moderation", () => {
     expect(store.getSession("demo-aunt-maya").myMedia[0].status).toBe("approved");
   });
 
+  it("switches between a roster speaker and a non-player in demo moderation", () => {
+    const store = makeStore();
+    const aboutMemberId = store.getOverview().members[0].id;
+    const { id } = store.createPrompt("demo-uncle-leo", { category: "quote", promptText: "Who?", answerText: "Pie!", aboutMemberId });
+    expect(store.moderatePrompt(id, { aboutName: "  Sky\nHigh " })).toMatchObject({ aboutMemberId: null, aboutName: "Sky High" });
+    expect(() => store.moderatePrompt(id, { aboutName: "💫".repeat(81) })).toThrow();
+    expect(() => store.moderatePrompt(id, { aboutName: "Sky", aboutMemberId })).toThrow();
+    expect(store.moderatePrompt(id, {})).toMatchObject({ aboutName: "Sky High" });
+    expect(store.moderatePrompt(id, { aboutMemberId })).toMatchObject({ aboutName: null, aboutMemberId });
+    expect(store.moderatePrompt(id, { aboutName: "💫".repeat(80) }).aboutName).toBe("💫".repeat(80));
+    expect(store.moderatePrompt(id, { aboutName: null }).aboutName).toBeNull();
+  });
+
   it("moderates and deletes prompts", () => {
     const store = makeStore();
     const p = store.createPrompt("demo-uncle-leo", { category: "brag-or-disaster", promptText: "Brag", answerText: "Ran a 5k" });

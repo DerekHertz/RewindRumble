@@ -12,7 +12,7 @@ import type { RoomyScale } from "../shared/roomyFit";
 import { roomyReceiptsFit } from "./roomyFit";
 import { dayOfYearPercent, dayOfYearToLabel, MONTH_TICKS } from "./timelineDate";
 import "./timeline.css";
-import { Face, faceOf, AnsweredCounter, ChoiceBoard, KIND_HINT, PointsStrip, QuizAnswerPad, RoundPlate, TallyBoard, TextAnswers, winningChoiceIds } from "./quiz";
+import { Face, faceOf, AnsweredCounter, ChoiceBoard, KIND_HINT, nameGuessLine, PointsStrip, QuizAnswerPad, RoundPlate, TallyBoard, TextAnswers, winningChoiceIds } from "./quiz";
 
 function Exhibit({ media }: { media: ShowMedia }) {
   return (
@@ -64,9 +64,10 @@ export function ReceiptsTvStage({ show, snapshot }: TvActProps<"act1_receipts">)
 
   const { prompt } = show;
   const reveal = show.step === "reveal" ? show.revealData : null;
+  const writeIn = prompt.allowText && !prompt.choices.length;
   const winners = reveal ? winningChoiceIds(reveal) : [];
   const winnerLabels = prompt.choices.filter((c) => winners.includes(c.id)).map((c) => c.label);
-  const roomy = show.step === "prompt" ? roomyReceiptsScale(prompt) : null;
+  const roomy = show.step === "prompt" && show.totalRounds < 100 ? roomyReceiptsScale(prompt) : null;
 
   return (
     <section
@@ -84,12 +85,12 @@ export function ReceiptsTvStage({ show, snapshot }: TvActProps<"act1_receipts">)
         <div className="rr-receipts-case">
           <h2 className="rr-act-title">{prompt.title}</h2>
           {prompt.body && <p className="rr-act-body">{prompt.body}</p>}
-          {prompt.kind === "photo_date" ? <Timeline snapshot={snapshot} reveal={reveal} /> : reveal ? <TallyBoard prompt={prompt} reveal={reveal} snapshot={snapshot} /> : <ChoiceBoard prompt={prompt} snapshot={snapshot} />}
+          {prompt.kind === "photo_date" ? <Timeline snapshot={snapshot} reveal={reveal} /> : writeIn ? null : reveal ? <TallyBoard prompt={prompt} reveal={reveal} snapshot={snapshot} /> : <ChoiceBoard prompt={prompt} snapshot={snapshot} />}
         </div>
       </div>
       {reveal ? (
         <footer className="rr-act-reveal">
-          {prompt.kind !== "photo_date" && <p className="rr-act-verdict" data-testid="act-verdict">
+          {!writeIn && prompt.kind !== "photo_date" && <p className="rr-act-verdict" data-testid="act-verdict">
             <Gavel aria-hidden size={26} strokeWidth={2.5} />
             <span>
               {reveal.correctChoiceId ? "The receipts say" : "The crowd says"}: <b>{winnerLabels.join(" & ") || "nobody!"}</b>
@@ -124,6 +125,8 @@ export const receiptsModule: ActModule<"act1_receipts"> = {
   title: "Act 1 · Receipts!",
   TvStage: ReceiptsTvStage,
   PlayView: ReceiptsPlayView,
+  revealLine: (show, seatId) => show.step === "reveal" && show.prompt.allowText && !show.prompt.choices.length
+    ? nameGuessLine(show.revealData, seatId) : null,
 };
 
 export function TimelineSliderPad({ roundId, sendShow }: Pick<PlayActProps, "sendShow"> & { roundId: string }) {

@@ -282,14 +282,14 @@ describe("DER-79 starters: Demo Mode and GM Studio", () => {
     expect(store.getSession(store.getOverview().invites.find((i) => i.memberId === rose)!.token).mySentenceStarters).toHaveLength(5);
   });
 
-  it("plays at most 3: player pitches, then the GM's, then built-ins of the show's spice", () => {
+  it("plays all player pitches, then the GM's, then built-ins of the show's spice", () => {
     const store = makeStore();
     const rose = store.getOverview().members[0].id;
     const { id } = store.starters.pitch(rose, { text: "Rose's starter is ____" });
     let list = store.starters.list().starters;
-    expect(playingStarterIds(list, "cozy")).toEqual(["builtin-cozy-1", "builtin-cozy-2", "builtin-cozy-3"]);
+    expect(playingStarterIds(list, "cozy")).toEqual(Array.from({ length: 6 }, (_, i) => `builtin-cozy-${i + 1}`));
     list = store.starters.update(id, { approved: true }).starters;
-    expect(playingStarterIds(list, "unhinged")).toEqual([id, "builtin-unhinged-1", "builtin-unhinged-2"]);
+    expect(playingStarterIds(list, "unhinged")).toEqual([id, ...Array.from({ length: 6 }, (_, i) => `builtin-unhinged-${i + 1}`)]);
   });
 });
 

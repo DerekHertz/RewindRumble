@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Proof, checkSceneGpu, gmUrl, guardGpu, http, isHeaded, launchChromium, overview, readDataJson, submitUrl, until, walk, watchGpuContext } from "../lib.mjs";
-import { act3PhaseProblem, act3StripItems, isRep, paceTap, resetRoom } from "./show.mjs";
+import { act3PhaseProblem, act3StripItems, checkAct3Lineup, isRep, paceTap, resetRoom } from "./show.mjs";
 
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
 const GUESSER = { id: "cousin-sam", name: "Sam", mode: "Full" };
@@ -707,29 +707,33 @@ export default async function feud(s) {
       const chipList = await strip.locator("button[data-jump-round]").evaluateAll((bs) => bs.map((b) => ({ kind: b.dataset.kind, title: (b.title ?? "").trim() })));
       const order = chipList.map((c) => c.kind);
       act3Order = order;
-      // DER-183: local boards count toward the eight local survey rounds. Imports and all boards
-      // reserve space under the combined 22-round cap. Check the remaining classics by name
-      // in deck order within each phase (Would You Rather before Most Likely To).
+      await checkAct3Lineup(s, proof, chipList);
       const CLASSIC_KINDS = ["wyr", "most_likely", "read_the_room", "spot_the_minority", "scenario"];
       const deckQs = readDataJson(s, "survey-questions.json") ?? [];
-      const classicQs = deckQs.filter((q) => !/^forms-/.test(q.id ?? "") && q.kind !== "scenario");
-      const classicPrompts = classicQs.map((q) => q.prompt.trim());
-      const isMostLikely = new Set(classicQs.filter((q) => q.kind === "most-likely").map((q) => q.prompt.trim()));
-      // DER-109: a Wild Scenario write-in plays as a Who Wrote That?! titled with its question.
-      const scenarioPrompts = new Set(deckQs.filter((q) => q.kind === "scenario").map((q) => q.prompt.trim()));
-      // A Most Likely To the family answered plays as a Feud board (kept ahead of the classics under the cap).
-      const deckPrompts = new Set(deckQs.map((q) => q.prompt.trim()));
-      const boardTitles = new Set(chipList.filter((c) => c.kind === "family_feud" && deckPrompts.has(c.title)).map((c) => c.title));
-      const room = Math.max(0, 22 - Math.min(10, (bank?.whoWroteThat ?? []).length + (bank?.surveySays ?? []).length) - boardTitles.size);
-      const localBoards = [...boardTitles].filter((t) => classicPrompts.includes(t)).length;
-      const localCap = Math.max(0, 8 - localBoards);
-      const capped = classicPrompts.filter((t) => !boardTitles.has(t)).slice(0, Math.min(localCap, room));
-      const expectedClassics = [...capped.filter((t) => !isMostLikely.has(t)), ...capped.filter((t) => isMostLikely.has(t))];
+      const { members, surveyAnswers } = await overview(s);
+      const roster = new Set(members.map((m) => m.id));
+      const votes = (q) => surveyAnswers.filter((a) => a.questionId === q.id);
+      const writers = (q) => new Set(votes(q).filter((a) => roster.has(a.memberId) && a.customAnswer?.trim()).map((a) => a.memberId));
+      const board = (q) => q.kind === "most-likely" && new Set(votes(q).map((a) => a.targetMemberId).filter((id) => roster.has(id))).size >= 2;
+      const titles = (qs) => qs.map((q) => q.prompt.trim());
+      const boardTitles = titles(deckQs.filter(board));
+      const walls = titles(deckQs.filter((q) => q.kind === "open" && writers(q).size >= 2));
+      const scenarioPrompts = new Set(titles(deckQs.filter((q) => q.kind === "scenario" && writers(q).size)));
+      const expectedClassics = titles([
+        ...deckQs.filter((q) => q.kind === "wyr" || (q.kind === "scenario" && !writers(q).size && votes(q).some((a) => a.selectedChoice != null))),
+        ...deckQs.filter((q) => q.kind === "most-likely" && !board(q)),
+      ]);
+      const byKind = (kind) => chipList.filter((c) => c.kind === kind).map((c) => c.title);
+      proof.check("GM: all answered walls, scenario write-ins and Most Likely boards play in draft order",
+        JSON.stringify(byKind("open_wall")) === JSON.stringify(walls) &&
+          JSON.stringify(byKind("family_feud").filter((title) => boardTitles.includes(title))) === JSON.stringify(boardTitles) &&
+          JSON.stringify(byKind("who_wrote_that").filter((title) => scenarioPrompts.has(title))) === JSON.stringify([...scenarioPrompts]),
+        { walls, boardTitles, written: [...scenarioPrompts] });
       const classicTitles = chipList.filter((c) => CLASSIC_KINDS.includes(c.kind)).map((c) => c.title);
       proof.check(
-        "GM (PR #161, DER-183): the strip shows classics by name in phase order within the 8-local and 22-round combined caps",
+        "GM: the strip shows every playable classic by name in phase order",
         expectedClassics.length > 0 && JSON.stringify(classicTitles) === JSON.stringify(expectedClassics),
-        { classicTitles, expectedClassics, localCap, room, boards: [...boardTitles] },
+        { classicTitles, expectedClassics, boards: [...boardTitles] },
       );
       const n = (k) => order.filter((x) => x === k).length;
       const imported = { ww: (bank?.whoWroteThat ?? []).length, ss: (bank?.surveySays ?? []).length };

@@ -402,6 +402,7 @@
   }
 }
 .rr-act-note {
+  overflow-wrap: anywhere;
   margin: 0;
   font-family: var(--rr-font-body);
   font-size: calc(clamp(16px, 1.25vw, 22px) * var(--tv-type-scale, 1));
@@ -409,6 +410,8 @@
   color: var(--rr-ink-muted);
 }
 .rr-act-texts {
+  max-height: 24vh;
+  overflow-y: auto;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
@@ -917,6 +920,30 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+/* Keep the name field and Send button together on short phones. */
+@media (max-height: 640px) {
+  .rr-play-act:has([data-name-guess]) {
+    padding-block: 4px;
+    gap: 4px;
+  }
+  .rr-play-act.is-simple:has([data-name-guess]) .rr-play-top {
+    padding-block: 2px;
+    row-gap: 0;
+  }
+  .rr-play-act.is-simple:has([data-name-guess]) :is(.rr-mode-option, .rr-switch) {
+    min-height: 44px;
+  }
+  .rr-hsp-card:has([data-name-guess]) {
+    padding-block: 8px;
+    gap: 6px;
+  }
+  .rr-hsp-write[data-name-guess] {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .rr-hsp-write[data-name-guess] label {
+    grid-column: 1 / -1;
+  }
 }
 .rr-quiz-title {
   margin: 0;

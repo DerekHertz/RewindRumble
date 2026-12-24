@@ -1,6 +1,6 @@
 /**
  * DER-109: the private `show-sitting-out` notice ("this survey-results round is about you"), kept outside React. The
- * server sends it only to the phone(s) of the member a round is about (the secret minority, a write-in's author, the
+ * server sends it only to the phone(s) of the member a round is about (a write-in's author, the
  * family's voters), and it can land before or after the `show-state` frame that opens the round, so `/play` stores the
  * latest one here and the vote view swaps the choices for a sit-out card with a decoy "lock in" (it counts like a
  * guess, so the room's count never tells them apart). Keyed by the seat it reached: a phone that switches seats never

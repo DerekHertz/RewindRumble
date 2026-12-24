@@ -22,6 +22,7 @@ export function PromptTools({ api, prompt, members, onSaved }: Props) {
   const [text, setText] = useState("");
   const [answer, setAnswer] = useState("");
   const [about, setAbout] = useState("");
+  const [name, setName] = useState("");
   const [boards, setBoards] = useState<FeudBoardListItem[]>([]);
   const [boardId, setBoardId] = useState("");
   const [draft, setDraft] = useState<FeudBoardAnswer[]>([]);
@@ -36,6 +37,7 @@ export function PromptTools({ api, prompt, members, onSaved }: Props) {
     setText(prompt.promptText);
     setAnswer(prompt.answerText);
     setAbout(prompt.aboutMemberId ?? "");
+    setName(prompt.aboutName ?? "");
     setTool(next);
     setBoardId("");
     if (next === "new") {
@@ -85,7 +87,7 @@ export function PromptTools({ api, prompt, members, onSaved }: Props) {
     setError("");
     try {
       if (tool === "edit") {
-        onSaved(await api.gm.moderatePrompt(prompt.id, { promptText: text, answerText: answer, aboutMemberId: about || null }));
+        onSaved(await api.gm.moderatePrompt(prompt.id, { promptText: text, answerText: answer, aboutMemberId: about || null, aboutName: name.trim() || null }));
       } else if (tool === "starter") {
         await api.gm.createSentenceStarter({ text });
         setMade(true);
@@ -134,11 +136,23 @@ export function PromptTools({ api, prompt, members, onSaved }: Props) {
       {tool === "edit" && <>
         <label className="rr-label">Answer<textarea className="rr-input" value={answer} onChange={(e) => setAnswer(e.target.value)} /></label>
         <label className="rr-label">About
-          <select className="rr-input rr-select" value={about} onChange={(e) => setAbout(e.target.value)}>
+          <select className="rr-input rr-select" value={about} onChange={(e) => {
+            setAbout(e.target.value);
+            if (e.target.value) setName("");
+          }}>
             <option value="">No one selected</option>
             {members.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
           </select>
         </label>
+        {(prompt.category === "quote" || prompt.category === "award-nomination") && (
+          <label className="rr-label">Or non-player name
+            <input className="rr-input" maxLength={80} value={name} onChange={(e) => {
+              const value = e.target.value.replace(/\p{Cc}/gu, " ");
+              setName(value);
+              if (value.trim()) setAbout("");
+            }} />
+          </label>
+        )}
       </>}
       {feud && answers.map((a, i) => <div className="rr-row" key={i}>
         <input className="rr-input" aria-label={`Answer ${i + 1}`} placeholder={`Answer ${i + 1}`} value={a.label}

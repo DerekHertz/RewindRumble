@@ -39,8 +39,8 @@ export const HS_ROOMY = {
  * TV fit capped at `CHROME_TV_FIT`), not `--hs-fl`, so at a 1.9–2 TV fit they stay inside the card's width.
  */
 export const HS_CHROME = ["sign", "kind", "round", "progress", "hint"] as const satisfies readonly (keyof typeof HS_ROOMY)[];
-/** The worst-case round counter (two digits each side) and voter count the marquee and footer are sized for. */
-export const HS_WORST_ROUND = "88 / 88";
+/** The long-deck round counter and voter count the marquee and footer are sized for. */
+export const HS_WORST_ROUND = "888 / 888";
 export const HS_MAX_VOTERS = 12;
 /** The worst-case voter count the footer is sized for: 12 pips and a "+88" pill. */
 export const HS_WORST_VOTERS = HS_MAX_VOTERS + 88;

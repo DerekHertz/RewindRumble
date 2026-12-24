@@ -215,6 +215,8 @@ pub struct PromptSubmission {
     pub answer_text: String,
     #[serde(default)]
     pub about_member_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about_name: Option<String>,
     pub status: SubmissionStatus,
     pub assigned_act: AssignedAct,
     pub created_at: String,
@@ -410,6 +412,8 @@ pub struct ModerateItemRequest {
     pub answer_text: Option<String>,
     #[serde(default, deserialize_with = "double_option")]
     pub about_member_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "double_option")]
+    pub about_name: Option<Option<String>>,
     pub status: Option<SubmissionStatus>,
     pub assigned_act: Option<AssignedAct>,
     pub caption: Option<String>,

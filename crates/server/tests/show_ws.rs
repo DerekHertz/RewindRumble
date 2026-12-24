@@ -2131,7 +2131,7 @@ fn seat_lists(v: &Value, path: &str, out: &mut Vec<String>) {
 }
 
 /// DER-109 review: a survey round someone sits out (here Spot the Minority:
-/// Hal alone picked a side) must not say who before the reveal. Hal is the
+/// Hal alone nominated Rose) must not say who before the reveal. Hal is the
 /// only connected name on the ballot and everyone else guesses (guests), so
 /// any count that differs between a guesser and a sit-out would name him.
 /// PR #173 round 2: Hal's phone gets a decoy lock-in that counts like a guess,
@@ -2145,14 +2145,14 @@ async fn a_survey_round_never_says_who_sits_out_before_the_reveal() {
     let s = server().await;
     {
         let mut st = s.state.store.lock().await;
-        let q = st.survey_questions.iter().find(|q| q.kind == SurveyQuestionKind::Wyr && q.choices.len() == 2).expect("a Would You Rather").id.clone();
+        let q = st.survey_questions.iter().find(|q| q.kind == SurveyQuestionKind::MostLikely).expect("a Most Likely").id.clone();
         st.survey_answers = vec![SurveyAnswer {
             question_id: q,
             member_id: "grandpa-hal".into(),
             member_name: "Grandpa Hal".into(),
-            selected_choice: Some(1),
+            selected_choice: None,
             custom_answer: None,
-            target_member_id: None,
+            target_member_id: Some("grandma-rose".into()),
             note: None,
             updated_at: "2026-12-01T00:00:00Z".into(),
         }];
@@ -2173,10 +2173,10 @@ async fn a_survey_round_never_says_who_sits_out_before_the_reveal() {
         .await
         .rounds
         .iter()
-        .position(|r| r.kind == rewind_rumble_server::show::RoundKind::SpotTheMinority)
-        .expect("Hal's answer makes a Spot the Minority round");
+        .position(|r| r.kind == rewind_rumble_server::show::RoundKind::MostLikely)
+        .expect("Hal's answer makes a unanimous verdict round");
     gm.send(json!({"type": "show-jump-round", "roundIndex": at, "expectVersion": intro["version"]})).await;
-    let open = tv.show_where(|s| s["prompt"]["kind"] == "spot_the_minority" && s["step"] == "vote").await;
+    let open = tv.show_where(|s| s["prompt"]["kind"] == "most_likely" && s["step"] == "vote").await;
     let rid = open["prompt"]["roundId"].clone();
     let told = hal.recv_type("show-sitting-out").await;
     assert_eq!((told["roundId"].clone(), told["lockedIn"].clone()), (rid.clone(), json!(false)));

@@ -8,6 +8,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type 
 import { HOT_SEAT_PHASE_TITLES } from "@rewind-rumble/protocol";
 import type { FeudBoardView, FeudTeam, HotSeatPhase, JeopardyPublicState, RevealData, SentencePublicState, ShowChoice, ShowPrompt } from "@rewind-rumble/protocol";
 import { StickerAvatar } from "@rewind-rumble/design-system";
+import { TextAnswers } from "../receipts/quiz";
 import { feudTileCompact } from "./feudFit";
 import { jeopardyAnswerCompact, jeopardyClueCompact } from "./jeopardyFit";
 import {
@@ -132,7 +133,7 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
           <h2 className="rr-hs-question">{show.prompt.title}</h2>
           {show.prompt.body ? <p className="rr-hs-body">{show.prompt.body}</p> : null}
           {show.prompt.kind === "who_wrote_that" && show.prompt.quote ? (
-            <QuoteCard quote={show.prompt.quote} compact={show.step === "reveal"} />
+            <QuoteCard quote={show.prompt.quote} roster={show.prompt.choices.length > 0} compact={show.step === "reveal"} />
           ) : null}
           {show.step === "vote" ? (
             <VoteBoard show={show} snapshot={snapshot} prompt={show.prompt} members={members} />
@@ -190,7 +191,7 @@ function IntroCard({ totalRounds }: { totalRounds: number }) {
 function Marquee({ prompt, roundIndex, totalRounds }: { prompt: ShowPrompt; roundIndex: number; totalRounds: number }) {
   // DER-79: the "how it works" pill rides the marquee row (no extra height, so every 720p/1080p fit holds) and
   // ellipsizes when the row runs out of width. DER-109: a survey-results round says so there.
-  const tip = howItWorksFor(prompt);
+  const tip = prompt.kind === "who_wrote_that" && prompt.allowText && !prompt.choices.length ? "Guess the name" : howItWorksFor(prompt);
   const survey = prompt.surveyRespondents !== undefined;
   return (
     <header className="rr-hs-marquee" data-survey={survey ? "true" : undefined}>
@@ -229,7 +230,7 @@ function VoteBoard({
   const { answered, total } = voteProgress(show, snapshot);
   return (
     <>
-      {isTwoSided(prompt) ? (
+      {prompt.allowText && !prompt.choices.length ? null : isTwoSided(prompt) ? (
         <div className="rr-hs-sides" data-testid="hotseat-sides">
           <SidePill choice={prompt.choices[0]} index={0} />
           <span className="rr-hs-vs" aria-hidden="true">
@@ -284,7 +285,7 @@ function VoteBoard({
             </li>
           ) : null}
         </ul>
-        {prompt.allowText ? <span className="rr-hs-hint">Write-ins welcome</span> : null}
+        {prompt.allowText ? <span className="rr-hs-hint">{prompt.choices.length ? "Write-ins welcome" : "Type a name on your phone"}</span> : null}
       </footer>
     </>
   );
@@ -340,7 +341,12 @@ function RevealBoard({ show, members }: { show: HotSeatRevealShow; members: Reco
   if (prompt.kind === "who_wrote_that" || prompt.kind === "survey_says") {
     return (
       <div className="rr-hs-reveal" data-testid="hotseat-reveal">
-        {prompt.kind === "who_wrote_that" ? (
+        {prompt.allowText && !prompt.choices.length ? (
+          <>
+            <p className="rr-act-note">{revealData.note}</p>
+            <TextAnswers reveal={revealData} />
+          </>
+        ) : prompt.kind === "who_wrote_that" ? (
           <AuthorTiles prompt={prompt} members={members} reveal={revealData} pickers={pickers} />
         ) : (
           <FeudBoard prompt={prompt} reveal={revealData} pickers={pickers} members={members} />
@@ -649,14 +655,14 @@ function Scoreboard({ show, members }: { show: HotSeatRevealShow; members: Recor
 // D-27 Family Feud: Who Wrote That?! and Survey Says!
 // ---------------------------------------------------------------------------
 
-function QuoteCard({ quote, compact }: { quote: string; compact: boolean }) {
+function QuoteCard({ quote, roster, compact }: { quote: string; roster: boolean; compact: boolean }) {
   return (
     <figure className={`rr-hs-quote${compact ? " is-compact" : ""}`} data-testid="hotseat-quote">
       <span className="rr-hs-quote-mark" aria-hidden="true">
         &ldquo;
       </span>
       <blockquote>{quote}</blockquote>
-      <figcaption>Anonymous family member</figcaption>
+      {roster && <figcaption>Anonymous family member</figcaption>}
     </figure>
   );
 }

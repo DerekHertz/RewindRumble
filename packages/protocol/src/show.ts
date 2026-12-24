@@ -15,8 +15,8 @@ export type ShowReaction = "crushed_it" | "next_year" | "goalpost_move" | "appla
 
 /**
  * D-27 Act 3 (Hot Seat) Family Feud kinds:
- * - `who_wrote_that`: an anonymous pre-show `quote`; the 4 choices are family
- *   members (author + 3 decoys). The author is only in `RevealData.correctChoiceId`.
+ * - `who_wrote_that`: guess the author from family members, or type a name for a
+ *   non-player. The reveal gives the correct choice or names the person in its note.
  * - `survey_says`: the top 4 clustered pre-show answers, vote counts hidden;
  *   the reveal adds `correctChoiceId` (#1 answer), `surveyCounts`, `surveyTotal`.
  */
@@ -25,7 +25,7 @@ export type FeudRoundKind = "who_wrote_that" | "survey_says";
 /**
  * DER-76 Act 3 kinds:
  * - `spot_the_minority`: a Would You Rather where only 1–2 people picked one
- *   side before the show; the choices are family members ("Who was it?").
+ *   side before the show. Everyone guesses from the same family ballot with picks hidden.
  * - `read_the_room`: a Would You Rather with a real split; players bet on
  *   the side the family picked (choices `c0`/`c1` = the two sides).
  * - `family_feud`: a host-paced Family Feud board (`QuizView.feud`): no
@@ -903,7 +903,7 @@ export type ShowServerMessage =
   | { type: "show-sentence-mine"; roundId: string; entryId: string }
   /**
    * DER-109: direct to the phone of a member an Act 3 survey-results round is about (the
-   * secret minority, a write-in's author, the family's voters): they sit `roundId` out
+   * author of a write-in, the family's voters): they sit `roundId` out
    * (their answer is refused `author_locked`). `lockedIn`: the phone tapped its decoy lock-in
    * (`show-sit-out-lock-in`). Never broadcast.
    */

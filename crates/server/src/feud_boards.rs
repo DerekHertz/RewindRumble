@@ -25,8 +25,6 @@ pub const MAX_BOARD_ANSWER_CHARS: usize = 60;
 /// GM-made plus player-pitched boards kept on disk.
 pub const MAX_CUSTOM_BOARDS: usize = 80;
 pub const MAX_PITCHES_PER_MEMBER: usize = 5;
-/// Family Feud boards one show plays (Act 3).
-pub const MAX_SHOW_BOARDS: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -239,8 +237,7 @@ impl FeudBoardBook {
     }
 
     /// What one show plays: approved player pitches, then approved GM boards,
-    /// then (unless switched off) approved built-ins of the show's spice; at
-    /// most [`MAX_SHOW_BOARDS`].
+    /// then (unless switched off) approved built-ins of the show's spice.
     pub fn show_boards(&self, spice: SpiceLevel) -> Vec<FeudBoard> {
         let all: Vec<FeudBoard> = self.all().into_iter().filter(|b| b.approved && board_is_playable(b)).collect();
         let rank = |b: &FeudBoard| match b.source {
@@ -250,7 +247,6 @@ impl FeudBoardBook {
         };
         let mut picks: Vec<FeudBoard> = all.into_iter().filter(|b| b.source != FeudBoardSource::Builtin || (self.include_builtins && b.spice.is_none_or(|s| s == spice))).collect();
         picks.sort_by_key(rank);
-        picks.truncate(MAX_SHOW_BOARDS);
         picks
     }
 
@@ -579,7 +575,8 @@ mod tests {
     fn show_boards_prefer_player_then_gm_then_spice_builtins() {
         let mut book = FeudBoardBook::default();
         assert!(book.show_boards(SpiceLevel::Cozy).iter().all(|b| b.spice == Some(SpiceLevel::Cozy)));
-        assert_eq!(book.show_boards(SpiceLevel::Unhinged).len(), MAX_SHOW_BOARDS);
+        let builtins = builtin_boards().iter().filter(|b| b.spice == Some(SpiceLevel::Unhinged)).count();
+        assert_eq!(book.show_boards(SpiceLevel::Unhinged).len(), builtins);
         let (prompt, answers) = validate_pitch("Name a thing", &["A".into(), "B".into(), "C".into()]).unwrap();
         book.boards.push(FeudBoard {
             id: "p1".into(),
@@ -595,12 +592,14 @@ mod tests {
         book.boards[0].approved = true;
         book.boards.push(FeudBoard { id: "g1".into(), source: FeudBoardSource::Gm, author_member_id: None, approved: true, ..book.boards[0].clone() });
         let ids: Vec<String> = book.show_boards(SpiceLevel::Unhinged).into_iter().map(|b| b.id).collect();
-        assert_eq!(ids, ["p1", "g1", "builtin-unhinged-1"]);
-        // Free a slot and check that a disabled built-in is skipped.
+        assert_eq!(ids.len(), builtins + 2);
+        assert_eq!(ids[..3], ["p1", "g1", "builtin-unhinged-1"]);
+        // Check that a disabled built-in is skipped.
         book.boards.retain(|b| b.id != "g1");
         book.builtin_overrides.push(FeudBoard { approved: false, ..builtin_boards()[0].clone() });
         let ids: Vec<String> = book.show_boards(SpiceLevel::Unhinged).into_iter().map(|b| b.id).collect();
-        assert_eq!(ids, ["p1", "builtin-unhinged-2", "builtin-unhinged-3"]);
+        assert_eq!(ids.len(), builtins);
+        assert_eq!(ids[..3], ["p1", "builtin-unhinged-2", "builtin-unhinged-3"]);
     }
 
     #[test]
@@ -680,7 +679,7 @@ mod tests {
         boards.push(good);
         let book: FeudBoardBook = serde_json::from_value(serde_json::json!({ "boards": boards })).unwrap();
         let picks = book.show_boards(SpiceLevel::Unhinged);
-        assert_eq!(picks.len(), MAX_SHOW_BOARDS);
+        assert_eq!(picks.len(), 1 + builtin_boards().iter().filter(|b| b.spice == Some(SpiceLevel::Unhinged)).count());
         assert_eq!(picks[0].id, "good");
         assert!(picks.iter().all(|b| board_is_playable(b) && b.answers.iter().map(|x| x.points).sum::<u32>() == BOARD_POINTS_TOTAL));
         assert!(picks.iter().all(|b| !junk.iter().any(|j| j.id == b.id)), "a junk board reached the show");

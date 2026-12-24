@@ -344,7 +344,6 @@ describe("PR #153: roomy Receipts card geometry (browser-free height model)", ()
 
 describe("PR #153 Codex P1: roomy Receipts chrome never clips horizontally", () => {
   it("the plate (Receipts! · Round 10 / 10 · kind hint) and the answered counter fit every roomy card's width at its fit, and at every TV fit up to 2", () => {
-    // Receipts has at most 10 rounds (show.rs MAX_RECEIPTS_ROUNDS): "Round 10 / 10" is the widest plate round.
     expect(RC_WORST_ROUND).toBe("Round 10 / 10");
     expect(RC_MAX_FACES).toBe(10);
     const roomy = CASES.filter(roomyReceipts);

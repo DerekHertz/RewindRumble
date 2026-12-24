@@ -837,7 +837,22 @@ async fn settings_moderation_and_member_lifecycle() {
         assert_eq!(send(&h.gm, json_req(Method::PATCH, &path, invalid)).await.status, StatusCode::BAD_REQUEST);
     }
     assert_eq!(send(&h.gm, json_req(Method::PATCH, &path, json!({}))).await.json(), edited);
+    assert!(edited.get("aboutName").is_none());
+    for bad in [json!({"aboutName":"🐱".repeat(81)}), json!({"aboutName":"Sky", "aboutMemberId":ov["members"][0]["id"]})] {
+        assert_eq!(send(&h.gm, json_req(Method::PATCH, &path, bad)).await.status, StatusCode::BAD_REQUEST);
+    }
+    let patch = |body| json_req(Method::PATCH, &path, body);
+    let named = send(&h.gm, patch(json!({"aboutName":"  Sky\nHigh\u{7f}  "}))).await.json();
+    assert_eq!(named["aboutName"], "Sky High");
+    assert!(named["aboutMemberId"].is_null());
+    assert_eq!(send(&h.gm, patch(json!({}))).await.json(), named);
+    let member = send(&h.gm, patch(json!({"aboutMemberId":ov["members"][0]["id"]}))).await.json();
+    assert_eq!(member, edited);
     for clear in [Value::Null, json!("  ")] {
+        let named = send(&h.gm, patch(json!({"aboutName":"🐱".repeat(80)}))).await.json();
+        assert_eq!(named["aboutName"], "🐱".repeat(80));
+        assert!(send(&h.gm, patch(json!({"aboutName":clear}))).await.json().get("aboutName").is_none());
+        assert_eq!(send(&h.gm, patch(json!({"aboutMemberId":ov["members"][0]["id"]}))).await.json(), edited);
         let cleared = send(&h.gm, json_req(Method::PATCH, &path, json!({"aboutMemberId":clear}))).await.json();
         assert!(cleared["aboutMemberId"].is_null());
         assert_eq!(cleared["assignedAct"], "hot-seat");

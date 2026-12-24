@@ -441,19 +441,24 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
     // No public clue text names the member it is about.
     let words = |id: &str| name_words(id, members, &src.nicknames);
     let blank = |text: &str, id: &str| redact(text, &words(id));
-    let prompts: Vec<_> = src.prompts.iter().filter(|p| p.status != SubmissionStatus::Rejected && known(super::prompt_subject(p, members))).collect();
+    let prompts: Vec<_> = src.prompts.iter().filter(|p| p.status != SubmissionStatus::Rejected).filter_map(|p| {
+        if let Some(name) = super::prompt_non_player_name(p, members) {
+            return Some((p, name.to_string(), None, super::name_parts(name)));
+        }
+        let id = super::prompt_subject(p, members);
+        known(id).then(|| (p, name_of(id, &p.member_name), Some(id.to_owned()), words(id)))
+    }).collect();
 
     // 1. Who Said It?: submitted quotes and the GM's approved Who Wrote That?! quotes.
     let mut who_said: Vec<Draft> = Vec::new();
-    for p in prompts.iter().filter(|p| p.category == PromptCategory::Quote) {
-        let subject = super::prompt_subject(p, members);
-        let quote = blank(&clean_text(&p.answer_text, 160), subject);
+    for (p, name, subject, names) in prompts.iter().filter(|(p, ..)| p.category == PromptCategory::Quote) {
+        let quote = redact(&clean_text(&p.answer_text, 160), names);
         if quote.is_empty() {
             continue;
         }
-        let context = blank(&clean_text(&p.prompt_text, 80), subject);
+        let context = redact(&clean_text(&p.prompt_text, 80), names);
         let clue = if context.is_empty() { format!("“{quote}”") } else { format!("“{quote}” ({context})") };
-        let mut row = draft(clue, name_of(subject, &p.member_name), None, Some(subject.to_owned()));
+        let mut row = draft(clue, name.clone(), None, subject.clone());
         row.tier = u8::from(p.assigned_act != AssignedAct::Jeopardy);
         who_said.push(row);
     }
@@ -481,14 +486,12 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
 
     // 3. 2026 Receipts: brags, disasters, inside jokes and nominations, names blanked.
     let mut receipts: Vec<Draft> = Vec::new();
-    for p in prompts.iter().filter(|p| p.category != PromptCategory::Quote) {
-        let subject = super::prompt_subject(p, members);
+    for (p, name, subject, mut names) in prompts.into_iter().filter(|(p, ..)| p.category != PromptCategory::Quote) {
         let full = clean_text(&p.answer_text, 140);
         if full.is_empty() {
             continue;
         }
         // Every roster name is blanked here, the author's nickname and name words too.
-        let mut names = words(subject);
         names.extend(members.iter().map(|(_, n)| n.trim().to_string()).filter(|n| !n.is_empty()));
         let mut excerpt = redact(&full, &names);
         if excerpt.chars().count() > EXCERPT_CHARS {
@@ -496,7 +499,7 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
         }
         let context = redact(&clean_text(&p.prompt_text, 90), &names);
         let clue = if context.is_empty() { format!("“{excerpt}”") } else { format!("{context}: “{excerpt}”") };
-        let mut row = draft(clue, format!("{}: “{full}”", name_of(subject, &p.member_name)), None, Some(subject.to_owned()));
+        let mut row = draft(clue, format!("{name}: “{full}”"), None, subject);
         row.tier = u8::from(p.assigned_act != AssignedAct::Jeopardy);
         receipts.push(row);
     }
