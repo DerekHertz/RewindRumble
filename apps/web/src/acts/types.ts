@@ -74,7 +74,12 @@ export const ACT_TITLES: Record<ActPhase, string> = {
   act1_receipts: "Act 1 · Receipts!",
   act2_freeze_frame: "Act 2 · Freeze Frame!",
   act4_save_2026: "Act 3 · Save 2026!",
-  act3_hot_seat: "Act 4 · Hot Seat!",
+  act3_hot_seat: "Act 4 · Family Lore Showdown",
   act5_wrapped_bingo: "Act 5 · 2026 Goal Bingo!",
   finale_awards: "Finale · The 2026 Wrapped Awards!",
 };
+
+export const SURVEY_TITLE = "Act 2 · Unhinged Survey";
+export function surveyMode(show: ShowStateSnapshot) {
+  return show.phase === "act2_freeze_frame" && !!show.surveyMode;
+}

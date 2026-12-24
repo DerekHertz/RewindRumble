@@ -107,7 +107,7 @@ describe("act registry", () => {
 
   it("resolves a TV stage, a phone view and an Act-N header for Acts 3 and 4", () => {
     const hotSeat = act(voteShow(WYR_PROMPT));
-    expect(actTitle(hotSeat)).toBe("Act 4 · Hot Seat: Unhinged Survey");
+    expect(actTitle(hotSeat)).toBe("Act 4 · Family Lore Showdown");
     expect(tvStageFor(hotSeat, { snapshot: room(hotSeat), membersById: {}, reactions: [] })).not.toBeNull();
     const save = act(act4("stage1_switchboard"));
     expect(actTitle(save)).toBe("Act 3 · Save 2026!");

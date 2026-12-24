@@ -370,6 +370,7 @@ export function SentencePlay({
   sendShow,
 }: Omit<HotSeatPlayProps, "show"> & { show: Pick<HotSeatOpenShow, "prompt" | "roundIndex" | "totalRounds">; sentence: SentencePublicState }) {
   const { prompt } = show;
+  const caption = prompt.kind === "fake_caption" || prompt.kind === "caption_this";
   const limit = sentence.maxChars ?? MAX_ENDING_CHARS;
   const mine = useSentenceMine(seatId, prompt.roundId);
   const writeKey = `${prompt.roundId}#write`;
@@ -390,7 +391,7 @@ export function SentencePlay({
       </p>
       <HowItWorks kind={prompt.kind} />
       <h2 className="rr-hsp-question rr-hsp-fs-starter" data-testid="hotseat-sentence-starter">
-        {prompt.title}
+        {caption && sentence.stage === "voting" ? prompt.kind === "fake_caption" ? "Find the real caption" : "Vote for the funniest caption" : prompt.title}
       </h2>
       {sentence.starterBy ? <p className="rr-hsp-note">Submitted by {sentence.starterBy}</p> : null}
       {spectating ? (
@@ -408,7 +409,7 @@ export function SentencePlay({
           }}
         >
           <label className="rr-hsp-write-label" htmlFor="rr-hsp-fs-text">
-            {prompt.kind === "freeze_frame" ? "What happens next?" : written ? "Your ending (you can still change it)" : "✍️ Type your funniest ending"}
+            {caption ? "Your caption" : prompt.kind === "freeze_frame" ? "What happens next?" : written ? "Your ending (you can still change it)" : "✍️ Type your funniest ending"}
           </label>
           {prompt.kind === "freeze_frame" ? (
             <input id="rr-hsp-fs-text" className="rr-hsp-textarea" value={draft}
@@ -418,7 +419,7 @@ export function SentencePlay({
             className="rr-hsp-textarea"
             value={draft}
             rows={simpleMode ? 3 : 2}
-            placeholder="…and that's why I'm banned from Costco"
+            placeholder={caption ? "Write a caption…" : "…and that's why I'm banned from Costco"}
             aria-describedby="rr-hsp-fs-count"
             onChange={(e) => setDraft(clipEnding(e.target.value, limit))}
           />}
@@ -430,7 +431,7 @@ export function SentencePlay({
           </button>
         </form>
       ) : (
-        <div className="rr-hsp-choices rr-hsp-fs-ballot" role="group" aria-label={prompt.kind === "finish_sentence" ? "Vote for the funniest ending" : "Vote for the funniest answer"} data-testid="hotseat-sentence-ballot">
+        <div className="rr-hsp-choices rr-hsp-fs-ballot" role="group" aria-label={prompt.kind === "fake_caption" ? "Find the real caption" : prompt.kind === "finish_sentence" ? "Vote for the funniest ending" : "Vote for the funniest answer"} data-testid="hotseat-sentence-ballot">
           {sentence.entries.map((e, i) => {
             const own = e.id === mine;
             const picked = voted?.choiceId === e.id;
@@ -570,6 +571,7 @@ export function JeopardyPlay({
         <p className="rr-hsp-jp-answer" data-testid="hotseat-jeopardy-answer-play">
           <span>Answer</span>
           <b>{jeopardy.revealedAnswer}</b>
+          {jeopardy.nominatorName && <span>nominated by {jeopardy.nominatorName}</span>}
         </p>
       ) : null}
       <p className="rr-hsp-feud-score" data-testid="hotseat-jeopardy-score">

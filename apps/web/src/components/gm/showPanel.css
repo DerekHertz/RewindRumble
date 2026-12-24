@@ -1,0 +1,32 @@
+.rr-show-panel section {
+  background: var(--rr-cream, #fff8ee);
+  color: var(--rr-ink, #1f1d36);
+  border: 3px solid currentColor;
+  border-radius: 18px;
+  margin: 1rem 0;
+  padding: 1rem;
+}
+.rr-show-panel summary {
+  padding: .65rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+.rr-show-panel details + details { border-top: 1px solid #d5c6b0; }
+.rr-show-panel li { padding: .25rem; overflow-wrap: anywhere; }
+.rr-show-panel fieldset {
+  min-width: 0;
+  border: 1px solid #c4b6a4;
+  border-radius: 12px;
+  margin: .6rem 0;
+}
+.rr-show-panel legend { font-weight: 800; }
+.rr-show-panel input, .rr-show-panel select, .rr-show-panel textarea {
+  font: inherit;
+  padding: .45rem;
+  border-radius: 8px;
+  border: 1px solid;
+  max-width: 100%;
+  margin-right: .6rem;
+}
+.rr-clue { display: grid; gap: .5rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); }
+.rr-clue label { display: flex; flex-direction: column; min-width: 0; }

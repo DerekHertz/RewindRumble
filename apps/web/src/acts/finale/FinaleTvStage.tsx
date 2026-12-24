@@ -27,10 +27,11 @@ import "./finale.css";
 export function FinaleTvStage({ show, snapshot }: FinaleTvProps) {
   const champ = championAward(show.awards);
   const rest = superlatives(show.awards);
-  const empty = !champ && rest.length === 0;
+  const credits = show.superlatives?.length || show.highlights?.length || show.lore?.length;
+  const empty = !champ && rest.length === 0 && !credits;
   return (
     <section className="fin fin-tv" data-testid="finale-tv" data-step={show.step} aria-live="polite">
-      <div className="fin-card">
+      <div className="fin-card" data-credits={credits ? true : undefined}>
         <header className="fin-head">
           <h2 className="fin-title">The 2026 Wrapped Awards</h2>
           {rest.length > 0 ? <span className="fin-chip rr-numeral">{rest.length + (champ ? 1 : 0)} trophies</span> : null}
@@ -42,6 +43,20 @@ export function FinaleTvStage({ show, snapshot }: FinaleTvProps) {
         ) : null}
         {champ ? <ChampionPodium award={champ} snapshot={snapshot} /> : null}
         {rest.length > 0 ? <SuperlativeGrid awards={rest} snapshot={snapshot} /> : null}
+        {credits ? <div className="fin-credits">
+          {show.superlatives?.length ? <section>
+            <h3>Family Superlatives</h3>
+            {show.superlatives.map((a, i) => <p key={i}>🏆 {a.award} — <b>{a.nomineeName}</b> (nominated by {a.nominatorName})</p>)}
+          </section> : null}
+          {show.highlights?.length ? <section>
+            <h3>2026 Highlights &amp; Disasters</h3>
+            {show.highlights.map((h, i) => <p key={i}><b>{h.authorName}</b> · {h.text}</p>)}
+          </section> : null}
+          {show.lore?.length ? <section>
+            <h3>2026 Lore Vault</h3>
+            {show.lore.map((line, i) => <p key={i}>{line}</p>)}
+          </section> : null}
+        </div> : null}
       </div>
     </section>
   );

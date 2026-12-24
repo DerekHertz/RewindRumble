@@ -25,7 +25,7 @@ import type { HotSeatMember, HotSeatShow } from "./types";
 /** Server cap on a typed answer (`MAX_TEXT_ANSWER_CHARS` in `crates/server/src/show.rs`). */
 export const MAX_TEXT_CHARS = 140;
 
-export const ACT_TITLE = "Hot Seat: Unhinged Survey";
+export const ACT_TITLE = "Family Lore Showdown";
 
 export const KIND_LABEL: Partial<Record<RoundKind, string>> = {
   wyr: "Would You Rather",
@@ -38,6 +38,8 @@ export const KIND_LABEL: Partial<Record<RoundKind, string>> = {
   family_feud: "Family Feud",
   personal_jeopardy: "Personal Jeopardy",
   open_wall: "Quiplash Wall",
+  caption_this: "Caption This!",
+  fake_caption: "Fake Caption",
   freeze_frame: "Freeze Frame!",
   finish_sentence: "Finish the Sentence",
 };
@@ -770,6 +772,8 @@ export const HOW_IT_WORKS: Partial<Record<RoundKind, string>> = {
   read_the_room: "Bet on the side most of the family picked in the survey",
   spot_the_minority: "Find who sided against the rest of the family",
   open_wall: "Vote for the funniest answer — no self-voting!",
+  caption_this: "Write a funny caption, then vote for your favorite",
+  fake_caption: "Fool the room with a fake, then spot the real caption",
   freeze_frame: "Predict what happens next, then vote for your favorite",
   finish_sentence: "Write an ending, then vote for the funniest one",
   family_feud: "Reps buzz in, name the top answers. 3 strikes and the other team steals",

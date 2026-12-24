@@ -2437,12 +2437,12 @@ fn jeopardy_shape_error(s: &ShowStateSnapshot, cues: &HostCues, seats: &BTreeSet
     if (matches!(j.phase, Clue | Answering) && !tried.is_empty()) || (j.phase == Rebound && !rebound_ok) {
         return Some(format!("triedTeams {tried:?} with {:?} answering in phase {:?}", j.buzzed_team, j.phase));
     }
-    if !(3..=4).contains(&j.categories.len()) {
-        return Some(format!("{} categories (3-4)", j.categories.len()));
+    if !(3..=5).contains(&j.categories.len()) {
+        return Some(format!("{} categories (3-5)", j.categories.len()));
     }
     let (mut total, mut solved) = (0, 0);
     for (c, col) in j.categories.iter().enumerate() {
-        if col.clues.len() != JEOPARDY_VALUES.len() {
+        if !(3..=JEOPARDY_VALUES.len()).contains(&col.clues.len()) || col.clues.len() != j.categories[0].clues.len() {
             return Some(format!("category {c} has {} clues", col.clues.len()));
         }
         for (r, sq) in col.clues.iter().enumerate() {
@@ -2731,7 +2731,8 @@ fn jeopardy_reveal_error(j: &JeopardyPublicState, rd: Option<&RevealData>, repla
 }
 
 /// Strict allowlists for every `jeopardy` object a room-visible frame carries.
-const JEOPARDY_KEYS: [&str; 15] = [
+const JEOPARDY_KEYS: [&str; 16] = [
+    "nominatorName",
     "phase", "categories", "pickingTeam", "pickingSeatId", "active", "faceoffGoldSeatId", "faceoffCoralSeatId", "buzzedSeatId", "buzzedTeam", "triedTeams", "revealedAnswer", "lastResult", "cluesLeft", "teams", "teamScores",
 ];
 const JEOPARDY_NESTED: [&str; 6] = ["categories", "active", "triedTeams", "lastResult", "teams", "teamScores"];
@@ -2792,6 +2793,9 @@ pub fn jeopardy_leak(frame: &Value, secret: &[String]) -> Option<String> {
             .or_else(|| j.get("lastResult").and_then(|x| strict_keys(x, &format!("{at}/lastResult"), &["winnerTeam", "seatId", "value"], &[])));
         if let Some(e) = shape {
             return Some(format!("Jeopardy board: {e}"));
+        }
+        if j.get("nominatorName").is_some() && j["phase"] != "revealed" {
+            return Some(format!("nominator exposed in phase {}", j["phase"]));
         }
         if j.get("revealedAnswer").is_some() && j["phase"] != "revealed" {
             return Some(format!("`{at}/revealedAnswer` is public in phase {}", j["phase"]));
@@ -4366,7 +4370,7 @@ pub fn sequence(i: usize, len: usize) -> Vec<SOp> {
         // Four long pre-show answers need two pages. Vote a second into the
         // ballot so a deadline measured from the final vote would be late.
         _ if wall_deck(i) => vec![
-            SOp::Jump(ShowPhase::Act3HotSeat), SOp::JumpRound(WALL_ROUND.load(Ordering::Relaxed)),
+            SOp::Jump(ShowPhase::Act2FreezeFrame), SOp::JumpRound(WALL_ROUND.load(Ordering::Relaxed)),
             SOp::Tick(1_000), SOp::SentenceSelfVote(0), SOp::SentenceVote(0), SOp::SentenceVote(1),
             SOp::Tick(12_999), SOp::Tick(1),
         ],
@@ -4423,6 +4427,16 @@ fn new_world(base: &Baseline) -> World {
     let mut store = w.state.store.try_lock().expect("a fresh world's store is free");
     store.feud = bank;
     store.feud_boards = pitched_board(&w.fx(Who::A).id);
+    // Exercise the same number of boards and starters through explicit GM fixtures.
+    let spice = store.settings.spice;
+    store.feud_boards.boards.extend(rewind_rumble_server::feud_boards::builtin_boards().into_iter()
+        .filter(|b| b.spice == Some(spice)).map(|mut b| { b.source = FeudBoardSource::Gm; b.id.push_str("-gm"); b }));
+    store.sentence_starters.starters = rewind_rumble_server::sentence_starters::builtin_starters().into_iter()
+        .filter(|s| s.spice == Some(spice)).map(|mut s| {
+            s.source = rewind_rumble_server::sentence_starters::StarterSource::Gm;
+            s.id.push_str("-gm");
+            s
+        }).collect();
     let _ = CLASSIC_QUESTIONS.set(store.survey_questions.clone());
     drop(store);
     w
@@ -4691,7 +4705,7 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
     {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let world = new_world(base);
-        let walls = rt.block_on(act3_layout(&wall_world(base)));
+        let walls = rt.block_on(quiz_layout(&wall_world(base), ShowPhase::Act2FreezeFrame));
         WALL_ROUND.store(walls.iter().position(|(k, _)| *k == RoundKind::OpenWall).expect("open wall"), Ordering::SeqCst);
         let layout = rt.block_on(act3_layout(&world));
         JEOPARDY_ROUND.store(layout.iter().position(|(k, _)| *k == RoundKind::PersonalJeopardy).unwrap_or(usize::MAX), Ordering::SeqCst);
@@ -5320,7 +5334,7 @@ async fn sentence_self_check(world: &World) -> Vec<String> {
     let phases = act3_phases(world).await;
     let in_order = phases.len() == kinds.len() && phases.iter().all(Option::is_some) && phases.windows(2).all(|w| w[0] <= w[1]);
     let count = |k: RoundKind| kinds.iter().filter(|x| **x == k).count();
-    // This fixture enables every built-in matching its spice plus Alice's approved pitch.
+    // Each spice example is submitted as a GM fixture alongside Alice's approved pitch.
     let spice = lobby::deck_source(&world.state).await.spice;
     let starters = rewind_rumble_server::sentence_starters::builtin_starters().iter().filter(|s| s.spice == Some(spice)).count();
     let boards = 1 + rewind_rumble_server::feud_boards::builtin_boards().iter().filter(|b| b.spice == Some(spice)).count();
@@ -5637,14 +5651,17 @@ async fn guess_control(world: &World) -> Result<(), String> {
             assigned_act: AssignedAct::HotSeat, status: SubmissionStatus::Approved, created_at: "x".into(),
         }];
     }
-    let layout = act3_layout(world).await;
+
     for (kind, title, op) in [
         (RoundKind::SpotTheMinority, "Best line?", SOp::AnswerRight(0)),
         (RoundKind::WhoWroteThat, "Dinner", SOp::AnswerText(0)),
     ] {
+        let write = kind == RoundKind::WhoWroteThat;
+        let phase = if write { ShowPhase::Act3HotSeat } else { ShowPhase::Act2FreezeFrame };
+        let layout = quiz_layout(world, phase).await;
         let at = layout.iter().position(|(k, t)| *k == kind && t == title).ok_or_else(|| format!("D-36: missing {kind:?}"))?;
         let mut r = fresh(world).await;
-        for step in [SOp::Jump(ShowPhase::Act3HotSeat), SOp::JumpRound(at), op] {
+        for step in [SOp::Jump(phase), SOp::JumpRound(at), op] {
             exec(state, &mut r, step).await;
         }
         let s = lobby::snapshot(state).await.show_state;
@@ -5652,7 +5669,7 @@ async fn guess_control(world: &World) -> Result<(), String> {
         let p = s.view.quiz().and_then(|q| q.prompt.as_ref()).ok_or("D-36: no open prompt")?;
         let write = kind == RoundKind::WhoWroteThat;
         if p.kind != kind || p.allow_text != write || p.choices.len() != if write { 0 } else { 4 }
-            || !cues.sitting_out.is_empty() || cues.live_answers.len() != 1 || s.view.step() != ShowStep::Vote
+            || !cues.sitting_out.is_empty() || cues.live_answers.len() != 1 || s.view.step() != if write { ShowStep::Vote } else { ShowStep::Frozen }
         {
             return Err(format!("D-36: expected an accepted {kind:?} guess from Alice"));
         }
@@ -5674,7 +5691,7 @@ async fn guess_control(world: &World) -> Result<(), String> {
         }
         exec(state, &mut r, SOp::Reveal).await;
         let shown = json!(lobby::snapshot(state).await.show_state);
-        if shown["step"] != "reveal" || (write && shown["revealData"]["note"] != "Said by Zephyr") {
+        if shown["step"] != if write { "reveal" } else { "unfrozen_reveal" } || (write && shown["revealData"]["note"] != "Said by Zephyr") {
             return Err(format!("D-36: missing {kind:?} reveal"));
         }
     }
@@ -5720,9 +5737,13 @@ async fn survey_lineup_control(world: &World) -> bool {
 
 /// The explorer's Hot Seat deck, round by round (via `show-jump-round`).
 async fn act3_layout(world: &World) -> Vec<(RoundKind, String)> {
+    quiz_layout(world, ShowPhase::Act3HotSeat).await
+}
+
+async fn quiz_layout(world: &World, phase: ShowPhase) -> Vec<(RoundKind, String)> {
     let state = &world.state;
     let mut r = fresh(world).await;
-    exec(state, &mut r, SOp::Jump(ShowPhase::Act3HotSeat)).await;
+    exec(state, &mut r, SOp::Jump(phase)).await;
     let total = lobby::snapshot(state).await.show_state.view.quiz().map_or(0, |q| q.total_rounds);
     let mut out = Vec::new();
     for i in 0..total {
@@ -5770,7 +5791,17 @@ async fn jeopardy_self_check(world: &World) -> Vec<String> {
         .chain([SOp::JeopardyPickOpen, SOp::BuzzRep(false), SOp::JeopardyJudge(true), SOp::JeopardyBack, SOp::Next])
         .collect();
     let mut seen: Vec<(SOp, ShowStateSnapshot, ShowStateSnapshot)> = Vec::new();
-    for op in walk {
+    for (i, op) in walk.iter().copied().enumerate() {
+        // Swap needs two eligible Gold reps. A shuffled clue about Alice
+        // excludes her, so select a subject-free square for this control.
+        let op = if matches!(walk.get(i + 1), Some(SOp::BuzzRepStale)) {
+            let board = lobby::host_cues(state).await.jeopardy_board.unwrap();
+            let square = board.categories.iter().enumerate().find_map(|(c, col)| {
+                col.clues.iter().position(|q| !q.solved && q.subject_seat_id.is_none()).map(|r| SOp::JeopardyPick(c, r))
+            });
+            let Some(pick) = square else { return vec!["SH16 control: no eligible square for Swap Rep".into()] };
+            pick
+        } else { op };
         let before = before_op(state, &r, op).await;
         exec(state, &mut r, op).await;
         for (p, d) in check(state, &mut r, op, &before).await {
@@ -5847,6 +5878,7 @@ async fn jeopardy_self_check(world: &World) -> Vec<String> {
     let leaks = [
         ("an `answer` on the open clue", tamper(&|x| x["jeopardy"]["active"]["answer"] = json!(key.clone()))),
         ("the clue's subjectSeatId", tamper(&|x| x["jeopardy"]["active"]["subjectSeatId"] = json!(r.a.clone()))),
+        ("nominator before the clue is over", tamper(&|x| x["jeopardy"]["nominatorName"] = json!("Secret"))),
         ("revealedAnswer before the clue is over", tamper(&|x| x["jeopardy"]["revealedAnswer"] = json!(key.clone()))),
         ("the open clue's answer in its text", tamper(&|x| x["jeopardy"]["active"]["clue"] = json!(key.clone()))),
         ("an unknown key on a square", tamper(&|x| x["jeopardy"]["categories"][0]["clues"][1]["k"] = json!("x"))),
@@ -6243,7 +6275,7 @@ fn playback_control() -> Result<(), String> {
     use rewind_rumble_server::show::{AnswerInput, DeckSource, SeatRef, ShowCtx, ShowEngine, ShowError, ShowGmCommand};
     let seats = ["a", "b"].map(|id| SeatRef { id: id.into(), name: format!("Player {id}") });
     let ctx = ShowCtx { seats: &seats, now_ms: 1000, timers: TimerConfig::default() };
-    let src = DeckSource {
+    let mut src = DeckSource {
         members: seats.iter().map(|s| (s.id.clone(), s.name.clone())).collect(),
         media: vec![SubmissionItem {
             id: "photo".into(), member_id: "a".into(), member_name: "Player a".into(), kind: MediaKind::Photo,
@@ -6258,6 +6290,12 @@ fn playback_control() -> Result<(), String> {
         }).collect(),
         ..Default::default()
     };
+    d38_control(src.clone())?;
+    // With a clip, Freeze Frame and the Act 4 wall both still play.
+    src.media.push(SubmissionItem {
+        id: "clip".into(), kind: MediaKind::Video, assigned_act: AssignedAct::FreezeFrame,
+        freeze_at_sec: Some(1.0), ..src.media[0].clone()
+    });
     let mut e = ShowEngine::default();
     let gm = |e: &mut ShowEngine, cmd| e.gm(&cmd, Some(&src), &ctx).map_err(|err| format!("{err:?}"));
     let next = |e: &mut ShowEngine| gm(e, ShowGmCommand::ShowNext { expect_version: None });
@@ -6312,6 +6350,67 @@ fn playback_control() -> Result<(), String> {
             if let Some(err) = sentence_reveal_error(&board, sentence_of(&shown).ok_or("missing authors")?, rd, replay) {
                 return Err(err);
             }
+        }
+    }
+    Ok(())
+}
+
+fn d38_control(mut src: rewind_rumble_server::show::DeckSource) -> Result<(), String> {
+    use rewind_rumble_server::show::{SeatRef, ShowCtx, ShowEngine, ShowGmCommand};
+    let seats = ["a", "b"].map(|id| SeatRef { id: id.into(), name: format!("Player {id}") });
+    let ctx = ShowCtx { seats: &seats, now_ms: 1000, timers: TimerConfig::default() };
+    let mut e = ShowEngine::default();
+    for i in 1..5 {
+        src.media.push(rewind_rumble_server::model::SubmissionItem {
+            id: format!("photo-{i}"), caption: format!("secret caption {i}"), ..src.media[0].clone()
+        });
+    }
+    src.jeopardy = Some(serde_json::from_value(json!({"categories": vec![json!({
+        "title": "Who?", "clues": vec![json!({"clue": "Test", "answer": "Secret response", "nominatorName": "Anonymous author"}); 4]
+    }); 4]})).unwrap());
+    let gm = |e: &mut ShowEngine, cmd| e.gm(&cmd, Some(&src), &ctx).map_err(|err| format!("{err:?}"));
+    let next = |e: &mut ShowEngine| gm(e, ShowGmCommand::ShowNext { expect_version: None });
+    gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act1Receipts })?;
+    for kind in [RoundKind::CaptionThis, RoundKind::FakeCaption] {
+        let at = e.host_cues().rounds.iter().position(|r| r.kind == kind).ok_or("missing caption round")?;
+        gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: at, expect_version: None })?;
+        let writing = e.public_snapshot();
+        if json!(writing).to_string().contains("secret caption") { return Err("caption visible while writing".into()); }
+        let rid = round_of(&writing).ok_or("missing caption id")?;
+        for seat in &seats {
+            e.sentence_submit(seat, &rid, &seat.name, &ctx).map_err(|err| format!("{err:?}"))?;
+        }
+        next(&mut e)?;
+        let frame = json!(e.public_snapshot());
+        let ballot = frame["sentence"]["entries"].as_array().ok_or("no caption ballot")?;
+        if ballot.len() != 2 + usize::from(kind == RoundKind::FakeCaption)
+            || ballot.iter().any(|x| strict_keys(x, "caption", &["id", "number", "text"], &[]).is_some())
+            || has_key(&frame, "truthId") || has_key(&frame, "truthEntryId")
+            || frame.to_string().matches("secret caption").count() != usize::from(kind == RoundKind::FakeCaption) {
+            return Err(format!("anonymous caption ballot violated: {frame}"));
+        }
+        next(&mut e)?;
+    }
+    gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act2FreezeFrame })?;
+    next(&mut e)?;
+    if !e.public_snapshot().view.quiz().is_some_and(|q| q.survey_mode && q.prompt.as_ref().is_some_and(|p| p.kind == RoundKind::OpenWall)) {
+        return Err("missing Act 2 wall".into());
+    }
+    gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat })?;
+    let rounds = e.host_cues().rounds;
+    if rounds.iter().any(|r| r.kind == RoundKind::OpenWall) { return Err("duplicate wall".into()); }
+    let at = rounds.iter().position(|r| r.kind == RoundKind::PersonalJeopardy).ok_or("missing grid")?;
+    gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: at, expect_version: None })?;
+    for col in 0..4 {
+        for row in 0..4 {
+            gm(&mut e, ShowGmCommand::ShowJeopardyPick { category: col, row, expect_version: None })?;
+            let open = json!(e.public_snapshot());
+            if let Some(err) = jeopardy_leak(&open, &["Secret response".into(), "Anonymous author".into()]) { return Err(err); }
+            if open["jeopardy"]["active"]["value"] != JEOPARDY_VALUES[row] { return Err("wrong row value".into()); }
+            gm(&mut e, ShowGmCommand::ShowJeopardySkip { expect_version: None })?;
+            let reveal = json!(e.public_snapshot());
+            if reveal["jeopardy"]["nominatorName"] != "Anonymous author" { return Err("missing reveal author".into()); }
+            gm(&mut e, ShowGmCommand::ShowJeopardyBack { expect_version: None })?;
         }
     }
     Ok(())

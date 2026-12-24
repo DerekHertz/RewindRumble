@@ -89,7 +89,7 @@ function swatch(index: number): CSSProperties {
   return { "--hs-c": `var(--rr-${id}-500)`, "--hs-c-lip": `var(--rr-${id}-600)` } as CSSProperties;
 }
 
-export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSeatTvProps) {
+export function HotSeatTvStage({ show, snapshot, membersById, reactions, survey }: HotSeatTvProps & { survey?: boolean }) {
   const members = memberIndex(snapshot, membersById, show.step === "reveal" ? show.revealData : undefined);
   const kind = show.step === "intro" ? undefined : show.prompt.kind;
   const roomy = show.step === "vote" ? roomyVoteScale(show.prompt) : null;
@@ -104,33 +104,33 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions }: HotSe
       data-jeopardy-phase={show.step !== "intro" ? show.jeopardy?.phase : undefined}
       data-roomy={roomy !== null ? "true" : undefined}
       style={roomy !== null ? ({ "--hs-fit": roomy.fit, "--hs-tv-fit": roomy.tv } as CSSProperties) : undefined}
-      aria-label={ACT_TITLE}
+      aria-label={survey ? "Act 2 · Unhinged Survey" : ACT_TITLE}
       aria-live="polite"
     >
       {show.step === "intro" ? (
         <IntroCard totalRounds={show.totalRounds} />
       ) : show.sentence ? (
         <>
-          <Marquee prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <Marquee surveyAct={survey} prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
           <SentenceStage kind={show.prompt.kind} title={show.prompt.title} sentence={show.sentence} snapshot={snapshot} members={members} />
           {show.step === "reveal" ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
         </>
       ) : show.jeopardy ? (
         <>
-          <Marquee prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <Marquee surveyAct={survey} prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
           <JeopardyStage jeopardy={show.jeopardy} members={members} note={show.step === "reveal" ? show.revealData.note : undefined} />
           {show.step === "reveal" ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
         </>
       ) : show.feud ? (
         <>
-          <Marquee prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <Marquee surveyAct={survey} prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
           <h2 className="rr-hs-question">{show.prompt.title}</h2>
           <FeudStage feud={show.feud} members={members} />
           {show.step === "reveal" ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
         </>
       ) : (
         <>
-          <Marquee prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
+          <Marquee surveyAct={survey} prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
           <h2 className="rr-hs-question">{show.prompt.title}</h2>
           {show.prompt.body ? <p className="rr-hs-body">{show.prompt.body}</p> : null}
           {show.prompt.kind === "who_wrote_that" && show.prompt.quote ? (
@@ -189,14 +189,14 @@ function IntroCard({ totalRounds }: { totalRounds: number }) {
   );
 }
 
-function Marquee({ prompt, roundIndex, totalRounds }: { prompt: ShowPrompt; roundIndex: number; totalRounds: number }) {
+function Marquee({ surveyAct, prompt, roundIndex, totalRounds }: { surveyAct?: boolean; prompt: ShowPrompt; roundIndex: number; totalRounds: number }) {
   // DER-79: the "how it works" pill rides the marquee row (no extra height, so every 720p/1080p fit holds) and
   // ellipsizes when the row runs out of width. DER-109: a survey-results round says so there.
   const tip = prompt.kind === "who_wrote_that" && prompt.allowText && !prompt.choices.length ? "Guess the name" : howItWorksFor(prompt);
   const survey = prompt.surveyRespondents !== undefined;
   return (
     <header className="rr-hs-marquee" data-survey={survey ? "true" : undefined}>
-      <span className="rr-hs-sign">Hot Seat</span>
+      <span className="rr-hs-sign">{surveyAct ? "Survey" : "Hot Seat"}</span>
       <span className="rr-hs-kind">{kindLabel(prompt.kind)}</span>
       {tip ? (
         <span className="rr-hs-how" data-testid="hotseat-how" title={tip}>
@@ -340,11 +340,17 @@ function RevealBoard({ show, members }: { show: HotSeatRevealShow; members: Reco
     );
   }
   if (prompt.kind === "who_wrote_that" || prompt.kind === "survey_says") {
+    const by = revealData.note?.startsWith("Nominated: ") ? revealData.note.split(" — by ")[1] : undefined;
+    const nominator = by && Object.values(members).find((m) => m.name === by);
     return (
       <div className="rr-hs-reveal" data-testid="hotseat-reveal">
+        {by && <p className="rr-act-note">
+          {nominator && <Avatar member={nominator} fallbackName={by} index={0} size={32} />}
+          {revealData.note}
+        </p>}
         {prompt.allowText && !prompt.choices.length ? (
           <>
-            <p className="rr-act-note">{revealData.note}</p>
+            {!by && <p className="rr-act-note">{revealData.note}</p>}
             <TextAnswers reveal={revealData} />
           </>
         ) : prompt.kind === "who_wrote_that" ? (
@@ -1004,7 +1010,9 @@ export function SentenceStage({
 }) {
   const { done, total } = sentenceProgress(sentence, snapshot);
   const writing = sentence.stage === "writing";
-  const tip = kind === "freeze_frame"
+  const tip = kind === "fake_caption" ? writing ? "Write a convincing fake!" : "Find the real caption!"
+    : kind === "caption_this" ? writing ? "Write a funny caption!" : "Vote for the funniest caption!"
+    : kind === "freeze_frame"
     ? writing ? "✍️ Write what happens next on your phone!" : "Vote for your favorite prediction!"
     : kind === "open_wall" ? "Vote for the funniest answer — no self-voting!"
     : writing ? "✍️ Type your funniest ending on your phone!" : "🗳️ Vote for the funniest ending on your phone!";
@@ -1035,7 +1043,7 @@ export function SentenceStage({
   return (
     <div className="rr-hs-fs" data-testid="hotseat-sentence" data-stage={sentence.stage}>
       <h2 className={`rr-hs-question rr-hs-fs-starter${sentence.stage === "writing" ? " is-big" : ""}`} data-testid="hotseat-sentence-starter">
-        {title}
+        {kind === "fake_caption" && !writing ? revealed ? "The real caption" : "Find the real caption!" : title}
       </h2>
       {sentence.starterBy ? (
         <p className="rr-hs-fs-by" data-testid="hotseat-sentence-by">
@@ -1053,13 +1061,15 @@ export function SentenceStage({
           {entries.map((e, i) => (
             <li
               key={e.id}
-              className={`rr-hs-fs-entry${e.crowned ? " is-crowned" : ""}`}
+              className={`rr-hs-fs-entry${e.realCaption || e.crowned ? " is-crowned" : ""}`}
               style={swatch(e.number - 1)}
               data-entry-id={e.id}
               data-crowned={e.crowned ? "true" : undefined}
             >
               <b className="rr-hs-fs-num">{e.crowned ? "👑" : e.number}</b>
               <span className="rr-hs-fs-text">{e.text}</span>
+              {revealed && e.realCaption && <strong>✓ Real caption</strong>}
+              {revealed && e.voterNames?.length ? <small>{e.realCaption ? "Spotted by" : "Fooled"} {e.voterNames.join(", ")}</small> : null}
               {revealed && e.seatId ? (
                 <span className="rr-hs-fs-author" data-testid="hotseat-sentence-author">
                   <Avatar member={members[e.seatId]} fallbackName={e.name ?? memberName(members, e.seatId)} index={i} size={28} />
@@ -1079,7 +1089,7 @@ export function SentenceStage({
             <span key={i} className={`rr-hs-fs-dot${i === at ? " is-on" : ""}`} aria-hidden="true" />
           ))}
           <span>
-            {kind === "open_wall" ? "Answers" : kind === "freeze_frame" ? "Predictions" : "Endings"} {at * size + 1}–{at * size + entries.length} of {all.length}
+            {kind === "open_wall" ? "Answers" : kind === "freeze_frame" ? "Predictions" : kind === "fake_caption" || kind === "caption_this" ? "Captions" : "Endings"} {at * size + 1}–{at * size + entries.length} of {all.length}
           </span>
         </p>
       ) : null}
@@ -1253,6 +1263,7 @@ function JeopardyClueCard({ jeopardy, members }: { jeopardy: JeopardyPublicState
           </span>
           <span className={`rr-hs-jp-answer-text${jeopardyAnswerCompact(jeopardy.revealedAnswer ?? "") ? " is-compact" : ""}`}>
             {jeopardy.revealedAnswer}
+            {jeopardy.nominatorName && <small> · nominated by {jeopardy.nominatorName}</small>}
           </span>
         </p>
       ) : (

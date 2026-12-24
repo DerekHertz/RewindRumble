@@ -28,6 +28,7 @@ import {
   jeopardyOf,
   paceButtons,
   phaseTitle,
+  liveTitle,
   RepSwap,
   roundProgress,
   SOUND_PADS,
@@ -143,7 +144,7 @@ export function actJumpChips(show: ShowStateSnapshot): { phase: HostJumpPhase; l
   return ACT_JUMPS.map(({ phase, label }) => ({
     phase,
     label,
-    title: phaseTitle(phase),
+    title: show.phase === phase ? liveTitle(show) : phaseTitle(phase),
     current: show.phase === phase,
     key: `act:${phase}@${show.version}`,
     msg: { type: "show-jump-act", phase, expectVersion: show.version },
@@ -519,7 +520,7 @@ export function HostBarView({ show, room, online, send, sendRoom, sendAct, notic
     panel = (
       <div className="rr-hostbar-panel" id="rr-hostbar-panel" data-testid="host-bar-panel">
         <p className="rr-hostbar-head">
-          <strong>🎤 {phaseTitle(show.phase)}</strong>
+          <strong>🎤 {liveTitle(show)}</strong>
           {progress ? <span>{progress}</span> : null}
         </p>
         {roomPause || auto ? (

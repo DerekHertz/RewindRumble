@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { Proof, checkSceneGpu, gmUrl, guardGpu, http, isHeaded, launchChromium, overview, readDataJson, submitUrl, until, walk, watchGpuContext } from "../lib.mjs";
-import { act3PhaseProblem, act3StripItems, checkAct3Lineup, isRep, paceTap, resetRoom } from "./show.mjs";
+import { addHostRounds, act3PhaseProblem, act3StripItems, checkAct3Lineup, isRep, paceTap, resetRoom } from "./show.mjs";
 
 const PHONE = { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 };
 const GUESSER = { id: "cousin-sam", name: "Sam", mode: "Full" };
@@ -432,6 +432,7 @@ export default async function feud(s) {
       await shot(studio, "forms-imported");
     });
     await proof.step("Act 4 deck (PR #161): the default deck keeps its classics and Finish the Sentence starters next to the imports", async () => {
+      await addHostRounds(s, proof);
       // Nothing is trimmed or benched. Every import must still play (checked on the strip below).
       const classics = readDataJson(s, "survey-questions.json") ?? [];
       const listed = (await http(gmUrl(s, "/api/gm/sentence-starters"))).json?.starters ?? [];
@@ -719,13 +720,21 @@ export default async function feud(s) {
       const boardTitles = titles(deckQs.filter(board));
       const walls = titles(deckQs.filter((q) => q.kind === "open" && writers(q).size >= 2));
       const scenarioPrompts = new Set(titles(deckQs.filter((q) => q.kind === "scenario" && writers(q).size)));
+      const acts = (await http(gmUrl(s, "/api/gm/lineup"))).json.acts;
+      const survey = acts.find((a) => a.title === "Act 2 · Unhinged Survey");
+      const moved = (q) => survey && q.kind === "wyr" && votes(q).some((a) => a.selectedChoice != null);
+      if (survey) {
+        const expected = [...titles(deckQs.filter(moved)), ...walls];
+        proof.check("Act 2 has every pre-answered WYR and wall, once and in order",
+          JSON.stringify(survey.rounds.map((r) => r.title)) === JSON.stringify(expected), { survey, expected });
+      }
       const expectedClassics = titles([
-        ...deckQs.filter((q) => q.kind === "wyr" || (q.kind === "scenario" && !writers(q).size && votes(q).some((a) => a.selectedChoice != null))),
+        ...deckQs.filter((q) => (q.kind === "wyr" && !moved(q)) || (q.kind === "scenario" && !writers(q).size && votes(q).some((a) => a.selectedChoice != null))),
         ...deckQs.filter((q) => q.kind === "most-likely" && !board(q)),
       ]);
       const byKind = (kind) => chipList.filter((c) => c.kind === kind).map((c) => c.title);
       proof.check("GM: all answered walls, scenario write-ins and Most Likely boards play in draft order",
-        JSON.stringify(byKind("open_wall")) === JSON.stringify(walls) &&
+        JSON.stringify(byKind("open_wall")) === JSON.stringify(survey ? [] : walls) &&
           JSON.stringify(byKind("family_feud").filter((title) => boardTitles.includes(title))) === JSON.stringify(boardTitles) &&
           JSON.stringify(byKind("who_wrote_that").filter((title) => scenarioPrompts.has(title))) === JSON.stringify([...scenarioPrompts]),
         { walls, boardTitles, written: [...scenarioPrompts] });
@@ -792,12 +801,12 @@ export default async function feud(s) {
       await shot(phones[OTHER.id], "phone-wwt-reveal-simple");
     });
 
-    await proof.step("Act 4 · Family Feud (DER-76): a built-in board, faceoff buzzer, host flips, three strikes, a missed steal, the control team banks it", async () => {
-      // A built-in board: its title is not a pregame-survey question (those are the Most Likely To boards).
+    await proof.step("Act 4 · Family Feud (DER-76): a custom board, faceoff buzzer, host flips, three strikes, a missed steal, the control team banks it", async () => {
+      // A custom board: its title is not a pregame-survey question (those are the Most Likely To boards).
       const surveyPrompts = new Set((readDataJson(s, "survey-questions.json") ?? []).map((q) => q.prompt.trim()));
       const sh = await openRound("family_feud", { buzzer: true, title: (t) => !surveyPrompts.has(t), match: (x) => x.feud?.source !== "most_likely" });
       const feud0 = sh.feud;
-      proof.check("server: a built-in Family Feud board is open on its strip chip, with no choices and a faceoff", act3Order[sh.roundIndex] === "family_feud" && (sh.prompt.choices ?? []).length === 0 && feud0?.stage === "faceoff" && feud0.tiles.length >= 3, { roundIndex: sh.roundIndex, stage: feud0?.stage, tiles: feud0?.tiles?.length });
+      proof.check("server: a custom Family Feud board is open on its strip chip, with no choices and a faceoff", act3Order[sh.roundIndex] === "family_feud" && (sh.prompt.choices ?? []).length === 0 && feud0?.stage === "faceoff" && feud0.tiles.length >= 3, { roundIndex: sh.roundIndex, stage: feud0?.stage, tiles: feud0?.tiles?.length });
       proof.check("public room state: no unflipped tile carries its answer or points", feudBoardLeaks((await showOf()).feud).length === 0, feudBoardLeaks((await showOf()).feud));
       const [mine, theirs] = [feudTeamOf(feud0, GUESSER.id), feudTeamOf(feud0, OTHER.id)];
       proof.check("server: the two phones split into Gold and Coral by join order", !!mine && !!theirs && mine !== theirs, feud0.teams);

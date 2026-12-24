@@ -743,3 +743,10 @@
     transition-duration: 1ms !important;
   }
 }
+
+.fin-card[data-credits] { overflow-y: auto; pointer-events: auto; }
+.fin-card[data-credits] > * { flex-shrink: 0; }
+.fin-credits section { padding: .6em .85em; border-radius: 12px; background: var(--fin-gold-soft); }
+.fin-credits section + section { margin-top: .6em; }
+.fin-credits h3 { margin: 0; color: var(--fin-ribbon); }
+.fin-credits p { margin: .4em 0; white-space: pre-wrap; overflow-wrap: anywhere; }

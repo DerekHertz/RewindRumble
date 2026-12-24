@@ -100,10 +100,10 @@ const cueOf = (view: JeopardyPublicState, roundId = JEOPARDY_PROMPT.roundId) => 
 // ---------------------------------------------------------------------------
 
 describe("DER-77 Act 3 intro", () => {
-  it("DER-78: the How to Play steps cover the survey picks, Family Feud and Personal Jeopardy (no Wild Scenarios)", () => {
+  it("DER-78: the How to Play steps cover the lightning round, Family Feud and Personal Jeopardy (no Wild Scenarios)", () => {
     const html = tv(introShow);
     const steps = html.match(/<ol class="rr-howto-steps"[\s\S]*?<\/ol>/)?.[0] ?? "";
-    expect(steps).toContain("Survey &amp; Finish the Sentence");
+    expect(steps).toContain("Lightning round");
     expect(steps).toContain("Family Feud (Teams!)");
     expect(steps).toContain("Personal Jeopardy");
     expect(steps).toContain("avoid 3 strikes!");

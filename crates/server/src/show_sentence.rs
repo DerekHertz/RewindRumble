@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    clean_text, mix, points, shuffled, AnswerKey, Outcome, QuizAct, QuizStage, RevealData, RoundState, RoundStep, Run, Scored, SeatRef, ShowCtx,
+    clean_text, mix, points, shuffled, AnswerKey, Outcome, QuizStage, RevealData, RoundState, RoundStep, Run, Scored, SeatRef, ShowCtx,
     ShowEngine, ShowError, Stage, TextAnswer,
 };
 
@@ -78,6 +78,9 @@ pub(super) struct SentencePlay {
     entries: BTreeMap<String, String>,
     /// The ballot, in display order: `(entry id, author seat)`. Dealt when voting opens.
     ballot: Vec<(String, String)>,
+    // A real caption is never a seat or a player submission.
+    truth: Option<String>,
+    truth_id: Option<String>,
     /// voter seat -> entry id.
     votes: BTreeMap<String, String>,
     /// Every seat connected this round while no beat was armed.
@@ -101,9 +104,21 @@ impl SentencePlay {
         play
     }
 
+    pub(super) fn with_truth(truth: Option<String>) -> Self {
+        Self { truth, ..Self::default() }
+    }
+
+    fn text(&self, id: &str, seat: &str) -> Option<&String> {
+        if self.truth_id.as_deref() == Some(id) { self.truth.as_ref() } else { self.entries.get(seat) }
+    }
+
     fn start_vote(&mut self, seed: u64) {
-        let seats = shuffled(self.entries.keys().cloned().collect(), seed);
-        self.ballot = seats.into_iter().enumerate().map(|(i, s)| (format!("e{i}"), s)).collect();
+        let seats = shuffled(self.entries.keys().cloned().map(Some).chain(self.truth.as_ref().map(|_| None)).collect(), seed);
+        self.ballot = seats.into_iter().enumerate().map(|(i, s)| {
+            let id = format!("e{i}");
+            if s.is_none() { self.truth_id = Some(id.clone()); }
+            (id, s.unwrap_or_default())
+        }).collect();
         self.stage = SentenceStage::Voting;
     }
 
@@ -153,7 +168,7 @@ impl SentencePlay {
     }
     /// The earliest the voting beat may end: once the TV showed every ballot page.
     fn pages_shown_at(&self) -> Option<i64> {
-        let pages = tv_pages(self.ballot.iter().filter_map(|(_, s)| self.entries.get(s).map(String::as_str)));
+        let pages = tv_pages(self.ballot.iter().filter_map(|(id, s)| self.text(id, s).map(String::as_str)));
         let since = self.voting_since.filter(|_| self.stage == SentenceStage::Voting && pages > 1)?;
         Some(since.saturating_add(i64::try_from(pages).unwrap_or(i64::MAX).saturating_mul(SENTENCE_PAGE_MS)))
     }
@@ -175,6 +190,10 @@ pub struct SentenceEntryView {
     pub votes: Option<u32>,
     #[serde(default, skip_serializing_if = "super::is_false")]
     pub crowned: bool,
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub real_caption: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub voter_names: Vec<String>,
 }
 
 /// The open Finish the Sentence round as every TV and phone sees it.
@@ -234,13 +253,13 @@ impl Run {
     }
 
     pub(super) fn sentence_open(&self) -> bool {
-        matches!(&self.stage, Stage::Quiz(QuizAct::HotSeat | QuizAct::Freeze, QuizStage::Round(rs)) if rs.is_open() && rs.sentence.is_some())
+        matches!(&self.stage, Stage::Quiz(_, QuizStage::Round(rs)) if rs.is_open() && rs.sentence.is_some())
     }
 
     /// When the all-in beat ends (an open round everyone is in on).
     pub(super) fn sentence_due_at(&self) -> Option<i64> {
         match &self.stage {
-            Stage::Quiz(QuizAct::HotSeat | QuizAct::Freeze, QuizStage::Round(rs)) if rs.is_open() => rs.sentence.as_ref().and_then(|p| p.due_at),
+            Stage::Quiz(_, QuizStage::Round(rs)) if rs.is_open() => rs.sentence.as_ref().and_then(|p| p.due_at),
             _ => None,
         }
     }
@@ -250,7 +269,7 @@ impl Run {
     /// the beat runs on whoever is connected. Otherwise the beat arms once
     /// every connected seat that can act is in. `true` if the public round moved.
     pub(super) fn sentence_settle(&mut self, ctx: &ShowCtx) -> bool {
-        let Stage::Quiz(QuizAct::HotSeat | QuizAct::Freeze, QuizStage::Round(rs)) = &mut self.stage else { return false };
+        let Stage::Quiz(_, QuizStage::Round(rs)) = &mut self.stage else { return false };
         let Some(p) = rs.sentence.as_mut() else { return false };
         if !rs.step.eq(&RoundStep::Open) {
             return false;
@@ -285,10 +304,11 @@ impl Run {
         let Some(p) = rs.sentence.as_mut() else { return };
         p.due_at = None;
         match p.stage {
-            SentenceStage::Writing if p.entries.len() >= 2 => {
+            SentenceStage::Writing if p.entries.len() + usize::from(p.truth.is_some()) >= 2 => {
                 p.start_vote(mix(seed, &round_id));
             }
             SentenceStage::Writing | SentenceStage::Voting => {
+                if p.ballot.is_empty() && p.truth.is_some() { p.start_vote(mix(seed, &round_id)); }
                 if p.ballot.is_empty() {
                     p.ballot = p.entries.keys().enumerate().map(|(i, s)| (format!("e{i}"), s.clone())).collect();
                 }
@@ -311,6 +331,17 @@ impl Run {
         let mut crowned: Vec<String> = Vec::new();
         for (id, seat) in &p.ballot {
             let n = p.votes_for(id);
+            if let Some(truth) = &p.truth_id {
+                if id == truth {
+                    for (voter, _) in p.votes.iter().filter(|(_, pick)| *pick == truth) {
+                        *points_by.entry(voter.clone()).or_default() += points::CORRECT;
+                        crowned.push(voter.clone());
+                    }
+                } else if n > 0 {
+                    *points_by.entry(seat.clone()).or_default() += i64::from(n) * points::SENTENCE_VOTE;
+                }
+                continue;
+            }
             let mut pts = i64::from(n) * points::SENTENCE_VOTE;
             if top > 0 && n == top {
                 pts += points::SENTENCE_CROWN;
@@ -328,6 +359,7 @@ impl Run {
         };
         let Some(round) = self.deck.quiz_rounds(*act).get(index) else { return };
         let deck_id = round.id.clone();
+        let correct = if p.truth.is_some() { crowned.iter().cloned().collect() } else { BTreeSet::new() };
         let reveal = RevealData {
             actual_date: None,
             correct_choice_id: None,
@@ -354,7 +386,7 @@ impl Run {
             survey_split: None,
             opened_to_reveal: false,
         };
-        let scored = Scored { reveal: reveal.clone(), correct: BTreeSet::new(), majority: BTreeSet::new(), fastest: None, hot_seat_votes: BTreeMap::new() };
+        let scored = Scored { reveal: reveal.clone(), correct, majority: BTreeSet::new(), fastest: None, hot_seat_votes: BTreeMap::new() };
         let mut shown = reveal;
         if !self.award(&deck_id, &scored) {
             shown.points.clear();
@@ -375,16 +407,22 @@ impl Run {
                 .iter()
                 .enumerate()
                 .filter_map(|(i, (id, seat))| {
-                    let text = p.entries.get(seat)?.clone();
+                    let text = p.text(id, seat)?.clone();
+                    let real = p.truth_id.as_ref() == Some(id);
                     let votes = p.votes_for(id);
                     Some(SentenceEntryView {
                         id: id.clone(),
                         number: i + 1,
                         text,
-                        seat_id: revealed.then(|| seat.clone()),
-                        name: revealed.then(|| self.names.get(seat).cloned().unwrap_or_else(|| seat.clone())),
+                        seat_id: (revealed && !real).then(|| seat.clone()),
+                        name: (revealed && !real).then(|| self.names.get(seat).cloned().unwrap_or_else(|| seat.clone())),
                         votes: revealed.then_some(votes),
-                        crowned: revealed && top > 0 && votes == top,
+                        crowned: revealed && p.truth.is_none() && top > 0 && votes == top,
+                        real_caption: revealed && real,
+                        voter_names: if revealed && p.truth.is_some() {
+                            p.votes.iter().filter(|(_, pick)| *pick == id)
+                                .map(|(voter, _)| self.names.get(voter).unwrap_or(voter).clone()).collect()
+                        } else { vec![] },
                     })
                 })
                 .collect(),
@@ -412,7 +450,7 @@ impl Run {
             p.ballot
                 .iter()
                 .filter_map(|(id, s)| {
-                    let text = p.entries.get(s)?.clone();
+                    let text = p.text(id, s)?.clone();
                     Some(SentenceHostEntry { id: Some(id.clone()), seat_id: s.clone(), name: name(s), text, votes: p.votes_for(id) })
                 })
                 .collect()
@@ -422,8 +460,15 @@ impl Run {
 
     /// The GM's next step on the open round.
     pub(super) fn sentence_hint(p: &SentencePlay) -> String {
+        if p.truth.is_some() {
+            return match p.stage {
+                SentenceStage::Writing => format!("{} captions in. Next: mix in the real caption", p.entries.len()),
+                SentenceStage::Voting => format!("{} votes in. Next: reveal the real caption", p.votes.len()),
+                SentenceStage::Revealed => "Next: next round".into(),
+            };
+        }
         match p.stage {
-            SentenceStage::Writing if p.entries.len() < 2 => {
+            SentenceStage::Writing if p.entries.len() + usize::from(p.truth.is_some()) < 2 => {
                 format!("Waiting for endings ({} in). Next with fewer than 2 skips the vote", p.entries.len())
             }
             SentenceStage::Writing => format!("{} endings in. Next: start voting", p.entries.len()),
@@ -467,7 +512,7 @@ impl ShowEngine {
     /// `self_vote`); a later vote replaces it. Never bumps `version`.
     pub fn sentence_vote(&mut self, seat: &SeatRef, round_id: &str, entry_id: &str, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
-        let Stage::Quiz(QuizAct::HotSeat | QuizAct::Freeze, QuizStage::Round(rs)) = &mut run.stage else { return Err(ShowError::StaleRound) };
+        let Stage::Quiz(_, QuizStage::Round(rs)) = &mut run.stage else { return Err(ShowError::StaleRound) };
         if rs.round_id != round_id {
             return Err(ShowError::StaleRound);
         }
@@ -496,7 +541,7 @@ impl ShowEngine {
     /// entryId)` for each connected seat that wrote one), sent to that phone
     /// only so it can mark "Your entry".
     pub fn sentence_mine(&self, seats: &[SeatRef]) -> Vec<(String, String, String)> {
-        let Some(Run { stage: Stage::Quiz(QuizAct::HotSeat | QuizAct::Freeze, QuizStage::Round(rs)), .. }) = &self.run else { return vec![] };
+        let Some(Run { stage: Stage::Quiz(_, QuizStage::Round(rs)), .. }) = &self.run else { return vec![] };
         let Some(p) = rs.sentence.as_ref().filter(|p| p.stage == SentenceStage::Voting) else { return vec![] };
         seats.iter().filter_map(|s| p.entry_of(&s.id).map(|e| (s.id.clone(), rs.round_id.clone(), e.to_string()))).collect()
     }

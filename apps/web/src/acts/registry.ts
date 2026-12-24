@@ -4,7 +4,7 @@
  */
 import { createElement, type ReactElement } from "react";
 import type { RevealData, ShowPrompt, ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { ACT_TITLES, type ActModule, type ActPhase, type PlayActProps, type TvActProps } from "./types";
+import { SURVEY_TITLE, surveyMode, ACT_TITLES, type ActModule, type ActPhase, type PlayActProps, type TvActProps } from "./types";
 import { receiptsModule } from "./receipts";
 import { freezeFrameModule } from "./freezeFrame";
 import { hotSeatModule } from "./hotSeat";
@@ -36,6 +36,7 @@ function moduleFor(show: ActShow): ActModule<ActPhase> | undefined {
 }
 
 export function actTitle(show: ActShow): string {
+  if (surveyMode(show)) return SURVEY_TITLE;
   return moduleFor(show)?.title ?? ACT_TITLES[show.phase];
 }
 

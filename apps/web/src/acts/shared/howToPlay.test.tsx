@@ -20,7 +20,7 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
     steps: [
       ["Watch the TV", "A real 2026 photo, stat, or quote drops on screen."],
       // Answers are taps on the phone (stepping onto a rug never submits a pick).
-      ["Tap your answer", "Slide to a date or pick your answer before time runs out."],
+      ["Tap your answer", "Write a caption, spot the real one, or guess who sent the photo."],
       ["Score points", "Right answers win points and trigger live reveals."],
     ],
   },
@@ -42,9 +42,9 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
     ],
   },
   act3_hot_seat: {
-    title: "Act 4 — Hot Seat Showdown",
+    title: "Act 4 — Family Lore Showdown",
     steps: [
-      ["Survey & Finish the Sentence", "Bet on Read the Room picks & write your funniest sentence endings."],
+      ["Lightning round", "Guess who said it or who got nominated, then meet the nominator."],
       ["Family Feud (Teams!)", "Rotating 1-v-1 reps hit the BUZZER, shout answers, avoid 3 strikes!"],
       // The GM opens the clue (show-jeopardy-pick); only the team's rep can buzz.
       ["Personal Jeopardy", "Pick on your phone when called. Your rep buzzes in and answers!"],

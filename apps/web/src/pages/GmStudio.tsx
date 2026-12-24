@@ -9,6 +9,7 @@ import { BingoTab } from "../components/gm/BingoTab";
 import { ChatStatsPanel } from "../components/gm/ChatStatsPanel";
 import { FormsCsvWorkbench } from "../components/gm/FormsCsvWorkbench";
 import { createGmFeudApi } from "../components/gm/gmFeudApi";
+import { ShowPanel } from "../components/gm/ShowPanel";
 import { ModerationPanel } from "../components/gm/ModerationPanel";
 import { RosterPanel, type GmPanelProps } from "../components/gm/RosterPanel";
 import { createRoomCodeApi } from "../components/gm/JoinCodePanel";
@@ -17,7 +18,7 @@ import { SpiceToggle } from "../components/gm/SpiceToggle";
 import { SurveyPanel } from "../components/gm/SurveyPanel";
 import "./GmStudio.css";
 
-export type Tab = "roster" | "moderation" | "chat" | "survey" | "forms" | "bingo";
+export type Tab = "show" | "roster" | "moderation" | "chat" | "survey" | "forms" | "bingo";
 
 /** Tabs holding unsaved work (a moderated CSV, Bingo card drafts): hidden, never unmounted, once opened. */
 export const KEEP_MOUNTED: readonly Tab[] = ["forms", "bingo"];
@@ -300,6 +301,7 @@ function GmStudio() {
           [
             ["roster", "👪 Roster & Invites"],
             ["moderation", `🗂️ Moderation${pending ? ` (${pending})` : ""}`],
+            ["show", "🎬 Show Lineup"],
             ["chat", "📊 Chat Stats"],
             ["survey", "🔥 Survey"],
             ["forms", "📋 Google Forms"],
@@ -326,6 +328,7 @@ function GmStudio() {
         <RosterPanel {...panelProps} liveQuickTunnelUrl={rosterLiveQuickTunnelUrl(api.kind, roomCodeInfo)} />
       ) : null}
       {tab === "moderation" ? <ModerationPanel {...panelProps} /> : null}
+      {tab === "show" ? <ShowPanel {...panelProps} /> : null}
       {tab === "chat" ? <ChatStatsPanel {...panelProps} /> : null}
       {tab === "survey" ? <SurveyPanel {...panelProps} spice={spice} /> : null}
       <KeptTab id="forms" tab={tab} opened={opened}>

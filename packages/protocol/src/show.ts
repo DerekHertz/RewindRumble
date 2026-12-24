@@ -45,6 +45,8 @@ export type ReadTheRoomKind = "read_the_room" | "spot_the_minority";
 export type RoundKind =
   | "who_submitted"
   | "guess_caption"
+  | "caption_this"
+  | "fake_caption"
   | "funny_prompt"
   | "crowd_pick"
   | "photo_date"
@@ -242,6 +244,8 @@ export type SentenceStage = "writing" | "voting" | "revealed";
 
 /** One ending on the ballot. Who wrote it (and the votes) appear only once revealed. */
 export interface SentenceEntryView {
+  realCaption?: boolean;
+  voterNames?: string[];
   /** Opaque (`e0`, `e1`, …), dealt in a secret shuffle when voting opens. */
   id: string;
   /** 1-based ballot number. */
@@ -360,7 +364,7 @@ export interface FeudHostBoard {
 // ---------------------------------------------------------------------------
 
 /** Clue values by row. */
-export const JEOPARDY_VALUES = [200, 400, 600] as const;
+export const JEOPARDY_VALUES = [200, 400, 600, 800] as const;
 
 /**
  * board → (pick) → clue → (rep buzz) → answering → (correct) → revealed → (back) → board
@@ -417,6 +421,7 @@ export interface JeopardyPublicState {
   triedTeams?: FeudTeam[];
   /** Only once the clue is over (`revealed`). */
   revealedAnswer?: string;
+  nominatorName?: string;
   lastResult?: JeopardyResult;
   cluesLeft: number;
   teams: { gold: string[]; coral: string[] };
@@ -761,7 +766,7 @@ export interface PersonalAward {
 export type ShowView =
   | { phase: "lobby"; step: "idle" }
   | ({ phase: "act1_receipts" } & QuizView<"prompt", "reveal">)
-  | ({ phase: "act2_freeze_frame" } & QuizView<"frozen", "unfrozen_reveal">)
+  | ({ phase: "act2_freeze_frame"; surveyMode?: boolean } & QuizView<"frozen", "unfrozen_reveal">)
   | ({ phase: "act3_hot_seat" } & QuizView<"vote", "reveal">)
   | { phase: "act4_save_2026"; step: "intro" | "stage1_switchboard" | "stage2_vault_launch" | "launched"; coopState: CoopState }
   | ({
@@ -774,7 +779,11 @@ export type ShowView =
       bingoCards?: number;
     } & QuizView<"goal_guess", "goal_guess_reveal">)
   | { phase: "act5_wrapped_bingo"; step: "bingo_spotlight"; bingoSpotlight: BingoSpotlight }
-  | { phase: "finale_awards"; step: "podium"; awards: Award[]; personalAwards: Record<string, PersonalAward> };
+  | { phase: "finale_awards"; step: "podium"; awards: Award[]; personalAwards: Record<string, PersonalAward>;
+      superlatives?: { award: string; nomineeName: string; nominatorName: string; nominatorMemberId?: string }[];
+      highlights?: { text: string; authorName: string; authorMemberId?: string }[];
+      lore?: string[];
+    };
 
 /**
  * D-24 authoritative round countdown (open quiz rounds only: Acts 1–3 and
@@ -939,3 +948,20 @@ export type ShowErrorCode =
   | "spectating"
   /** This phone left another seat holding the open round's ballot: this seat answers from the next round. */
   | "joined_late";
+
+export interface ShowLineup {
+  acts: { title: string; roundCount: number; rounds: { kind: string; title: string }[] }[];
+}
+
+export interface CustomClue {
+  clue: string;
+  answer: string;
+  subjectMemberId?: string;
+  nominatorName?: string;
+  mediaId?: string;
+  promptId?: string;
+}
+
+export interface CustomBoard {
+  categories: { title: string; clues: CustomClue[] }[];
+}

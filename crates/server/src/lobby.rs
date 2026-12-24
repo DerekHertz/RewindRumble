@@ -1142,10 +1142,17 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
             bingo: vec![],
             feud: store.feud.clone(),
             spice: store.settings.spice,
-            feud_boards: store.feud_boards.show_boards(store.settings.spice),
-            sentence_starters: store.sentence_starters.show_starters(store.settings.spice),
+            jeopardy: None,
+            feud_boards: store.feud_boards.show_boards(store.settings.spice).into_iter()
+                .filter(|b| b.source != crate::feud_boards::FeudBoardSource::Builtin).collect(),
+            sentence_starters: store.sentence_starters.show_starters(store.settings.spice).into_iter()
+                .filter(|s| s.source != crate::sentence_starters::StarterSource::Builtin).collect(),
         }
     };
+    if let Ok(bytes) = tokio::fs::read(state.config.data_dir.join(crate::jeopardy_board::FILE)).await {
+        src.jeopardy = serde_json::from_slice::<crate::jeopardy_board::Board>(&bytes).ok()
+            .and_then(|board| board.validate(&src.members, &src.media, &src.prompts).ok());
+    }
     if let Ok(bytes) = tokio::fs::read(state.config.data_dir.join(show::BINGO_FILE)).await {
         src.bingo = show::parse_bingo(&bytes);
     }
@@ -1908,6 +1915,7 @@ pub fn router() -> Router<AppState> {
         .route("/api/room/selfie/{member_id}", get(room_selfie))
         .route("/api/room/media/{item_id}/file", get(room_media))
         .route("/api/room/scrapbook", get(scrapbook))
+        .route("/api/room/lore", get(lore))
         .route("/ws/room", get(ws_room))
         .route("/ws/gm", get(ws_gm))
 }
@@ -1973,6 +1981,10 @@ fn warm_photos(state: &AppState, ids: HashSet<String>, batch: &crate::files::War
         sender
     });
     sender.send_replace(ids);
+}
+
+async fn lore(State(state): State<AppState>) -> Json<Vec<String>> {
+    Json(show::lore(&state.store.lock().await.prompts))
 }
 
 async fn scrapbook(State(state): State<AppState>) -> Json<serde_json::Value> {

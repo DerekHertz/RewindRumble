@@ -25,6 +25,8 @@ pub fn router(limits: &Limits) -> Router<AppState> {
     let chat_body = limits.max_chat_bytes as usize + 1024 * 1024;
     Router::new()
         .route("/overview", get(overview))
+        .route("/lineup", get(lineup))
+        .route("/jeopardy-board", get(jeopardy_board).put(save_jeopardy_board))
         .route("/settings", post(update_settings))
         .route("/members", post(create_member))
         .route("/members/{member_id}", delete(delete_member))
@@ -831,4 +833,27 @@ mod tests {
         }
         assert_eq!(validate_tunnel_url("https://example.com/teams/@family").unwrap(), "https://example.com/teams/@family");
     }
+}
+
+async fn lineup(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let src = crate::lobby::deck_source(&state).await;
+    Json(crate::show::ShowDeck::build(&src, 0, 0).lineup())
+}
+
+async fn jeopardy_board(State(state): State<AppState>) -> Json<crate::jeopardy_board::Board> {
+    Json(crate::lobby::deck_source(&state).await.jeopardy.unwrap_or_default())
+}
+
+async fn save_jeopardy_board(
+    State(state): State<AppState>,
+    ApiJson(board): ApiJson<crate::jeopardy_board::Board>,
+) -> ApiResult<Json<crate::jeopardy_board::Board>> {
+    let store = state.store.lock().await;
+    let members: Vec<_> = store.members.iter().map(|m| (m.id.clone(), m.name.clone())).collect();
+    let media: Vec<_> = store.media.iter().map(|m| m.to_api(UrlScope::Room)).collect();
+    let board = board.validate(&members, &media, &store.prompts)
+        .map_err(|reason| ApiError::bad_request("invalid_board", reason))?;
+    let bytes = serde_json::to_vec_pretty(&board).map_err(ApiError::internal)?;
+    crate::store::atomic_write(&state.config.data_dir.join(crate::jeopardy_board::FILE), &bytes)?;
+    Ok(Json(board))
 }

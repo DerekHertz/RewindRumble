@@ -24,7 +24,7 @@ import type {
 } from "@rewind-rumble/protocol";
 import { HOT_SEAT_PHASE_TITLES } from "@rewind-rumble/protocol";
 import { ArcadeButton, ArcadeInput, StickerAvatar, type ArcadeVariant } from "@rewind-rumble/design-system";
-import { ACT_TITLES } from "../acts/types";
+import { ACT_TITLES, SURVEY_TITLE, surveyMode } from "../acts/types";
 import { RoundTimerPill } from "../acts/roundTimer";
 import { AdvanceCountdown } from "../acts/shared/AdvanceCountdown";
 import { tankOf } from "../acts/save2026/model";
@@ -76,6 +76,7 @@ const STEP_LABELS: Record<ShowStep, string> = {
 /** How long the second tap of "Back to Lobby" stays armed. */
 const RESET_ARM_MS = 4000;
 
+export const liveTitle = (show: ShowStateSnapshot) => surveyMode(show) ? SURVEY_TITLE : phaseTitle(show.phase);
 export const phaseTitle = (phase: ShowPhase) => (phase === "lobby" ? "Lobby" : ACT_TITLES[phase]);
 
 /** The steps where the room is answering: Reveal (or Unfreeze in Act 2) is the next move. */
@@ -100,7 +101,7 @@ export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
   if (show.phase === "finale_awards") {
     return [{ id: "next", label: "🏁 WRAP UP → LOBBY", variant: "coral", primary: true, msg: { type: "show-next", expectVersion } }];
   }
-  if (show.phase === "act2_freeze_frame" && show.step === "frozen") {
+  if (show.phase === "act2_freeze_frame" && !show.surveyMode && show.step === "frozen") {
     const label = show.sentence?.stage === "writing" && show.sentence.submittedSeatIds.length >= 2 ? "🗳️ START VOTING" : "▶ UNFREEZE CLIP!";
     return [{ id: "unfreeze", label, variant: "sky", primary: true, msg: { type: "show-unfreeze", expectVersion } }, skip];
   }
@@ -110,7 +111,7 @@ export function paceButtons(show: ShowStateSnapshot): PaceButton[] {
     // DER-79: Finish the Sentence steps through its stages (writing → voting → crowned).
     const sentence = sentenceOf(show);
     const label = sentence
-      ? sentencePaceLabel(sentence)
+      ? sentencePaceLabel(sentence, "prompt" in show && show.prompt.kind === "fake_caption")
       : jeopardyOf(show)
         ? "🏁 END JEOPARDY"
         : feudOf(show)
@@ -415,11 +416,11 @@ function StatusStrip({ show, cues, room }: { show: ShowStateSnapshot; cues: Host
   return (
     <div className="rr-gm-status-strip" data-testid="gm-status-strip">
       <h2 className="rr-gm-show-title" data-testid="gm-show-title">
-        {phaseTitle(show.phase)}
+        {liveTitle(show)}
       </h2>
       <div className="rr-gm-status-chips">
         <span className="rr-gm-chip is-step" data-testid="gm-show-step">
-          {STEP_LABELS[show.step]}
+          {surveyMode(show) && show.step === "frozen" ? "Vote" : STEP_LABELS[show.step]}
         </span>
         {progress && (
           <span className="rr-gm-chip" data-testid="gm-round-progress">
@@ -655,8 +656,9 @@ export function sentenceOf(show: ShowStateSnapshot): SentencePublicState | null 
 }
 
 /** REVEAL's label on a Finish the Sentence round: what the next tap does. */
-export function sentencePaceLabel(sentence: SentencePublicState): string {
-  if (sentence.stage === "writing") return sentence.submittedSeatIds.length >= 2 ? "🗳️ START VOTING" : "⏭ SKIP THE VOTE";
+export function sentencePaceLabel(sentence: SentencePublicState, fakeCaption = false): string {
+  if (fakeCaption && sentence.stage === "voting") return "REVEAL REAL CAPTION";
+  if (sentence.stage === "writing") return sentence.submittedSeatIds.length >= (fakeCaption ? 1 : 2) ? "🗳️ START VOTING" : "⏭ SKIP THE VOTE";
   return "👑 REVEAL WINNER";
 }
 
@@ -667,8 +669,8 @@ export function SentenceHostPanel({ sentence, cues, title = "Finish the Sentence
     sentence.stage === "writing"
       ? `${sentence.submittedSeatIds.length} in. START VOTING when the room is done (it moves on by itself once everyone's in).`
       : sentence.stage === "voting"
-        ? `${sentence.votedSeatIds.length} voted. ${title === "Freeze Frame" ? "UNFREEZE CLIP!" : "REVEAL WINNER"} crowns the funniest.`
-        : "Crowned! NEXT when the room is done laughing.";
+        ? title === "Fake Caption" ? "Reveal the real caption and who fell for each fake." : `${sentence.votedSeatIds.length} voted. ${title === "Freeze Frame" ? "UNFREEZE CLIP!" : "REVEAL WINNER"} crowns the funniest.`
+        : title === "Fake Caption" ? "The real caption is up. NEXT when everyone is ready." : "Crowned! NEXT when the room is done laughing.";
   return (
     <section className="rr-gm-feud rr-gm-sentence" aria-label={`${title} host`} data-testid="gm-sentence" data-stage={sentence.stage}>
       <p className="rr-gm-feud-title">
@@ -703,6 +705,9 @@ const ROUND_CHIP: Partial<Record<RoundKind, string>> = {
   read_the_room: "🎯 Read Room",
   spot_the_minority: "🔍 Minority",
   open_wall: "Quiplash Wall",
+  caption_this: "Caption This",
+  fake_caption: "Fake Caption",
+  freeze_frame: "Freeze Frame",
   finish_sentence: "✍️ Finish",
   family_feud: "🔔 Feud",
   personal_jeopardy: "💎 Jeopardy",
@@ -1135,6 +1140,7 @@ export function JeopardyHostPanel({
             <span>Answer (only you see this)</span>
             <b>{secret?.answer ?? jeopardy.revealedAnswer ?? "Syncing the answer key…"}</b>
           </p>
+          {jeopardy.nominatorName && <p>Nominated by {jeopardy.nominatorName}</p>}
           {secret?.subjectName ? (
             <p className="rr-hint" data-testid="gm-jeopardy-subject">
               About {secret.subjectName}: their phone sits this one out.
@@ -1304,7 +1310,7 @@ export function ShowProducer({
       {show.phase === "act5_wrapped_bingo" && show.step === "bingo_spotlight" && <BingoControls show={show} cues={cues} sendShow={sendShow} />}
       {feud && <FeudHostPanel show={show} feud={feud} cues={cues} room={room} sendShow={judge} locked={paceLocked} />}
       {jeopardy && <JeopardyHostPanel show={show} jeopardy={jeopardy} cues={cues} room={room} sendShow={judge} locked={paceLocked} />}
-      {sentence && <SentenceHostPanel sentence={sentence} cues={cues} title={show.phase === "act2_freeze_frame" ? "Freeze Frame" : "prompt" in show && show.prompt.kind === "open_wall" ? "Quiplash Wall" : undefined} />}
+      {sentence && <SentenceHostPanel sentence={sentence} cues={cues} title={"prompt" in show && show.prompt.kind !== "finish_sentence" ? ROUND_CHIP[show.prompt.kind] : undefined} />}
       {show.phase === "act5_wrapped_bingo" && "bingoCards" in show && show.bingoCards === 0 && (
         <p className="rr-gm-bingo-skipped" role="note" data-testid="gm-bingo-skipped">
           No goal cards uploaded. Goal Bingo will be skipped. Cards added in GM Studio's 2026 Bingo tab count from the next show.
@@ -1326,7 +1332,7 @@ export function ShowProducer({
               className={`rr-gm-jump${current ? " is-current" : ""}${armedLobby ? " is-armed" : ""}`}
               aria-current={current ? "step" : undefined}
               disabled={current}
-              title={phaseTitle(c.phase)}
+              title={current ? liveTitle(show) : phaseTitle(c.phase)}
               data-jump={c.phase}
               onClick={() => (c.phase === "lobby" ? reset() : sendShow({ type: "show-jump-act", phase: c.phase }))}
             >
@@ -1420,7 +1426,7 @@ export default function GmRemote() {
       <header className="rr-gm-top">
         <h1 className="rr-gm-title">GM LIVE REMOTE</h1>
         <span className="rr-gm-pill" data-testid="gm-phase">
-          {phaseTitle(liveShow.phase)}
+          {liveTitle(liveShow)}
           {room.paused ? " · ⏸ paused" : ""}
         </span>
         <span className="rr-gm-pill" data-testid="gm-online">

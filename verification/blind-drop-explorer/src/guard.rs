@@ -119,6 +119,9 @@ fn routes(world: &World) -> Vec<(Method, String, BodyKind)> {
         (Method::DELETE, format!("/api/gm/bingo/{}", a.id), BodyKind::None),
         (Method::POST, format!("/api/gm/bingo/{}/cell/0/media", a.id), BodyKind::Photo),
         // D-27: show tone + the Google Forms CSV importer (`gm::router`).
+        (Method::GET, "/api/gm/lineup".into(), BodyKind::None),
+        (Method::GET, "/api/gm/jeopardy-board".into(), BodyKind::None),
+        (Method::PUT, "/api/gm/jeopardy-board".into(), BodyKind::Json(custom_board())),
         (Method::GET, "/api/gm/spice".into(), BodyKind::None),
         (Method::PUT, "/api/gm/spice".into(), BodyKind::Json(json!({ "spice": "cozy" }))),
         (Method::POST, "/api/gm/forms-csv/preview".into(), BodyKind::Json(json!({ "csv": FORMS_CSV }))),
@@ -654,6 +657,10 @@ pub fn build(method: &Method, uri: &str, body: &BodyKind, ctx: &Ctx) -> Option<R
     Some(with_peer(req, ctx.peer))
 }
 
+fn custom_board() -> Value {
+    json!({"categories": vec![json!({"title": "Test", "clues": vec![json!({"clue": "Question", "answer": "Secret response"}); 4]}); 4]})
+}
+
 /// Returns (requests sent, violations, self-check failures).
 pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -671,9 +678,28 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
             let secrets = secrets(&world);
             let (s, body) = send(world.gm.clone(), req).await;
             let leaked = secrets.iter().any(|x| body.windows(x.len()).any(|w| w == x.as_bytes()));
-            let needs_data = !D27_ROUTES.contains(&p.as_str()) && !FEUD_BOARD_ROUTES.contains(&p.as_str()) && !HOST_ROUTES.contains(&p.as_str());
+            let needs_data = !matches!(p.as_str(), "/api/gm/lineup" | "/api/gm/jeopardy-board") && !D27_ROUTES.contains(&p.as_str()) && !FEUD_BOARD_ROUTES.contains(&p.as_str()) && !HOST_ROUTES.contains(&p.as_str());
             if s != 200 || (needs_data && !leaked) {
                 self_fail.push(format!("control {m} {p} from localhost returned {s} (leak detector hit: {leaked}); expected 200 with GM data"));
+            }
+        }
+        {
+            let w = seeded_world(base).await;
+            let path = "/api/gm/jeopardy-board";
+            let (status, _) = send(w.gm.clone(), build(&Method::PUT, path, &BodyKind::Json(custom_board()), &local).unwrap()).await;
+            let (get, body) = send(w.gm.clone(), build(&Method::GET, path, &BodyKind::None, &local).unwrap()).await;
+            if status != 200 || get != 200 || json_body(&body).ok() != Some(custom_board()) {
+                self_fail.push("D-38 board round trip failed".into());
+            }
+            let (lineup, body) = send(w.gm.clone(), build(&Method::GET, "/api/gm/lineup", &BodyKind::None, &local).unwrap()).await;
+            if lineup != 200 || String::from_utf8_lossy(&body).contains("Secret response") {
+                self_fail.push("D-38 lineup unavailable or exposed a clue answer".into());
+            }
+            for uri in ["/api/room/lore".to_owned(), with_room("/api/room/lore", &w.state.join.code())] {
+                for (router, expected) in [(w.gm.clone(), 200), (w.submit.clone(), 404)] {
+                    let (s, _) = send(router, build(&Method::GET, &uri, &BodyKind::None, &local).unwrap()).await;
+                    if s != expected { self_fail.push(format!("lore returned {s}, expected {expected}")); }
+                }
             }
         }
         self_fail.extend(d27_controls(base, &local).await);
