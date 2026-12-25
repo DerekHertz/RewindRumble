@@ -705,6 +705,10 @@ const ROUND_CHIP: Partial<Record<RoundKind, string>> = {
   read_the_room: "🎯 Read Room",
   spot_the_minority: "🔍 Minority",
   open_wall: "Quiplash Wall",
+  zoom_roulette: "Zoom",
+  photo_meme: "Meme",
+  photo_award: "Photo Award",
+  photo_of_the_year: "Photo of the Year",
   caption_this: "Caption This",
   fake_caption: "Fake Caption",
   freeze_frame: "Freeze Frame",
@@ -941,7 +945,7 @@ export function FeudHostPanel({
 // DER-77 Face-Off reps and the Personal Jeopardy host panel
 // ---------------------------------------------------------------------------
 
-/** The two Face-Off reps a Feud board or a Jeopardy clue names (only they may buzz). */
+/** The two Face-Off reps a Feud board names (only they may buzz). */
 export interface FaceoffRepsView {
   faceoffGoldSeatId?: string;
   faceoffCoralSeatId?: string;
@@ -1022,13 +1026,8 @@ export function jeopardyHostButtons(show: ShowStateSnapshot, jeopardy: JeopardyP
     case "answering":
       return [
         { testId: "gm-jeopardy-correct", label: `✅ Correct (+${value})`, variant: "mint", msg: { type: "show-jeopardy-judge", correct: true, expectVersion } },
-        { testId: "gm-jeopardy-wrong", label: "❌ Wrong", variant: "coral", msg: { type: "show-jeopardy-judge", correct: false, expectVersion } },
+        { testId: "gm-jeopardy-wrong", label: `❌ Wrong (-$${value})`, variant: "coral", msg: { type: "show-jeopardy-judge", correct: false, expectVersion } },
         skip,
-      ];
-    case "rebound":
-      return [
-        { testId: "gm-jeopardy-correct", label: "✅ Rebound Correct", variant: "mint", msg: { type: "show-jeopardy-judge", correct: true, expectVersion } },
-        { testId: "gm-jeopardy-wrong", label: "❌ No One Got It", variant: "coral", msg: { type: "show-jeopardy-judge", correct: false, expectVersion } },
       ];
     case "revealed":
       return [
@@ -1042,22 +1041,16 @@ export function jeopardyHostButtons(show: ShowStateSnapshot, jeopardy: JeopardyP
 
 /** One line on what the host should do right now. */
 export function jeopardyHostLine(jeopardy: JeopardyPublicState, nameOf: (seatId: string) => string): string {
-  const team = (t: FeudTeam | undefined) => (t ? `Team ${FEUD_TEAM_NAME[t]}` : "nobody");
-  const who = jeopardy.buzzedSeatId ? nameOf(jeopardy.buzzedSeatId) : team(jeopardy.buzzedTeam);
   switch (jeopardy.phase) {
     case "board":
-      return jeopardy.pickingSeatId
-        ? `${nameOf(jeopardy.pickingSeatId)} is picking for ${team(jeopardy.pickingTeam)}. Tap a square to override.`
-        : `${team(jeopardy.pickingTeam)}'s pick: tap the square they call out.`;
+      return jeopardy.pickingSeatId ? nameOf(jeopardy.pickingSeatId) + " is picking. Tap a square to override." : "Tap a square.";
     case "clue":
-      return "Read the clue out loud. The two reps race to buzz.";
+      return jeopardy.triedSeatIds.length ? "Rebound! Buzzers open again." : "Read the clue out loud. Buzzers are open.";
     case "answering":
-      return `${who} buzzed for ${team(jeopardy.buzzedTeam)}. Right or wrong?`;
-    case "rebound":
-      return `Rebound! ${who} answers for ${team(jeopardy.buzzedTeam)}. Right, or nobody got it?`;
+      return nameOf(jeopardy.buzzedSeatId ?? "") + " buzzed. Right or wrong?";
     case "revealed": {
       const r = jeopardy.lastResult;
-      const line = r?.winnerTeam ? `${team(r.winnerTeam)} +${r.value}.` : "Nobody got it.";
+      const line = r?.winnerSeatId ? `${nameOf(r.winnerSeatId)} +$${r.value}.` : "Nobody got it.";
       return `${line} Back to the board${jeopardy.cluesLeft > 0 ? "" : " for the final scores"}, or finish the act.`;
     }
     case "done":
@@ -1086,14 +1079,14 @@ export function JeopardyHostPanel({
   const nameOf = (seatId: string) => room.players.find((p) => p.memberId === seatId)?.name ?? "Someone";
   const active = jeopardy.active;
   const secret = active ? key?.categories[active.category]?.clues[active.row] : undefined;
-  const open = jeopardy.phase === "clue" || jeopardy.phase === "answering" || jeopardy.phase === "rebound" || jeopardy.phase === "revealed";
+  const open = jeopardy.phase === "clue" || jeopardy.phase === "answering" || jeopardy.phase === "revealed";
   const rows = Math.max(1, ...jeopardy.categories.map((c) => c.clues.length));
   return (
     <section className="rr-gm-feud rr-gm-jp" aria-label="Personal Jeopardy host" data-testid="gm-jeopardy-panel" data-phase={jeopardy.phase}>
       <p className="rr-gm-feud-title">
         <strong>🎤 Personal Jeopardy · you're the host</strong>
         <span>
-          Gold {jeopardy.teamScores.gold} · Coral {jeopardy.teamScores.coral} · {jeopardy.cluesLeft} left
+          {jeopardy.cluesLeft} left · {jeopardy.triedSeatIds.length} missed
         </span>
       </p>
       <p className="rr-gm-feud-line" data-testid="gm-jeopardy-line">
@@ -1120,7 +1113,7 @@ export function JeopardyHostPanel({
                     aria-label={`${cat.title} for ${sq.value}${sq.solved ? " (done)" : ""}`}
                     onClick={(e) => sendShow({ type: "show-jeopardy-pick", category: ci, row, expectVersion: show.version }, e.timeStamp)}
                   >
-                    <b>{sq.solved ? (sq.winnerTeam ? FEUD_TEAM_NAME[sq.winnerTeam] : "—") : sq.value}</b>
+                    <b>{sq.solved ? (sq.winnerSeatId ? nameOf(sq.winnerSeatId) : "—") : sq.value}</b>
                     {about && !sq.solved ? <small>{about}</small> : null}
                   </button>
                 );
@@ -1143,12 +1136,11 @@ export function JeopardyHostPanel({
           {jeopardy.nominatorName && <p>Nominated by {jeopardy.nominatorName}</p>}
           {secret?.subjectName ? (
             <p className="rr-hint" data-testid="gm-jeopardy-subject">
-              About {secret.subjectName}: their phone sits this one out.
+              About {secret.subjectName}. They sit out if two others are online.
             </p>
           ) : null}
         </div>
       ) : null}
-      {jeopardy.phase === "clue" ? <RepSwap show={show} reps={jeopardy} prefix="gm-jeopardy" nameOf={nameOf} sendShow={sendShow} locked={locked} /> : null}
       {jeopardy.phase !== "done" ? (
         <div className="rr-gm-feud-actions" role="group" aria-label="Jeopardy controls">
           {jeopardyHostButtons(show, jeopardy).map((b) => (

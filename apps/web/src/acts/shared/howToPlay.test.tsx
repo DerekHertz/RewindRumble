@@ -20,7 +20,7 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
     steps: [
       ["Watch the TV", "A real 2026 photo, stat, or quote drops on screen."],
       // Answers are taps on the phone (stepping onto a rug never submits a pick).
-      ["Tap your answer", "Write a caption, spot the real one, or guess who sent the photo."],
+      ["Tap your answer", "Guess who sent it, pick a meme photo, then vote for your favorites."],
       ["Score points", "Right answers win points and trigger live reveals."],
     ],
   },
@@ -46,8 +46,7 @@ const BRIEF: Record<HowToPlayPhase, { title: string; steps: [string, string][] }
     steps: [
       ["Lightning round", "Guess who said it or who got nominated, then meet the nominator."],
       ["Family Feud (Teams!)", "Rotating 1-v-1 reps hit the BUZZER, shout answers, avoid 3 strikes!"],
-      // The GM opens the clue (show-jeopardy-pick); only the team's rep can buzz.
-      ["Personal Jeopardy", "Pick on your phone when called. Your rep buzzes in and answers!"],
+      ["Personal Jeopardy", "Buzz in yourself. Win the clue to pick next. A miss costs points!"],
     ],
   },
   act5_wrapped_bingo: {

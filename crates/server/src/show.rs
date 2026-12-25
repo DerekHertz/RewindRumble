@@ -21,6 +21,7 @@ mod jeopardy_play;
 mod sentence_play;
 pub use sentence_play::{SentenceEntryView, SentenceHostBoard, SentenceHostEntry, SentencePublicState, SentenceStage, MAX_SENTENCE_ENDING_CHARS};
 use sentence_play::SentencePlay;
+pub use sentence_play::{PhotoMemeView, MemeStage, MemeEntry};
 pub use jeopardy_play::{
     JeopardyActiveClue, JeopardyColumn, JeopardyHostBoard, JeopardyHostCategory, JeopardyHostClue, JeopardyPhase, JeopardyPublicState, JeopardyResult,
     JeopardySquare, JEOPARDY_VALUES,
@@ -120,6 +121,7 @@ impl TimerConfig {
 pub mod points {
     pub const CORRECT: i64 = 1000;
     pub const FASTEST_BONUS: i64 = 100;
+    pub const PHOTO_SUBMITTER: i64 = 100;
     pub const MAJORITY: i64 = 500;
     /// DER-78 Goal Count Guess: the bracket holding the real count...
     pub const GOAL_GUESS: i64 = 500;
@@ -287,6 +289,10 @@ pub enum ShowReaction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RoundKind {
+    ZoomRoulette,
+    PhotoMeme,
+    PhotoAward,
+    PhotoOfTheYear,
     WhoSubmitted,
     PhotoDate,
     GuessCaption,
@@ -392,12 +398,14 @@ pub enum ShowRoomCommand {
         round_id: String,
     },
     ShowJeopardyPlayerPick { round_id: String, category: usize, row: usize },
-    /// DER-77: buzz on the open Personal Jeopardy clue (the two reps only).
+    /// DER-77: buzz on the open Personal Jeopardy clue.
     /// `clue_seq` names the opening of the clue the phone saw.
     ShowJeopardyBuzz {
         round_id: String,
         clue_seq: u64,
     },
+    ShowMemePick { round_id: String, media_id: String },
+    ShowMemeVote { round_id: String, entry_id: String },
     /// Write or revise a prediction or ending within the current character limit.
     ShowSentenceSubmit {
         round_id: String,
@@ -527,7 +535,7 @@ pub enum ShowGmCommand {
         expect_version: Option<u64>,
     },
     /// DER-77: send `team`'s buzzer rep back and hand the buzzer to its next
-    /// teammate (Feud faceoff, or an open Jeopardy clue before anyone buzzed).
+    /// teammate during the Feud faceoff.
     ShowFeudSwapRep {
         team: FeudTeam,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -641,9 +649,11 @@ pub struct ShowMedia {
     pub freeze_at_sec: Option<f64>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShowChoice {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media: Option<ShowMedia>,
     /// Opaque (`c0`, `c1`, …), assigned after a seeded shuffle: it says nothing about correctness.
     pub id: String,
     pub label: String,
@@ -1133,6 +1143,8 @@ pub struct QuizView {
     /// Anonymous predictions, endings or survey answers. Authors appear at reveal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sentence: Option<SentencePublicState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub photo_meme: Option<PhotoMemeView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1666,6 +1678,7 @@ enum AnswerKey {
     GoalCount { correct: String, close: Vec<String>, actual: u64 },
     /// An anonymous ballot, either written live or populated from survey responses.
     Sentence { truth: Option<String>, author_name: Option<String>, seed: u64, max_chars: usize, preloaded: Vec<(String, String, String)> },
+    Meme { seed: u64 },
     Date2026 { day_of_year: u16, iso: String },
 }
 
@@ -1717,7 +1730,8 @@ impl ChoiceRound {
             RoundKind::FamilyFeud if matches!(self.key, AnswerKey::Board { most_likely: true, .. }) => HotSeatPhase::MostLikely,
             RoundKind::FamilyFeud | RoundKind::SurveySays => HotSeatPhase::FamilyFeud,
             RoundKind::PersonalJeopardy => HotSeatPhase::PersonalJeopardy,
-            RoundKind::CaptionThis | RoundKind::FakeCaption | RoundKind::PhotoDate | RoundKind::WhoSubmitted | RoundKind::GuessCaption | RoundKind::FunnyPrompt | RoundKind::CrowdPick | RoundKind::FreezeFrame | RoundKind::GoalGuess => {
+            RoundKind::ZoomRoulette | RoundKind::PhotoMeme | RoundKind::PhotoAward | RoundKind::PhotoOfTheYear
+            | RoundKind::CaptionThis | RoundKind::FakeCaption | RoundKind::PhotoDate | RoundKind::WhoSubmitted | RoundKind::GuessCaption | RoundKind::FunnyPrompt | RoundKind::CrowdPick | RoundKind::FreezeFrame | RoundKind::GoalGuess => {
                 return None
             }
         })
@@ -1786,7 +1800,7 @@ fn goal_guess_round(card: &BingoCard, id: String) -> Option<ChoiceRound> {
         return None;
     }
     let choices: Vec<ShowChoice> =
-        brackets.iter().enumerate().map(|(i, (lo, hi))| ShowChoice { id: format!("c{i}"), label: bracket_label(*lo, *hi), member_id: None }).collect();
+        brackets.iter().enumerate().map(|(i, (lo, hi))| ShowChoice { media: None, id: format!("c{i}"), label: bracket_label(*lo, *hi), member_id: None }).collect();
     let right = brackets.iter().position(|(lo, hi)| (*lo..=*hi).contains(&done)).unwrap_or(0);
     let close = [right.checked_sub(1), Some(right + 1)].into_iter().flatten().filter(|i| *i < choices.len()).map(|i| choices[i].id.clone()).collect();
     Some(ChoiceRound {
@@ -1814,6 +1828,7 @@ pub struct ShowDeck {
     credits: CreditPool,
     run: u64,
     members: Vec<(String, String)>,
+    photos: Vec<ShowChoice>,
     receipts: Vec<ChoiceRound>,
     freeze: Vec<ChoiceRound>,
     hot_seat: Vec<ChoiceRound>,
@@ -1880,7 +1895,7 @@ fn make_choices(items: Vec<(String, Option<String>)>) -> Vec<ShowChoice> {
     items
         .into_iter()
         .enumerate()
-        .map(|(i, (label, member_id))| ShowChoice { id: format!("c{i}"), label, member_id })
+        .map(|(i, (label, member_id))| ShowChoice { media: None, id: format!("c{i}"), label, member_id })
         .collect()
 }
 
@@ -1918,6 +1933,7 @@ fn survey_says_decoys(spice: SpiceLevel) -> &'static [&'static str; 8] {
     }
 }
 
+#[cfg(test)]
 fn photo_date(m: &SubmissionItem) -> Option<(u16, String)> {
     use chrono::Datelike;
     let iso = m.happened_at.as_deref()?;
@@ -2440,6 +2456,15 @@ fn credits(src: &DeckSource) -> CreditPool {
     credits
 }
 
+// The deck keeps submitters for scoring. Only the letter and photo go on the ballot.
+fn photo_choices<'a>(pool: impl Iterator<Item = &'a ShowChoice>) -> Vec<ShowChoice> {
+    let mut seen = BTreeSet::new();
+    pool.filter(|c| c.media.as_ref().is_some_and(|m| seen.insert(&m.media_id))).take(4)
+        .enumerate().map(|(i, c)| ShowChoice {
+            id: format!("c{i}"), label: ["A", "B", "C", "D"][i].into(), ..c.clone()
+        }).collect()
+}
+
 impl ShowDeck {
     /// `run` numbers the round ids; `nonce` (secret) seeds every shuffle.
     pub fn build(src: &DeckSource, run: u64, nonce: u64) -> Self {
@@ -2495,38 +2520,47 @@ impl ShowDeck {
         let act1_photo_ids = receipt_photo_ids(&act1);
         let board = jeopardy_play::build_board(src, &members, &live_media, &act1_photo_ids, nonce);
         let reserved: BTreeSet<String> = board.iter().flat_map(|c| &c.clues).filter_map(|c| c.prompt_id.clone()).collect();
-        // Plan the rotation once so every Guess ballot knows which truths to withhold.
-        let (mut photo, mut dates, mut rotation) = (0, 0, 0);
-        let mut truths = BTreeSet::new();
-        let planned: Vec<_> = act1.into_iter().map(|item| {
-            let slot = rotation % 4;
-            let mut date = None;
-            if let Receipt::Media(m) = &item {
-                if m.kind == MediaKind::Photo {
-                    date = photo_date(m).filter(|_| dates < 3 && photo % 5 == 0);
-                    photo += 1;
-                    if date.is_some() {
-                        dates += 1;
-                    } else {
-                        rotation += 1;
-                        if slot == 3 {
-                            truths.insert(caption_key(&clean_text(&m.caption, MAX_TEXT_ANSWER_CHARS)));
-                        }
-                    }
-                }
-            }
-            (item, slot, date)
+        let images: Vec<_> = act1.iter().filter_map(|item| match item {
+            Receipt::Media(m) if m.kind == MediaKind::Photo => Some(*m),
+            _ => None,
         }).collect();
-        let captions: Vec<String> = {
-            let mut seen = BTreeSet::new();
-            planned.iter().filter_map(|(r, _, _)| match r { Receipt::Media(m) => Some(*m), _ => None })
-                .filter(|m| m.kind == MediaKind::Photo)
-                .map(|m| clean_text(&m.caption, MAX_TEXT_ANSWER_CHARS))
-                .filter(|c| !c.is_empty() && !truths.contains(&caption_key(c)) && seen.insert(c.clone()))
-                .collect()
-        };
+        let photos: Vec<_> = images.iter().map(|m| ShowChoice {
+            media: Some(media_of(m, false)), member_id: Some(m.member_id.clone()), id: String::new(), label: String::new(),
+        }).collect();
         let mut receipts = Vec::new();
-        for (item, slot, date) in planned {
+        let photo_round = |index, kind, title: &str, choices, key| ChoiceRound {
+            id: rid("a1", index), kind, title: title.into(), choices, key, media: None, prompt_id: None,
+            body: None, allow_text: false, note: None, quote: None, sit_out: vec![], respondents: None,
+        };
+        // The full photo pool stays available for hands, awards and the final.
+        // Each pair of photos unlocks a meme prompt. Awards start with two photos.
+        let zoom_slots = 0..4;
+        for (_, m) in zoom_slots.zip(&images) {
+            let index = receipts.len();
+            let choices = member_choices(&m.member_id, &m.member_name, mix(nonce, &rid("a1", index)));
+            let Some(correct) = choice_id_where(&choices, |c| c.member_id.as_ref() == Some(&m.member_id)) else { continue };
+            receipts.push(ChoiceRound {
+                media: Some(media_of(m, false)), note: Some(format!("Submitted by {}", m.member_name)),
+                ..photo_round(index, RoundKind::ZoomRoulette, "Who submitted this photo?", choices, AnswerKey::Correct(correct))
+            });
+        }
+        let prompts = ["When someone says “one more family photo”", "Me pretending I know what’s going on", "When the family group chat goes quiet"];
+        for (title, _) in prompts.into_iter().zip(photos.chunks(2)) {
+            let seed = mix(nonce, &rid("a1", receipts.len()));
+            receipts.push(photo_round(receipts.len(), RoundKind::PhotoMeme, title, vec![], AnswerKey::Meme { seed }));
+        }
+        if photos.len() >= 2 {
+            let awards = ["Best Album Cover of 2026", "Most Chaotic Energy", "Needs the Most Explanation", "Purest Wholesome Vibe"];
+            let pool = shuffled(photos.clone(), mix(nonce, "awards"));
+            for (i, title) in (0..photos.len().saturating_sub(2).max(1)).zip(awards) {
+                let start = i * 4 % pool.len();
+                let choices = photo_choices(pool[start..].iter().chain(&pool[..start]));
+                receipts.push(photo_round(receipts.len(), RoundKind::PhotoAward, title, choices, AnswerKey::Majority));
+            }
+            receipts.push(photo_round(receipts.len(), RoundKind::PhotoOfTheYear, "2026 Photo of the Year", photo_choices(pool.iter()), AnswerKey::Majority));
+        }
+        // Without photos, preserve the curated prompt and video fallback.
+        for item in act1.into_iter().filter(|_| photos.is_empty()) {
             let id = rid("a1", receipts.len());
             let seed = mix(nonce, &id);
             let m = match item {
@@ -2559,49 +2593,7 @@ impl ShowDeck {
                 }
             };
             let caption = clean_text(&m.caption, MAX_TEXT_ANSWER_CHARS);
-            if let Some((day_of_year, iso)) = date {
-                receipts.push(ChoiceRound {
-                    prompt_id: None,
-                    id, kind: RoundKind::PhotoDate, title: "When in 2026 did this happen?".into(),
-                    body: None, media: Some(media_of(m, false)), choices: vec![], allow_text: false,
-                    key: AnswerKey::Date2026 { day_of_year, iso }, note: media_note("Submitted by", &m.member_name, &caption),
-                    quote: None, sit_out: vec![], respondents: None,
-                });
-                continue;
-            }
-            let note = Some(format!("Submitted by {}", m.member_name));
-            if m.kind == MediaKind::Photo && slot >= 2 {
-                let fake = slot == 3 && !caption.is_empty();
-                receipts.push(ChoiceRound {
-                    prompt_id: None,
-                    id, kind: if fake { RoundKind::FakeCaption } else { RoundKind::CaptionThis },
-                    title: if fake { "Write a believable fake caption!" } else { "Caption this!" }.into(),
-                    body: None, media: Some(media_of(m, false)), choices: vec![], allow_text: false,
-                    key: AnswerKey::Sentence { truth: fake.then_some(caption), author_name: None, seed, max_chars: MAX_TEXT_ANSWER_CHARS, preloaded: vec![] },
-                    note, quote: None, sit_out: vec![], respondents: None,
-                });
-            } else if slot == 1 && !caption.is_empty() && !truths.contains(&caption_key(&caption)) && captions.len() >= 2 {
-                let others: Vec<String> = shuffled(captions.iter().filter(|c| **c != caption).cloned().collect(), seed);
-                let mut picks = vec![(caption.clone(), None)];
-                picks.extend(others.into_iter().take(3).map(|c| (c, None)));
-                let choices = make_choices(shuffled(picks, seed.rotate_left(9)));
-                let Some(correct) = choice_id_where(&choices, |c| c.label == caption) else { continue };
-                receipts.push(ChoiceRound {
-                    prompt_id: None,
-                    id,
-                    kind: RoundKind::GuessCaption,
-                    title: "Guess the caption!".into(),
-                    body: None,
-                    media: Some(media_of(m, false)),
-                    choices,
-                    allow_text: false,
-                    key: AnswerKey::Correct(correct),
-                    note,
-                    quote: None,
-                    sit_out: vec![],
-                    respondents: None,
-                });
-            } else {
+            {
                 let choices = member_choices(&m.member_id, &m.member_name, seed);
                 let Some(correct) = choice_id_where(&choices, |c| c.member_id.as_deref() == Some(m.member_id.as_str())) else { continue };
                 receipts.push(ChoiceRound {
@@ -3042,6 +3034,7 @@ impl ShowDeck {
             run,
             members: members.clone(),
             credits: credits(src),
+            photos,
             receipts,
             freeze,
             hot_seat,
@@ -3196,11 +3189,6 @@ impl RoundState {
     /// Sentence): untimed, no auto-advance, its own scoring.
     fn hosted(&self) -> bool {
         self.feud.is_some() || self.jeopardy.is_some() || self.sentence.is_some()
-    }
-
-    /// A team game (Family Feud, Personal Jeopardy): Gold vs Coral.
-    fn teams(&self) -> bool {
-        self.feud.is_some() || self.jeopardy.is_some()
     }
 
     fn is_open(&self) -> bool {
@@ -3984,6 +3972,7 @@ struct Run {
     /// Round ids already scored this run (points are granted once).
     scored: BTreeSet<String>,
     /// Revealed prompt rounds and opened Jeopardy clues, across skips and revisits.
+    award_winners: BTreeMap<usize, ShowChoice>,
     played_prompts: BTreeSet<String>,
     /// How many times each deck round has been opened (for visit round ids).
     visits: BTreeMap<String, u32>,
@@ -4268,7 +4257,15 @@ fn score_choice(round: &ChoiceRound, rs: &RoundState) -> Scored {
         }
     }
     let winners: BTreeSet<String> = correct.union(&majority).cloned().chain(date_winners).collect();
-    if let Some((seat, _)) = answers.iter().filter(|(s, _)| correct.contains(**s)).min_by_key(|(_, a)| a.order) {
+    let award = matches!(round.kind, RoundKind::PhotoAward | RoundKind::PhotoOfTheYear);
+    if award {
+        for c in round.choices.iter().filter(|c| majority_ids.contains(&c.id)) {
+            if let Some(id) = &c.member_id {
+                *points.entry(id.clone()).or_default() += points::PHOTO_SUBMITTER;
+            }
+        }
+    }
+    if let Some((seat, _)) = answers.iter().filter(|(s, _)| correct.contains(**s) || (award && majority.contains(**s))).min_by_key(|(_, a)| a.order) {
         *points.entry((*seat).clone()).or_default() += points::FASTEST_BONUS;
     }
     let fastest = answers.iter().min_by_key(|(_, a)| a.order).map(|(s, _)| (*s).clone());
@@ -4343,7 +4340,10 @@ fn choice_prompt(r: &ChoiceRound, round_id: &str) -> ShowPrompt {
         title: r.title.clone(),
         body: r.body.clone(),
         media: r.media.clone(),
-        choices: r.choices.clone(),
+        choices: r.choices.iter().cloned().map(|mut c| {
+            if c.media.is_some() { c.member_id = None; }
+            c
+        }).collect(),
         allow_text: r.allow_text,
         quote: r.quote.clone(),
         card_owner_seat_id: None,
@@ -4383,6 +4383,7 @@ impl Run {
             stage: Stage::Quiz(QuizAct::Receipts, QuizStage::Intro),
             scores: BTreeMap::new(),
             scored: BTreeSet::new(),
+            award_winners: BTreeMap::new(),
             played_prompts: BTreeSet::new(),
             visits: BTreeMap::new(),
             names: BTreeMap::new(),
@@ -4410,7 +4411,7 @@ impl Run {
         };
         std::iter::once(on_stage)
             .chain(self.parked_boards.values().map(|(f, j)| (f.as_ref(), j.as_ref())))
-            .any(|(f, j)| f.is_some_and(|f| f.credits.names(seat)) || j.is_some_and(|j| j.credits.names(seat)))
+            .any(|(f, j)| f.is_some_and(|f| f.credits.names(seat)) || j.is_some_and(|j| j.scores.contains_key(seat)))
     }
 
     /// The departed seats among a board reveal's `points`, for the TV.
@@ -4563,6 +4564,10 @@ impl Run {
             self.last_phase = phase;
             let (feud, jeopardy) = self.parked_boards.remove(&base).unwrap_or_default();
             match kind {
+                RoundKind::PhotoMeme => rs.sentence = Some(Box::default()),
+                RoundKind::PhotoOfTheYear => {
+                    self.deck.receipts[index].choices = photo_choices(self.award_winners.values().chain(self.deck.photos.iter()));
+                }
                 RoundKind::FamilyFeud => rs.feud = Some(feud.unwrap_or_default()),
                 RoundKind::PersonalJeopardy => rs.jeopardy = Some(jeopardy.unwrap_or_default()),
                 RoundKind::CaptionThis | RoundKind::FakeCaption | RoundKind::FinishSentence | RoundKind::FreezeFrame | RoundKind::OpenWall => {
@@ -4574,7 +4579,7 @@ impl Run {
                 }
                 _ => {}
             }
-            if rs.teams() {
+            if rs.feud.is_some() {
                 feud_play::deal_new_seats(&mut self.feud_teams, ctx.seats);
             }
             self.stage = Stage::Quiz(act, QuizStage::Round(rs));
@@ -4630,6 +4635,14 @@ impl Run {
         let mut reveal = s.reveal.clone();
         // Every departed seat the reveal names: those it pays and those whose pick it shows.
         reveal.departed_seats.extend(self.departed_of(reveal.points.keys().chain(reveal.seat_picks.keys())));
+        if let Stage::Quiz(QuizAct::Receipts, QuizStage::Round(rs)) = &self.stage {
+            let round = &self.deck.receipts[rs.index];
+            if round.kind == RoundKind::PhotoAward && !self.scored.contains(&id) {
+                if let Some(winner) = round.choices.iter().find(|c| reveal.majority_choice_ids.contains(&c.id)) {
+                    self.award_winners.insert(rs.index, winner.clone());
+                }
+            }
+        }
         if !self.award(&id, &s) {
             reveal.points.clear();
             reveal.already_scored = true;
@@ -4919,6 +4932,7 @@ impl Run {
                         bingo_cards: None,
                         feud: None,
                         jeopardy: None,
+                        photo_meme: None,
                         sentence: None,
                     },
                     QuizStage::Round(rs) => QuizView {
@@ -4936,7 +4950,8 @@ impl Run {
                         bingo_cards: None,
                         feud: rs.feud.as_ref().and_then(|p| rounds.get(rs.index).map(|r| self.feud_view(r, p))),
                         jeopardy: rs.jeopardy.as_ref().and_then(|p| rounds.get(rs.index).map(|r| self.jeopardy_view(r, p))),
-                        sentence: rs.sentence.as_ref().and_then(|p| rounds.get(rs.index).map(|r| self.sentence_view(&r.key, p))),
+                        photo_meme: rs.sentence.as_ref().filter(|_| rounds[rs.index].kind == RoundKind::PhotoMeme).map(|p| self.meme_view(&rounds[rs.index].key, p)),
+                        sentence: rs.sentence.as_ref().filter(|_| rounds[rs.index].kind != RoundKind::PhotoMeme).map(|p| self.sentence_view(&rounds[rs.index].key, p)),
                     },
                 };
                 match act {
@@ -4967,6 +4982,7 @@ impl Run {
                     bingo_cards: Some(self.deck.bingo.len()),
                     feud: None,
                     jeopardy: None,
+                    photo_meme: None,
                     sentence: None,
                 }),
                 Act5Stage::GoalGuess(rs) => Act5View::Quiz(QuizView {
@@ -4984,6 +5000,7 @@ impl Run {
                     bingo_cards: Some(self.deck.bingo.len()),
                     feud: None,
                     jeopardy: None,
+                    photo_meme: None,
                     sentence: None,
                 }),
                 Act5Stage::Bingo(spot) => Act5View::Bingo(BingoView { step: ShowStep::BingoSpotlight, bingo_spotlight: self.spotlight(spot) }),
@@ -5137,7 +5154,7 @@ impl Run {
                             cues.actual_value = Some(u64::from(*day_of_year));
                             cues.correct_label = chrono::NaiveDate::parse_from_str(iso, "%Y-%m-%d").ok().map(|d| d.format("%b %-d, %Y").to_string());
                         }
-                        AnswerKey::Majority | AnswerKey::TextMatch { .. } => {}
+                        AnswerKey::Meme { .. } | AnswerKey::Majority | AnswerKey::TextMatch { .. } => {}
                     }
                 }
                 cues.live_answers = rs.live_answers();
@@ -5197,7 +5214,9 @@ impl Run {
         }
         if let Stage::Quiz(_, QuizStage::Round(rs @ RoundState { sentence: Some(p), .. })) = &self.stage {
             if rs.is_open() {
-                cues.next_hint = Run::sentence_hint(p);
+                cues.next_hint = if self.round_def(rs).is_some_and(|r| r.kind == RoundKind::PhotoMeme) {
+                    if p.stage == SentenceStage::Writing { "Start the photo vote" } else { "Reveal the meme makers" }.into()
+                } else { Run::sentence_hint(p) };
             }
         }
         cues
@@ -5228,6 +5247,7 @@ impl ShowEngine {
         let mut ids = HashSet::new();
         let Some(run) = &self.run else { return ids };
         let deck = &run.deck;
+        ids.extend(deck.photos.iter().filter_map(|c| c.media.as_ref().map(|m| m.media_id.clone())));
         for round in deck.receipts.iter().chain(&deck.freeze).chain(&deck.hot_seat) {
             if let Some(media) = &round.media {
                 ids.insert(media.media_id.clone());
@@ -5378,9 +5398,10 @@ impl ShowEngine {
             // DER-76: a phone that joins during a Family Feud board gets a team.
             // DER-77: a rep who drops hands the buzzer to a teammate.
             let dealt = match self.run.as_mut() {
-                Some(r) if r.feud_open() || r.jeopardy_open() => {
+                Some(r) if r.jeopardy_open() => r.refresh_picker(ctx.seats),
+                Some(r) if r.feud_open() => {
                     let dealt = feud_play::deal_new_seats(&mut r.feud_teams, ctx.seats);
-                    r.refresh_picker(ctx.seats) || r.refresh_reps(ctx.seats) || dealt
+                    r.refresh_reps(ctx.seats) || dealt
                 }
                 _ => false,
             };
@@ -5449,7 +5470,11 @@ impl ShowEngine {
         self.timer = match open {
             None => None,
             Some((id, _)) if self.timer.as_ref().is_some_and(|t| t.round_id == id) => self.timer.take(),
-            Some((round_id, text)) => Some(RoundTimer::new(round_id, ctx.timers.round_ms(text), ctx.now_ms)),
+            Some((round_id, text)) => {
+                let zoom = self.run.as_ref().is_some_and(|r| r.timed_round().and_then(|(rs, _)| r.round_def(rs)).is_some_and(|d| d.kind == RoundKind::ZoomRoulette));
+                let ms = ctx.timers.round_ms(text);
+                Some(RoundTimer::new(round_id, if zoom { ms.min(12_000) } else { ms }, ctx.now_ms))
+            }
         };
         let revealed = self.run.as_ref().and_then(Run::scored_reveal).map(str::to_owned);
         let ms = ctx.timers.auto_advance_ms;
@@ -5928,6 +5953,8 @@ impl ShowEngine {
         // DER-79: your ending while writing, then your vote.
         if let Some(p) = &rs.sentence {
             return match p.stage {
+                SentenceStage::Writing if self.run.as_ref()?.round_def(rs)?.kind == RoundKind::PhotoMeme =>
+                    p.submitted(seat).map(|id| AnswerView::Choice { choice_id: id.to_string() }),
                 SentenceStage::Writing => p.submitted(seat).map(|t| AnswerView::Text { text: t.to_string() }),
                 SentenceStage::Voting | SentenceStage::Revealed => p.vote_of(seat).map(|e| AnswerView::Choice { choice_id: e.to_string() }),
             };
@@ -6411,6 +6438,16 @@ mod tests {
             let hosted = |k: RoundKind| matches!(k, RoundKind::FamilyFeud | RoundKind::PersonalJeopardy);
             if let Some(p) = e.public_snapshot().view.quiz().and_then(|q| q.prompt.clone()).filter(|p| open && !hosted(p.kind)) {
                 for (k, s) in seats.iter().enumerate() {
+                    if p.kind == RoundKind::PhotoMeme {
+                        if let Some((_, photos)) = e.meme_hand(&s.id) {
+                            e.meme_pick(s, &p.round_id, &photos[0].media_id, &ctx(&seats)).unwrap();
+                        } else {
+                            let mine = e.sentence_mine(&seats);
+                            let other = mine.iter().find(|(id, _, _)| id != &s.id).unwrap();
+                            e.meme_vote(s, &p.round_id, &other.2, &ctx(&seats)).unwrap();
+                        }
+                        continue;
+                    }
                     if let Some(play) = e.public_snapshot().view.quiz().and_then(|q| q.sentence.clone()) {
                         if play.stage == SentenceStage::Writing {
                             e.sentence_submit(s, &p.round_id, &s.name, &ctx(&seats)).unwrap();
@@ -6471,15 +6508,93 @@ mod tests {
     }
 
     #[test]
-    fn d38_guess_does_not_spoil_later_fake_caption() {
+    fn d39_deck_scales_and_winners_advance_even_after_skips() {
+        let mut src = caption_photos();
+        for n in 0..=12 {
+            src.media = (0..n).map(|i| media(&format!("p{i}"), "ann", MediaKind::Photo, "secret", AssignedAct::Receipts, None)).collect();
+            let deck = ShowDeck::build(&src, 1, 7);
+            assert!(!deck.receipts.is_empty());
+            for r in &deck.receipts {
+                assert!(!r.allow_text);
+                assert!(!choice_prompt(r, &r.id).choices.iter().any(|c| c.label == "secret"));
+                match r.kind {
+                    RoundKind::PhotoAward | RoundKind::PhotoOfTheYear => {
+                        let ids: BTreeSet<_> = r.choices.iter().map(|c| &c.media.as_ref().unwrap().media_id).collect();
+                        assert_eq!(ids.len(), n.min(4));
+                    }
+                    RoundKind::ZoomRoulette => assert_eq!(r.choices.len(), 4),
+                    RoundKind::PhotoMeme | RoundKind::CrowdPick => {}
+                    _ => panic!("unexpected kind {:?}", r.kind),
+                }
+            }
+            if n >= 6 { assert_eq!(deck.receipts.len(), 12); }
+        }
+        let seats = [seat("bob")];
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act1Receipts }, &src, &seats).unwrap();
+        let mut wins = vec![];
+        for at in kind_at(&e, RoundKind::PhotoAward).into_iter().skip(1) {
+            jump_round(&mut e, &src, &seats, at);
+            let p = open_prompt(&e);
+            let c = p.choices.iter().find(|c| !wins.contains(&c.media.clone().unwrap().media_id)).unwrap();
+            wins.push(c.media.clone().unwrap().media_id);
+            e.submit_answer(&seats[0], &p.round_id, AnswerInput { choice_id: Some(c.id.clone()), ..Default::default() }).unwrap();
+            next(&mut e, &src, &seats);
+            assert_eq!(reveal_data(&e).points["bob"], points::MAJORITY + points::FASTEST_BONUS);
+            assert_eq!(reveal_data(&e).points["ann"], points::PHOTO_SUBMITTER);
+        }
+        let at = kind_at(&e, RoundKind::PhotoOfTheYear)[0];
+        jump_round(&mut e, &src, &seats, at);
+        let finalists: BTreeSet<_> = open_prompt(&e).choices.iter().map(|c| c.media.clone().unwrap().media_id).collect();
+        assert_eq!(finalists.len(), 4);
+        assert!(wins.iter().all(|id| finalists.contains(id)));
+    }
+
+    #[test]
+    fn d39_meme_private_hands_anonymous_vote_and_solo_auto_reveal() {
         let src = caption_photos();
-        let deck = ShowDeck::build(&src, 1, 7);
-        let guess = &deck.receipts[1];
-        assert_eq!(guess.kind, RoundKind::GuessCaption);
-        assert_eq!(deck.receipts[3].kind, RoundKind::FakeCaption);
-        assert!(guess.choices.iter().any(|c| c.label == "Snow day"));
-        assert!(guess.choices.len() >= 2);
-        assert!(!guess.choices.iter().any(|c| c.label == "Christmas dinner"));
+        let players = [seat("ann"), seat("bob")];
+        for seats in [&players[..1], &players[..]] {
+            let mut e = ShowEngine::default();
+            gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act1Receipts }, &src, seats).unwrap();
+            let at = kind_at(&e, RoundKind::PhotoMeme)[0];
+            jump_round(&mut e, &src, seats, at);
+            let id = round_id(&e);
+            for s in seats {
+                let (_, hand) = e.meme_hand(&s.id).unwrap();
+                assert_eq!(hand.iter().map(|m| &m.media_id).collect::<BTreeSet<_>>().len(), 4);
+                assert!(e.sentence_submit(s, &id, "fake", &ctx(seats)).is_err());
+                assert!(e.meme_pick(s, &id, "foreign", &ctx(seats)).is_err());
+                e.meme_pick(s, &id, &hand[0].media_id, &ctx(seats)).unwrap();
+                assert_eq!(json!(e.public_snapshot())["photoMeme"]["entries"], json!([]));
+            }
+            e.tick(None, &ShowCtx { now_ms: e.next_wake_ms().unwrap(), ..ctx(seats) });
+            if seats.len() > 1 {
+                let frame = json!(e.public_snapshot());
+                let vote = &frame["photoMeme"];
+                assert_eq!(vote["stage"], "voting");
+                for entry in vote["entries"].as_array().unwrap() {
+                    assert!(entry.get("seatId").is_none() && entry.get("name").is_none());
+                }
+                let own = &e.sentence_mine(seats)[0].2;
+                assert_eq!(e.meme_vote(&seats[0], &id, own, &ctx(seats)), Err(ShowError::SelfVote));
+                e.meme_vote(&seats[1], &id, own, &ctx(seats)).unwrap();
+                next(&mut e, &src, seats);
+                assert_eq!(reveal_data(&e).points["ann"], points::SENTENCE_CROWN + points::SENTENCE_VOTE);
+            }
+            let frame = json!(e.public_snapshot());
+            assert_eq!(frame["photoMeme"]["stage"], "revealed");
+            assert_eq!(frame["photoMeme"]["entries"].as_array().unwrap().len(), seats.len());
+            assert!(frame["photoMeme"]["entries"][0]["seatId"].is_string());
+        }
+    }
+
+    fn legacy_caption(e: &mut ShowEngine, kind: RoundKind, truth: &str) {
+        let r = &mut e.run.as_mut().unwrap().deck.receipts[3];
+        r.kind = kind;
+        r.choices.clear();
+        r.allow_text = true;
+        r.key = AnswerKey::Sentence { truth: (kind == RoundKind::FakeCaption).then(|| truth.into()), author_name: None, seed: 7, max_chars: MAX_TEXT_ANSWER_CHARS, preloaded: vec![] };
     }
 
     #[test]
@@ -6488,6 +6603,7 @@ mod tests {
         let seats = [seat("ann"), seat("bob")];
         let mut e = ShowEngine::default();
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act1Receipts }, &src, &seats).unwrap();
+        legacy_caption(&mut e, RoundKind::FakeCaption, "Christmas dinner");
         jump_round(&mut e, &src, &seats, 3);
         let rid = round_id(&e);
         for text in ["Christmas dinner", "  CHRISTMAS  dinner ", "Christmas\ndinner"] {
@@ -6584,16 +6700,16 @@ mod tests {
             m
         }).collect();
         let deck = ShowDeck::build(&src, 1, 7);
-        assert_eq!(deck.receipts.len(), 30);
-        assert_eq!(deck.receipts.iter().filter(|r| r.kind == RoundKind::PhotoDate).count(), 3);
+        assert_eq!(deck.receipts.len(), 12);
         assert!(!deck.lineup().to_string().contains("real caption"));
-        for kind in [RoundKind::WhoSubmitted, RoundKind::GuessCaption, RoundKind::CaptionThis, RoundKind::FakeCaption] {
-            assert!(deck.receipts.iter().any(|r| r.kind == kind));
+        for (kind, count) in [(RoundKind::ZoomRoulette, 4), (RoundKind::PhotoMeme, 3), (RoundKind::PhotoAward, 4), (RoundKind::PhotoOfTheYear, 1)] {
+            assert_eq!(deck.receipts.iter().filter(|r| r.kind == kind).count(), count);
         }
         for kind in [RoundKind::CaptionThis, RoundKind::FakeCaption] {
             let mut e = ShowEngine::with_seed(7);
             gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act1Receipts }, &src, &seats).unwrap();
-            let at = kind_at(&e, kind)[0];
+            legacy_caption(&mut e, kind, "real caption 3");
+            let at = 3;
             for replay in [false, true] {
                 jump_round(&mut e, &src, &seats, at);
                 let rid = round_id(&e);
@@ -6702,6 +6818,11 @@ mod tests {
         let mut e = ShowEngine::default();
         for replay in [false, true] {
             gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act1Receipts }, &src, &seats).unwrap();
+            let r = &mut e.run.as_mut().unwrap().deck.receipts[0];
+            let (day_of_year, iso) = photo_date(&src.media[0]).unwrap();
+            r.kind = RoundKind::PhotoDate;
+            r.choices.clear();
+            r.key = AnswerKey::Date2026 { day_of_year, iso };
             next(&mut e, &src, &seats);
             let rid = round_id(&e);
             let public = serde_json::to_string(&e.public_snapshot()).unwrap();
@@ -7353,7 +7474,7 @@ mod tests {
         src.media[4].status = SubmissionStatus::Rejected;
         let deck = ShowDeck::build(&src, 7, 99);
         let kinds: Vec<RoundKind> = deck.receipts.iter().map(|r| r.kind).collect();
-        assert_eq!(kinds, vec![RoundKind::WhoSubmitted, RoundKind::GuessCaption, RoundKind::CaptionThis]);
+        assert_eq!(kinds, vec![RoundKind::ZoomRoulette, RoundKind::ZoomRoulette, RoundKind::ZoomRoulette, RoundKind::PhotoMeme, RoundKind::PhotoMeme, RoundKind::PhotoAward, RoundKind::PhotoOfTheYear]);
         assert!(deck.receipts.iter().all(|r| r.choices.iter().enumerate().all(|(i, c)| c.id == format!("c{i}"))));
         assert_eq!(deck.freeze.len(), 1);
         assert_eq!(deck.freeze[0].media.as_ref().unwrap().media_id, "v1");
@@ -10539,7 +10660,7 @@ something  ".into();
         advance_to(&mut e, &src, &seats, |p| p.kind == RoundKind::PersonalJeopardy);
         gm(&mut e, ShowGmCommand::ShowJeopardyPick { category: 0, row: 0, expect_version: None }, &src, &seats).unwrap();
         let j = e.public_snapshot().view.quiz().and_then(|q| q.jeopardy.clone()).unwrap();
-        assert_eq!((j.faceoff_gold_seat_id.as_deref(), j.faceoff_coral_seat_id.as_deref()), (Some("ann"), Some("bob")), "Jeopardy keeps the rotation");
+        assert!(j.tried_seat_ids.is_empty() && j.cooldown_seat_id.is_none());
         // A playtest with one phone: the author is the only possible rep.
         let solo = [seat("dee")];
         let mut e = to_board(&feud_board_source(), &solo);
@@ -10572,7 +10693,7 @@ something  ".into();
         }).collect(), ..Default::default() };
         src.media.push(media("v", "ann", MediaKind::Video, "", AssignedAct::Unassigned, Some(2.0)));
         src.media.push(media("m", "ann", MediaKind::Photo, "", AssignedAct::Unassigned, None));
-        assert_eq!(ShowDeck::build(&src, 1, 1).receipts.len(), 1);
+        assert_eq!(ShowDeck::build(&src, 1, 1).receipts.len(), 2);
         src.media[1].status = SubmissionStatus::Rejected;
         // D-38 reserves each selected prompt for just one home. With a custom
         // grid of unrelated clues, every unassigned prompt remains available.
@@ -10662,16 +10783,19 @@ something  ".into();
             src.media.push(media(id, "bob", MediaKind::Photo, "", act, None));
         }
         let deck = ShowDeck::build(&src, 1, 9);
-        assert_eq!(deck.receipts.len(), 14);
-        let ids: Vec<_> = deck.receipts.iter().filter_map(|r| r.media.as_ref().map(|m| m.media_id.as_str())).collect();
+        assert_eq!(deck.receipts.len(), 12);
+        let ids: Vec<_> = deck.photos.iter().filter_map(|r| r.media.as_ref().map(|m| m.media_id.as_str())).collect();
         assert_eq!(ids, ["first", "a0", "b", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10"]);
-        assert_eq!(deck.receipts[1].title, "Who said this?");
-        assert_eq!(deck.receipts[1].note.as_deref(), Some("Said by BOB (submitted by ANN)"));
+        let mut fallback = src.clone();
+        fallback.media.clear();
+        let deck = ShowDeck::build(&fallback, 1, 9);
+        assert_eq!(deck.receipts[0].title, "Who said this?");
+        assert_eq!(deck.receipts[0].note.as_deref(), Some("Said by BOB (submitted by ANN)"));
         let reel = scrapbook_photos(&src.media, &src.prompts);
         assert_eq!(reel.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["only"]);
-        src.prompts[0].category = PromptCategory::AwardNomination;
-        let deck = ShowDeck::build(&src, 1, 9);
-        assert_eq!(deck.receipts[1].note.as_deref(), Some("Nominated: BOB (by ANN)"));
+        fallback.prompts[0].category = PromptCategory::AwardNomination;
+        let deck = ShowDeck::build(&fallback, 1, 9);
+        assert_eq!(deck.receipts[0].note.as_deref(), Some("Nominated: BOB (by ANN)"));
         p.about_member_id = Some("gone".into());
         assert_eq!(prompt_subject(&p, &src.members), "ann");
         p.about_member_id = Some("bob".into());
@@ -10830,7 +10954,7 @@ something  ".into();
         let s = e.public_snapshot();
         assert!(s.round_timer.is_none() && s.live_picks.is_none(), "host-paced");
         let j = jeo(&e);
-        assert_eq!((j.phase, j.clues_left, j.picking_team), (JeopardyPhase::Board, 9, FeudTeam::Gold));
+        assert_eq!((j.phase, j.clues_left, j.picking_seat_id.as_deref()), (JeopardyPhase::Board, 9, Some("ann")));
         assert_eq!(j.categories[0].clues.iter().map(|c| c.value).collect::<Vec<_>>(), JEOPARDY_VALUES[..3]);
         let host = e.host_cues().jeopardy_board.unwrap();
         assert_eq!(host.categories.len(), 3);
@@ -10847,15 +10971,12 @@ something  ".into();
         assert_eq!(e.jeopardy_subject(&seats).map(|(s, ..)| s), Some(subject.clone()), "only the subject's phone is told");
         let j = jeo(&e);
         assert_eq!(j.phase, JeopardyPhase::Clue);
-        assert_ne!(j.faceoff_gold_seat_id.as_deref(), Some(subject.as_str()));
-        assert_ne!(j.faceoff_coral_seat_id.as_deref(), Some(subject.as_str()));
-        // The subject and the non-reps cannot buzz; nothing they send bumps the version.
+        assert!(j.tried_seat_ids.is_empty());
         let rid = round_id(&e);
         let v0 = e.version();
         assert_eq!(jbuzz(&mut e, &seat(&subject), &rid, &seats), Err(ShowError::AuthorLocked));
-        let bench = seats.iter().find(|s| s.id != subject && Some(s.id.as_str()) != j.faceoff_gold_seat_id.as_deref() && Some(s.id.as_str()) != j.faceoff_coral_seat_id.as_deref());
-        if let Some(b) = bench {
-            assert_eq!(jbuzz(&mut e, b, &rid, &seats), Err(ShowError::NotRep));
+        for other in seats.iter().filter(|s| s.id != subject) {
+            assert_eq!(jbuzz(&mut e.clone(), other, &rid, &seats), Ok(Outcome::Changed));
         }
         assert_eq!(jbuzz(&mut e, &seats[0], "stale", &seats), Err(ShowError::StaleRound));
         assert_eq!(e.version(), v0);
@@ -10867,7 +10988,7 @@ something  ".into();
         gm(&mut e, JBACK, &src, &seats).unwrap();
         let j = jeo(&e);
         assert_eq!((j.phase, j.revealed_answer, j.clues_left), (JeopardyPhase::Board, None, 8));
-        assert!(j.categories[0].clues[0].solved && j.categories[0].clues[0].winner_team.is_none());
+        assert!(j.categories[0].clues[0].solved && j.categories[0].clues[0].winner_seat_id.is_none());
         assert!(gm(&mut e, jpick(0, 0), &src, &seats).is_err(), "a done square stays shut");
     }
 
@@ -10969,11 +11090,11 @@ something  ".into();
             src.media.push(media(&format!("video{i}"), "bob", MediaKind::Video, "", AssignedAct::FreezeFrame, Some(1.0)));
         }
         let deck = ShowDeck::build(&src, 1, 9);
-        assert_eq!((deck.receipts.len(), deck.freeze.len()), (14, 13));
+        assert_eq!((deck.receipts.len(), deck.freeze.len()), (12, 13));
         let seats = [seat("ann"), seat("bob"), seat("cy")];
         let mut e = to_jeopardy(&src, &seats);
         guest_leaves(&mut e, "ann", &seats[1..]);
-        assert_eq!(jeo(&e).picking_seat_id.as_deref(), Some("cy"));
+        assert_eq!(jeo(&e).picking_seat_id.as_deref(), Some("bob"));
         e.seats_changed(&ctx(&[]));
         assert!(jeo(&e).picking_seat_id.is_none());
         e.seats_changed(&ctx(&seats[1..2]));
@@ -10997,7 +11118,7 @@ something  ".into();
         jbuzz(&mut e, &seats[0], &rid, &seats).unwrap();
         gm(&mut e, judge(true), &src, &seats).unwrap();
         gm(&mut e, JBACK, &src, &seats).unwrap();
-        assert_eq!(jeo(&e).picking_seat_id, Some(seats[2].id.clone()));
+        assert_eq!(jeo(&e).picking_seat_id, Some(seats[0].id.clone()));
         assert!(pick(&mut e, 2, &rid).is_err());
         gm(&mut e, jpick(1, 1), &src, &seats).unwrap();
         jbuzz(&mut e, &seats[2], &rid, &seats).unwrap();
@@ -11007,9 +11128,9 @@ something  ".into();
         gm(&mut e, jpick(2, 1), &src, &seats).unwrap();
         gm(&mut e, JSKIP, &src, &seats).unwrap();
         gm(&mut e, JBACK, &src, &seats).unwrap();
-        assert_eq!(jeo(&e).picking_seat_id, Some(seats[1].id.clone()));
+        assert_eq!(jeo(&e).picking_seat_id, Some(seats[2].id.clone()));
         e.seats_changed(&ctx(&seats[2..]));
-        assert_eq!(jeo(&e).picking_seat_id, Some(seats[3].id.clone()));
+        assert_eq!(jeo(&e).picking_seat_id, Some(seats[2].id.clone()));
         e.seats_changed(&ctx(&seats[..1]));
         assert_eq!(jeo(&e).picking_seat_id, Some(seats[0].id.clone()));
         e.seats_changed(&ctx(&seats));
@@ -11021,73 +11142,44 @@ something  ".into();
         let src = DeckSource { members: members(), ..Default::default() };
         let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
         let mut e = to_jeopardy(&src, &seats);
-        assert!(gm(&mut e, judge(true), &src, &seats).is_err(), "nothing to judge on the board");
-        // Built-in clue: Gold's rep (ann) buzzes, misses; Coral's rep (bob) rebounds and gets it.
+        let rid = round_id(&e);
+        let v = e.version();
         gm(&mut e, jpick(0, 1), &src, &seats).unwrap();
-        assert!(gm(&mut e, jpick(1, 1), &src, &seats).is_err(), "one clue at a time");
-        let rid = round_id(&e);
-        let v0 = e.version();
-        assert_eq!(jbuzz(&mut e, &seats[0], &rid, &seats), Ok(Outcome::Changed));
-        assert_eq!(jbuzz(&mut e, &seats[1], &rid, &seats), Ok(Outcome::Unchanged), "too late");
-        assert_eq!(e.version(), v0, "buzzes never bump the version");
-        let j = jeo(&e);
-        assert_eq!((j.phase, j.buzzed_seat_id.as_deref(), j.buzzed_team), (JeopardyPhase::Answering, Some("ann"), Some(FeudTeam::Gold)));
-        assert!(gm(&mut e, ShowGmCommand::ShowFeudSwapRep { team: FeudTeam::Gold, expect_version: None }, &src, &seats).is_err(), "no swaps after the buzz");
-        gm(&mut e, judge(false), &src, &seats).unwrap();
-        let j = jeo(&e);
-        assert_eq!((j.phase, j.buzzed_seat_id.as_deref(), j.tried_teams.clone()), (JeopardyPhase::Rebound, Some("bob"), vec![FeudTeam::Gold]));
+        assert!(gm(&mut e, judge(true), &src, &seats).is_err());
+        assert_eq!(jbuzz(&mut e, &seats[3], &rid, &seats), Ok(Outcome::Changed));
+        assert_eq!(jbuzz(&mut e, &seats[0], &rid, &seats), Ok(Outcome::Unchanged));
+        assert_eq!(e.version(), v + 1);
+        assert_eq!(jeo(&e).buzzed_seat_id.as_deref(), Some("dee"));
         gm(&mut e, judge(true), &src, &seats).unwrap();
-        let j = jeo(&e);
-        assert_eq!((j.phase, j.team_scores, j.picking_team), (JeopardyPhase::Revealed, FeudTeamScores { gold: 0, coral: 400 }, FeudTeam::Coral));
-        assert_eq!(j.last_result, Some(JeopardyResult { winner_team: Some(FeudTeam::Coral), seat_id: Some("bob".into()), value: 400 }));
-        assert!(e.scores().values().all(|v| *v == 0), "Jeopardy pays at the end of the board");
+        assert_eq!(jeo(&e).categories[0].clues[1].winner_seat_id.as_deref(), Some("dee"));
         gm(&mut e, JBACK, &src, &seats).unwrap();
-        // A miss and a missed rebound: nobody scores.
-        gm(&mut e, jpick(1, 2), &src, &seats).unwrap();
-        // Swap Rep before the buzz: Coral's buzzer moves from dee (next in the rotation) to bob.
-        let coral = jeo(&e).faceoff_coral_seat_id.unwrap();
-        gm(&mut e, ShowGmCommand::ShowFeudSwapRep { team: FeudTeam::Coral, expect_version: None }, &src, &seats).unwrap();
-        let swapped = jeo(&e).faceoff_coral_seat_id.unwrap();
-        assert_ne!(coral, swapped);
-        jbuzz(&mut e, &seat(&swapped), &rid, &seats).unwrap();
-        gm(&mut e, judge(false), &src, &seats).unwrap();
-        gm(&mut e, judge(false), &src, &seats).unwrap();
-        let j = jeo(&e);
-        assert_eq!((j.phase, j.last_result.as_ref().and_then(|r| r.winner_team)), (JeopardyPhase::Revealed, None));
-        gm(&mut e, JBACK, &src, &seats).unwrap();
-        // Gold gets one right.
-        gm(&mut e, jpick(2, 0), &src, &seats).unwrap();
-        let gold = jeo(&e).faceoff_gold_seat_id.unwrap();
-        jbuzz(&mut e, &seat(&gold), &rid, &seats).unwrap();
+        gm(&mut e, jpick(1, 0), &src, &seats).unwrap();
+        for s in &seats[..3] {
+            assert_eq!(jeo(&e).phase, JeopardyPhase::Clue);
+            assert!(jbuzz(&mut e, &seats[3], &rid, &seats).is_err());
+            jbuzz(&mut e, s, &rid, &seats).unwrap();
+            gm(&mut e, judge(false), &src, &seats).unwrap();
+            assert!(jeo(&e).tried_seat_ids.contains(&s.id));
+            assert!(jbuzz(&mut e, s, &rid, &seats).is_err());
+            assert_eq!(jeo(&e).player_scores[&s.id], -200);
+        }
+        assert!(jeo(&e).cooldown_seat_id.is_none());
+        jbuzz(&mut e, &seats[3], &rid, &seats).unwrap();
         gm(&mut e, judge(true), &src, &seats).unwrap();
-        gm(&mut e, JBACK, &src, &seats).unwrap();
-        // End Jeopardy (GM Next): each team member gets the team's total, and the reveal says so.
-        let before = e.scores();
+        assert!(e.scores().values().all(|v| *v == 0));
         next(&mut e, &src, &seats);
-        let s = e.public_snapshot();
-        assert_eq!(s.view.step(), ShowStep::Reveal);
-        assert_eq!(jeo(&e).phase, JeopardyPhase::Done);
-        let rd = reveal_data(&e);
-        let delta: BTreeMap<String, i64> = s.scores.iter().map(|(k, v)| (k.clone(), v - before.get(k).copied().unwrap_or(0))).filter(|(_, d)| *d != 0).collect();
-        assert_eq!(rd.points, delta);
-        assert_eq!(rd.points, BTreeMap::from([("ann".into(), 200), ("bob".into(), 400), ("cy".into(), 200), ("dee".into(), 400)]));
-        assert_eq!(rd.winner_seat_ids, vec!["bob".to_string(), "dee".to_string()]);
-        assert_eq!(rd.note.as_deref(), Some("Team Coral wins Personal Jeopardy, 400 to 200!"));
-        // A replay (#v2) plays but pays nothing.
         let total = e.scores();
+        assert_eq!(jeo(&e).phase, JeopardyPhase::Done);
+        assert_eq!(total["dee"], 600);
+        assert_eq!(total["ann"], -200);
+        assert_eq!(reveal_data(&e).points, jeo(&e).player_scores);
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
-        advance_to(&mut e, &src, &seats, |p| p.kind == RoundKind::PersonalJeopardy);
-        assert!(round_id(&e).ends_with("#v2"));
-        gm(&mut e, jpick(0, 0), &src, &seats).unwrap();
-        let rep = jeo(&e).faceoff_gold_seat_id.unwrap();
-        let rid = round_id(&e);
-        jbuzz(&mut e, &seat(&rep), &rid, &seats).unwrap();
-        gm(&mut e, judge(true), &src, &seats).unwrap();
+        let at = kind_at(&e, RoundKind::PersonalJeopardy)[0];
+        jump_round(&mut e, &src, &seats, at);
+        jwin(&mut e, &src, &seats, 0, 0, 0);
         next(&mut e, &src, &seats);
-        let rd = reveal_data(&e);
-        assert!(rd.already_scored && rd.points.is_empty());
-        let after = e.scores();
-        assert!(total.iter().all(|(k, v)| after.get(k) == Some(v)), "{total:?} vs {after:?}");
+        assert!(reveal_data(&e).already_scored && reveal_data(&e).points.is_empty());
+        assert_eq!(e.scores(), total);
     }
 
     /// A board whose answers were exposed on an earlier visit
@@ -11102,7 +11194,7 @@ something  ".into();
         gm(&mut e, jpick(1, 0), &src, &seats).unwrap();
         let won = i64::from(jeo(&e).active.unwrap().value);
         let rid = round_id(&e);
-        let gold = jeo(&e).faceoff_gold_seat_id.unwrap();
+        let gold = seats[0].id.clone();
         jbuzz(&mut e, &seat(&gold), &rid, &seats).unwrap();
         gm(&mut e, judge(true), &src, &seats).unwrap();
         gm(&mut e, JBACK, &src, &seats).unwrap();
@@ -11116,7 +11208,7 @@ something  ".into();
         assert_eq!(j.phase, JeopardyPhase::Board);
         assert!(j.categories[0].clues[1].solved, "the skipped square stays done");
         assert!(j.categories[1].clues[0].solved, "the won square stays done");
-        assert_eq!(i64::from(j.team_scores.gold), won, "the first visit's points carry over");
+        assert_eq!(j.player_scores[&gold], won, "the first visit carries over");
         assert!(gm(&mut e, jpick(0, 1), &src, &seats).is_err(), "an exposed square never plays again");
         // Also via Jump to Act (back to Act 2, then Act 3 again).
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act2FreezeFrame }, &src, &seats).unwrap();
@@ -11198,16 +11290,11 @@ something  ".into();
     // them, recorded when they are earned, whatever the roster does next.
     // -----------------------------------------------------------------------
 
-    /// `team`'s rep wins square (c, r) and the board goes back to the grid.
-    fn jwin(e: &mut ShowEngine, src: &DeckSource, seats: &[SeatRef], team: FeudTeam, c: usize, r: usize) -> i64 {
+    fn jwin(e: &mut ShowEngine, src: &DeckSource, seats: &[SeatRef], player: usize, c: usize, r: usize) -> i64 {
         gm(e, jpick(c, r), src, seats).unwrap();
         let j = jeo(e);
         let value = i64::from(j.active.unwrap().value);
-        let rep = match team {
-            FeudTeam::Gold => j.faceoff_gold_seat_id,
-            FeudTeam::Coral => j.faceoff_coral_seat_id,
-        }
-        .expect("a rep");
+        let rep = seats[player].id.clone();
         let rid = round_id(e);
         jbuzz(e, &seat(&rep), &rid, seats).unwrap();
         gm(e, judge(true), src, seats).unwrap();
@@ -11243,8 +11330,8 @@ something  ".into();
             let seats = [ga.clone(), bob.clone()];
             let mut e = to_jeopardy(&src, &seats);
             let (jat, fat) = (kind_at(&e, RoundKind::PersonalJeopardy)[0], kind_at(&e, RoundKind::FamilyFeud)[0]);
-            assert_eq!(jeo(&e).teams.gold, vec!["guest-a".to_string()]);
-            let won = jwin(&mut e, &src, &seats, FeudTeam::Gold, 0, 0);
+            assert_eq!(jeo(&e).picking_seat_id.as_deref(), Some("guest-a"));
+            let won = jwin(&mut e, &src, &seats, 0, 0, 0);
             if parked {
                 jump_round(&mut e, &src, &seats, fat);
             }
@@ -11255,8 +11342,8 @@ something  ".into();
                 jump_round(&mut e, &src, &after, jat);
             }
             let j = jeo(&e);
-            assert_eq!(j.teams.gold, vec!["guest-b".to_string()], "the newcomer is dealt onto Gold");
-            assert_eq!(j.team_scores.gold, won, "the TV still shows Gold's total");
+            assert!(!j.player_scores.contains_key("guest-b"));
+            assert_eq!(j.player_scores["guest-a"], won);
             next(&mut e, &src, &after);
             let rd = reveal_data(&e);
             assert_eq!(rd.points, BTreeMap::from([("guest-a".to_string(), won)]), "parked={parked}");
@@ -11296,14 +11383,14 @@ something  ".into();
         // Jeopardy.
         let seats = [ann.clone(), bob.clone()];
         let mut e = to_jeopardy(&src, &seats);
-        let v1 = jwin(&mut e, &src, &seats, FeudTeam::Gold, 0, 0);
+        let v1 = jwin(&mut e, &src, &seats, 0, 0, 0);
         let three = [ann.clone(), bob.clone(), gc.clone()];
         e.seats_changed(&ctx(&three));
-        assert_eq!(jeo(&e).teams.gold, vec!["ann".to_string(), "guest-c".to_string()]);
-        let v2 = jwin(&mut e, &src, &three, FeudTeam::Gold, 1, 0);
+        assert!(!jeo(&e).player_scores.contains_key("guest-c"));
+        let v2 = jwin(&mut e, &src, &three, 2, 1, 0);
         next(&mut e, &src, &three);
-        assert_eq!(reveal_data(&e).points, BTreeMap::from([("ann".to_string(), v1 + v2), ("guest-c".to_string(), v2)]));
-        assert_eq!(jeo(&e).team_scores, FeudTeamScores { gold: v1 + v2, coral: 0 });
+        assert_eq!(reveal_data(&e).points, BTreeMap::from([("ann".to_string(), v1), ("guest-c".to_string(), v2)]));
+        assert_eq!(jeo(&e).player_scores, reveal_data(&e).points);
         // Feud: the bank is the sum of the tiles each player's team flipped while they were on it.
         let mut e = to_board(&src, &seats);
         feud(&mut e, ShowGmCommand::ShowFeudSetControl { team: FeudTeam::Gold, expect_version: None }, &src, &seats).unwrap();
@@ -11326,8 +11413,8 @@ something  ".into();
         let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee"), seat("eve"), seat("fay")];
         let mut e = to_jeopardy(&src, &seats);
         let (jat, fat) = (kind_at(&e, RoundKind::PersonalJeopardy)[0], kind_at(&e, RoundKind::FamilyFeud)[0]);
-        let gold_before = jeo(&e).teams.gold;
-        let v1 = jwin(&mut e, &src, &seats, FeudTeam::Gold, 0, 0);
+        let gold_before = e.run.as_ref().unwrap().teams_view().gold;
+        let v1 = jwin(&mut e, &src, &seats, 0, 0, 0);
         jump_round(&mut e, &src, &seats, fat);
         // Shuffle until Gold's roster really changed.
         for _ in 0..8 {
@@ -11339,19 +11426,12 @@ something  ".into();
         let gold_after = feud_view(&e).teams.gold;
         assert_ne!(gold_after, gold_before);
         jump_round(&mut e, &src, &seats, jat);
-        let expected = seats.iter().find(|s| gold_after.contains(&s.id) && s.id != "ann").unwrap();
-        assert_eq!(jeo(&e).picking_seat_id.as_ref(), Some(&expected.id), "shuffle preserves counts and reassigns in join order");
-        let v2 = jwin(&mut e, &src, &seats, FeudTeam::Gold, 1, 0);
+        assert_eq!(jeo(&e).picking_seat_id.as_deref(), Some("ann"));
+        let v2 = jwin(&mut e, &src, &seats, 1, 1, 0);
         next(&mut e, &src, &seats);
-        let mut want: BTreeMap<String, i64> = BTreeMap::new();
-        for s in &gold_before {
-            *want.entry(s.clone()).or_default() += v1;
-        }
-        for s in &gold_after {
-            *want.entry(s.clone()).or_default() += v2;
-        }
+        let want = BTreeMap::from([("ann".to_string(), v1), ("bob".to_string(), v2)]);
         assert_eq!(reveal_data(&e).points, want);
-        assert_eq!(jeo(&e).team_scores, FeudTeamScores { gold: v1 + v2, coral: 0 });
+        assert_eq!(jeo(&e).player_scores, want);
     }
 
     // -----------------------------------------------------------------------
@@ -11591,12 +11671,12 @@ something  ".into();
                         gm(&mut e, jpick(c, r), &src, &seats).unwrap();
                         let team = if roll(2) == 0 { FeudTeam::Gold } else { FeudTeam::Coral };
                         let j = jeo(&e);
-                        let rep = if team == FeudTeam::Gold { j.faceoff_gold_seat_id.clone() } else { j.faceoff_coral_seat_id.clone() };
+                        let rep = seats.iter().find(|s| Some(&s.id) != j.cooldown_seat_id.as_ref() && Some(&s.id) != open_subject(&e).as_ref()).map(|s| s.id.clone());
                         if let Some(rep) = rep {
                             let rid = round_id(&e);
                             jbuzz(&mut e, &seat(&rep), &rid, &seats).unwrap();
                             let value = i64::from(j.active.unwrap().value);
-                            owed.entry(cur).or_default().earn(team, value, &on_team(&j.teams, team));
+                            owed.entry(cur).or_default().earn(team, value, &[rep]);
                             gm(&mut e, judge(true), &src, &seats).unwrap();
                             earned_any += 1;
                         } else {
@@ -11718,7 +11798,7 @@ something  ".into();
                     let want = pot.pay(if cur == jat { 1 } else { FEUD_POINT_SCALE });
                     assert_eq!(reveal_data(&e).points, want, "case {case}: {log:?}");
                     if cur == jat {
-                        assert_eq!(jeo(&e).team_scores, pot.totals(), "case {case}: {log:?}");
+                        assert_eq!(jeo(&e).player_scores, want, "case {case}: {log:?}");
                     } else {
                         let v = feud_view(&e);
                         assert_eq!(v.winner_team, pot.winner(), "case {case}: {log:?}");
@@ -11742,12 +11822,11 @@ something  ".into();
                 // The board on screen shows exactly the oracle's team totals.
                 if !settled.contains(&cur) {
                     let pot = owed.get(&cur);
-                    let shown = if cur == jat { jeo(&e).team_scores } else { FeudTeamScores { gold: i64::from(feud_view(&e).round_bank), coral: 0 } };
                     let want = pot.map_or(FeudTeamScores::default(), Ledger::totals);
                     if cur == jat {
-                        assert_eq!(shown, want, "case {case}: {log:?}");
+                        assert_eq!(jeo(&e).player_scores, pot.map_or_else(BTreeMap::new, |p| p.pay(1)), "case {case}: {log:?}");
                     } else {
-                        assert_eq!(shown.gold, want.gold + want.coral, "case {case}: {log:?}");
+                        assert_eq!(i64::from(feud_view(&e).round_bank), want.gold + want.coral, "case {case}: {log:?}");
                         assert_eq!(feud_view(&e).pot_by_team, want, "case {case}: {log:?}");
                     }
                 }
@@ -11801,7 +11880,7 @@ something  ".into();
         assert!(serde_json::from_value::<ShowRoomCommand>(json!({"type": "show-jeopardy-buzz", "roundId": "r1-a3-9"})).is_err(), "a buzz names its clue");
         assert!(serde_json::from_value::<ShowRoomCommand>(json!({"type": "show-jeopardy-pick", "category": 0, "row": 0})).is_err(), "GM only");
         assert_eq!(serde_json::to_value(RoundKind::PersonalJeopardy).unwrap(), "personal_jeopardy");
-        assert_eq!(serde_json::to_value(JeopardyPhase::Rebound).unwrap(), "rebound");
+        assert_eq!(serde_json::to_value(JeopardyPhase::Clue).unwrap(), "clue");
     }
 
 
@@ -11932,8 +12011,7 @@ something  ".into();
         let at = square_about(&e, "ann");
         gm(&mut e, jpick(at.0, at.1), &src, &seats).unwrap();
         assert_eq!(open_subject(&e).as_deref(), Some("ann"));
-        let j = jeo(&e);
-        assert_eq!((j.faceoff_gold_seat_id.as_deref(), j.faceoff_coral_seat_id.as_deref()), (Some("ann"), Some("bob")), "both slots full");
+        assert!(jeo(&e).tried_seat_ids.is_empty());
         assert_eq!(e.jeopardy_subject(&seats), None, "no lockout notice when the subject is their team's only phone");
         let wire = serde_json::to_string(&e.public_snapshot()).unwrap();
         assert!(!wire.contains("subject") && !wire.contains("\"answer\""), "{wire}");
@@ -11946,8 +12024,7 @@ something  ".into();
         let mut e = to_jeopardy(&src, &four);
         let at = square_about(&e, "ann");
         gm(&mut e, jpick(at.0, at.1), &src, &four).unwrap();
-        let j = jeo(&e);
-        assert!(j.faceoff_gold_seat_id.is_some() && j.faceoff_gold_seat_id.as_deref() != Some("ann"));
+        assert_eq!(e.jeopardy_subject(&four[..3]).unwrap().0, "ann");
         assert_eq!(e.jeopardy_subject(&four).map(|(s, ..)| s).as_deref(), Some("ann"));
         let rid = round_id(&e);
         assert_eq!(jbuzz(&mut e, &four[0], &rid, &four), Err(ShowError::AuthorLocked));
@@ -11968,7 +12045,7 @@ something  ".into();
         let mut e = to_jeopardy(&src, &solo);
         let at = square_about(&e, "ann");
         gm(&mut e, jpick(at.0, at.1), &src, &solo).unwrap();
-        assert_eq!(jeo(&e).faceoff_gold_seat_id.as_deref(), Some("ann"));
+        assert!(jeo(&e).cooldown_seat_id.is_none());
         assert_eq!(e.jeopardy_subject(&solo), None);
         let rid = round_id(&e);
         assert_eq!(jbuzz(&mut e, &solo[0], &rid, &solo), Ok(Outcome::Changed));
@@ -11976,48 +12053,20 @@ something  ".into();
     }
 
     #[test]
-    fn pr158_the_rebound_goes_to_a_connected_teammate() {
-        let src = DeckSource { members: members(), ..Default::default() };
-        // Gold: ann, cy. Coral: bob, dee.
-        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+    fn d39_cooldown_lifts_when_only_two_remain() {
+        let src = DeckSource::default();
+        let seats = [seat("ann"), seat("bob"), seat("cy")];
         let mut e = to_jeopardy(&src, &seats);
-        gm(&mut e, jpick(0, 0), &src, &seats).unwrap();
+        jwin(&mut e, &src, &seats, 0, 0, 0);
         let rid = round_id(&e);
-        assert_eq!(jeo(&e).faceoff_coral_seat_id.as_deref(), Some("bob"));
-        jbuzz(&mut e, &seats[0], &rid, &seats).unwrap();
-        // Coral's rep drops while ann answers: dee takes Coral's slot.
-        let left = [seat("ann"), seat("cy"), seat("dee")];
-        assert_eq!(e.seats_changed(&ctx(&left)), Outcome::Changed);
-        let j = jeo(&e);
-        assert_eq!((j.phase, j.buzzed_seat_id.as_deref(), j.faceoff_coral_seat_id.as_deref()), (JeopardyPhase::Answering, Some("ann"), Some("dee")));
-        gm(&mut e, judge(false), &src, &left).unwrap();
-        let j = jeo(&e);
-        assert_eq!((j.phase, j.buzzed_seat_id.as_deref(), j.buzzed_team), (JeopardyPhase::Rebound, Some("dee"), Some(FeudTeam::Coral)));
-        gm(&mut e, judge(true), &src, &left).unwrap();
-        assert_eq!(jeo(&e).last_result.and_then(|r| r.seat_id).as_deref(), Some("dee"));
-        gm(&mut e, JBACK, &src, &left).unwrap();
-        // The drop lands with the ruling itself (no seat change seen first): still a connected teammate.
-        let mut e = to_jeopardy(&src, &seats);
-        gm(&mut e, jpick(0, 0), &src, &seats).unwrap();
-        jbuzz(&mut e, &seats[0], &rid, &seats).unwrap();
-        gm(&mut e, judge(false), &src, &left).unwrap();
-        assert_eq!(jeo(&e).buzzed_seat_id.as_deref(), Some("dee"));
-        // The rebound rep drops mid-rebound: the slot (and the answer) pass to a teammate.
-        let back = [seat("ann"), seat("bob"), seat("cy")];
-        assert_eq!(e.seats_changed(&ctx(&back)), Outcome::Changed);
-        let j = jeo(&e);
-        assert_eq!((j.phase, j.buzzed_seat_id.as_deref(), j.faceoff_coral_seat_id.as_deref()), (JeopardyPhase::Rebound, Some("bob"), Some("bob")));
-        // Nobody left on Coral: a wrong answer reveals the clue (no rebound to an empty phone).
-        let mut e = to_jeopardy(&src, &seats);
-        gm(&mut e, jpick(0, 0), &src, &seats).unwrap();
-        jbuzz(&mut e, &seats[0], &rid, &seats).unwrap();
-        let gold = [seat("ann"), seat("cy")];
-        e.seats_changed(&ctx(&gold));
-        assert_eq!(jeo(&e).faceoff_coral_seat_id, None);
-        gm(&mut e, judge(false), &src, &gold).unwrap();
-        let j = jeo(&e);
-        assert_eq!((j.phase, j.buzzed_seat_id.as_deref()), (JeopardyPhase::Revealed, Some("ann")));
-        assert_eq!(j.last_result.and_then(|r| r.winner_team), None);
+        gm(&mut e, jpick(0, 1), &src, &seats).unwrap();
+        assert_eq!(jeo(&e).cooldown_seat_id.as_deref(), Some("ann"));
+        e.seats_changed(&ctx(&seats[..2]));
+        assert!(jeo(&e).cooldown_seat_id.is_none());
+        jbuzz(&mut e, &seats[0], &rid, &seats[..2]).unwrap();
+        gm(&mut e, judge(false), &src, &seats[..2]).unwrap();
+        assert!(jbuzz(&mut e, &seats[2], &rid, &seats[..2]).is_err());
+        jbuzz(&mut e, &seats[1], &rid, &seats[..2]).unwrap();
     }
 
     #[test]
@@ -12031,27 +12080,20 @@ something  ".into();
     }
 
     #[test]
-    fn pr158_losing_the_last_rebound_rep_reveals_the_clue() {
-        let src = DeckSource { members: members(), ..Default::default() };
-        // Gold: ann, cy. Coral: bob, dee.
-        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+    fn d39_when_everyone_misses_the_previous_picker_keeps_control() {
+        let src = DeckSource::default();
+        let seats = [seat("ann"), seat("bob")];
         let mut e = to_jeopardy(&src, &seats);
-        gm(&mut e, jpick(0, 0), &src, &seats).unwrap();
         let rid = round_id(&e);
-        jbuzz(&mut e, &seats[0], &rid, &seats).unwrap();
-        let one = [seat("ann"), seat("bob"), seat("cy")];
-        e.seats_changed(&ctx(&one));
-        gm(&mut e, judge(false), &src, &one).unwrap();
-        assert_eq!(jeo(&e).phase, JeopardyPhase::Rebound);
-        assert_eq!(jeo(&e).buzzed_seat_id.as_deref(), Some("bob"));
-        let gold = [seat("ann"), seat("cy")];
-        assert_eq!(e.seats_changed(&ctx(&gold)), Outcome::Changed);
-        let j = jeo(&e);
-        assert_eq!((j.phase, j.buzzed_seat_id.as_deref(), j.faceoff_coral_seat_id.as_deref()), (JeopardyPhase::Revealed, None, None));
-        assert_eq!(j.last_result.and_then(|r| r.winner_team), None);
-        assert!(gm(&mut e, judge(true), &src, &gold).is_err());
-        let j = jeo(&e);
-        assert_eq!(j.last_result.map(|r| (r.seat_id, r.winner_team)), Some((None, None)));
+        gm(&mut e, jpick(0, 0), &src, &seats).unwrap();
+        for s in &seats {
+            jbuzz(&mut e, s, &rid, &seats).unwrap();
+            gm(&mut e, judge(false), &src, &seats).unwrap();
+        }
+        assert_eq!(jeo(&e).phase, JeopardyPhase::Revealed);
+        assert_eq!(jeo(&e).last_result.unwrap().winner_seat_id, None);
+        gm(&mut e, JBACK, &src, &seats).unwrap();
+        assert_eq!(jeo(&e).picking_seat_id.as_deref(), Some("ann"));
     }
 
     #[test]
@@ -12069,7 +12111,7 @@ something  ".into();
         assert!(b > a);
         let wire = serde_json::to_string(&e.public_snapshot()).unwrap();
         assert!(wire.contains(&format!("\"clueSeq\":{b}")), "{wire}");
-        let gold = seat(&jeo(&e).faceoff_gold_seat_id.unwrap());
+        let gold = seats[0].clone();
         assert_eq!(e.jeopardy_buzz(&gold, &rid, a, &ctx(&seats)), Err(ShowError::StaleRound), "the delayed buzz from clue A");
         assert_eq!(jeo(&e).phase, JeopardyPhase::Clue);
         assert_eq!(e.jeopardy_buzz(&gold, &rid, b, &ctx(&seats)), Ok(Outcome::Changed));

@@ -2142,11 +2142,19 @@
   flex-direction: column;
   gap: clamp(6px, 1vh, 10px);
 }
-.rr-hs-jp-scores {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: center;
+.rr-jp-leaders {
+  display: flex;
   gap: 8px;
+}
+.rr-jp-leaders .rr-hs-jp-team {
+  flex: 1 1 0;
+  background: var(--rr-sunbeam-300, #ffe08a);
+  align-items: center;
+}
+.rr-jp-leaders .rr-hs-jp-team > span:first-child {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .rr-hs-jp-team {
   display: flex;

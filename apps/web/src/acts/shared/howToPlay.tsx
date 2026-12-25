@@ -37,7 +37,7 @@ export const HOW_TO_PLAY: Record<HowToPlayPhase, HowToPlayGuide> = {
     title: "Act 1 — Receipts!",
     steps: [
       { emoji: "📸", title: "Watch the TV", line: "A real 2026 photo, stat, or quote drops on screen." },
-      { emoji: "📱", title: "Tap your answer", line: "Write a caption, spot the real one, or guess who sent the photo." },
+      { emoji: "📱", title: "Tap your answer", line: "Guess who sent it, pick a meme photo, then vote for your favorites." },
       { emoji: "🏆", title: "Score points", line: "Right answers win points and trigger live reveals." },
     ],
   },
@@ -62,7 +62,7 @@ export const HOW_TO_PLAY: Record<HowToPlayPhase, HowToPlayGuide> = {
     steps: [
       { emoji: "🗳️", title: "Lightning round", line: "Guess who said it or who got nominated, then meet the nominator." },
       { emoji: "🔔", title: "Family Feud (Teams!)", line: "Rotating 1-v-1 reps hit the BUZZER, shout answers, avoid 3 strikes!" },
-      { emoji: "💎", title: "Personal Jeopardy", line: "Pick on your phone when called. Your rep buzzes in and answers!" },
+      { emoji: "💎", title: "Personal Jeopardy", line: "Buzz in yourself. Win the clue to pick next. A miss costs points!" },
     ],
   },
   act5_wrapped_bingo: {

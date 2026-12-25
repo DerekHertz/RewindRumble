@@ -33,6 +33,8 @@ import {
   recentBursts,
   DUD_THUD,
   ROW_BOOM_TAKE,
+  ROW_BOOM_VOLUME,
+  ROW_AIRHORN_VOLUME,
   rowHit,
   rowHitSfx,
   sendCheer,
@@ -631,8 +633,9 @@ describe("DER-111: each row the goal walk reveals lands with a hit on the TV", (
 
   it("DER-124 sound: a boom is the recorded explosion (the airhorn joins on a bingo line); a dud is the same recording as a quiet, deeper thud", () => {
     const boom = rowHit(before, row1);
-    expect(rowHitSfx(boom)).toEqual([{ name: "boom", opts: { take: ROW_BOOM_TAKE } }]);
-    expect(rowHitSfx(boom && { ...boom, line: true })).toEqual([{ name: "boom", opts: { take: ROW_BOOM_TAKE } }, { name: "airhorn" }]);
+    expect([ROW_BOOM_VOLUME, DUD_THUD.volume, ROW_AIRHORN_VOLUME]).toEqual([0.35, 0.2, 0.55]);
+    expect(rowHitSfx(boom)).toEqual([{ name: "boom", opts: { take: ROW_BOOM_TAKE, volume: ROW_BOOM_VOLUME } }]);
+    expect(rowHitSfx(boom && { ...boom, line: true })).toEqual([{ name: "boom", opts: { take: ROW_BOOM_TAKE, volume: ROW_BOOM_VOLUME } }, { name: "airhorn", opts: { volume: ROW_AIRHORN_VOLUME } }]);
     const thud = rowHitSfx(boom && { ...boom, kind: "dud" });
     expect(thud).toEqual([{ name: "boom", opts: { take: ROW_BOOM_TAKE, ...DUD_THUD } }]);
     expect(thud[0]!.opts!.volume!).toBeLessThan(0.5);

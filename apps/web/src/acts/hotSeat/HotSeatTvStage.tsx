@@ -25,6 +25,7 @@ import {
   isReadRoomKind,
   isTwoSided,
   jeopardyBanner,
+  jeopardyMoney,
   jeopardyResultLine,
   repOf,
   repsVersus,
@@ -118,7 +119,7 @@ export function HotSeatTvStage({ show, snapshot, membersById, reactions, survey 
       ) : show.jeopardy ? (
         <>
           <Marquee surveyAct={survey} prompt={show.prompt} roundIndex={show.roundIndex} totalRounds={show.totalRounds} />
-          <JeopardyStage jeopardy={show.jeopardy} members={members} note={show.step === "reveal" ? show.revealData.note : undefined} />
+          <JeopardyStage players={snapshot.players.filter((p) => p.connected).map((p) => p.memberId)} jeopardy={show.jeopardy} members={members} note={show.step === "reveal" ? show.revealData.note : undefined} />
           {show.step === "reveal" ? <AdvanceCountdown timer={show.advanceTimer} /> : null}
         </>
       ) : show.feud ? (
@@ -1111,15 +1112,11 @@ export function SentenceStage({
 // DER-77 Personal Jeopardy
 // ---------------------------------------------------------------------------
 
-/**
- * Gold · clues left · Coral, then the board (and whose pick it is) or the open clue (reps, buzz status, and the answer
- * once it is over). `done` is the board's reveal: every square, the final totals and `note` (who won).
- */
-function JeopardyStage({ jeopardy, members, note }: { jeopardy: JeopardyPublicState; members: Record<string, HotSeatMember>; note?: string }) {
+function JeopardyStage({ jeopardy, members, note, players }: { players: string[]; jeopardy: JeopardyPublicState; members: Record<string, HotSeatMember>; note?: string }) {
   const onBoard = jeopardy.phase === "board" || jeopardy.phase === "done" || !jeopardy.active;
   return (
     <div className="rr-hs-jp" data-testid="hotseat-jeopardy" data-phase={jeopardy.phase}>
-      <JeopardyScores jeopardy={jeopardy} />
+      <JeopardyScores jeopardy={jeopardy} members={members} players={players} />
       {onBoard ? (
         <>
           <JeopardyBoard jeopardy={jeopardy} />
@@ -1128,11 +1125,11 @@ function JeopardyStage({ jeopardy, members, note }: { jeopardy: JeopardyPublicSt
               {note ?? jeopardyBanner(jeopardy, members)}
             </p>
           ) : (
-            <p className={`rr-hs-jp-banner is-${jeopardy.pickingTeam}`} data-testid="hotseat-jeopardy-banner">
+            <p className="rr-hs-jp-banner" data-testid="hotseat-jeopardy-banner">
               {jeopardy.pickingSeatId ? (
                 <>
                   <Avatar member={members[jeopardy.pickingSeatId]} fallbackName={memberName(members, jeopardy.pickingSeatId)} index={0} size={36} />
-                  🎯 {memberName(members, jeopardy.pickingSeatId)} (Team {FEUD_TEAM_LABEL[jeopardy.pickingTeam]}) — pick a square on your phone!
+                  🎯 {memberName(members, jeopardy.pickingSeatId)} — pick a square on your phone!
                 </>
               ) : jeopardyBanner(jeopardy, members)}
             </p>
@@ -1145,33 +1142,31 @@ function JeopardyStage({ jeopardy, members, note }: { jeopardy: JeopardyPublicSt
   );
 }
 
-function JeopardyScores({ jeopardy }: { jeopardy: JeopardyPublicState }) {
-  const { gold, coral } = jeopardy.teamScores;
-  const done = jeopardy.phase === "done";
-  const chip = (team: FeudTeam) => {
-    const picking = jeopardy.phase === "board" && jeopardy.pickingTeam === team;
-    const won = done && jeopardy.teamScores[team] > 0 && jeopardy.teamScores[team] >= jeopardy.teamScores[team === "gold" ? "coral" : "gold"];
-    return (
-      <span
-        className={`rr-hs-jp-team is-${team}${picking ? " is-picking" : ""}${won ? " is-winner" : ""}`}
-        data-team={team}
-        data-score={jeopardy.teamScores[team]}
-      >
-        <span className="rr-hs-jp-team-name">{FEUD_TEAM_LABEL[team]}</span>
-        <b className="rr-hs-jp-team-score">{jeopardy.teamScores[team]}</b>
-      </span>
-    );
-  };
+function JeopardyScores({ jeopardy, members, players }: { jeopardy: JeopardyPublicState; members: Record<string, HotSeatMember>; players: string[] }) {
+  const scores = jeopardy.playerScores;
+  const ids = [...new Set([...players, ...Object.keys(scores)])].sort((a, b) => (scores[b] ?? 0) - (scores[a] ?? 0));
+  const [page, setPage] = useState(0);
+  const pages = Math.max(1, Math.ceil(ids.length / 4));
+  useEffect(() => {
+    if (pages === 1) return;
+    const timer = window.setInterval(() => setPage((n) => n + 1), 4000);
+    return () => window.clearInterval(timer);
+  }, [pages]);
+  const start = (page % pages) * 4;
   return (
-    <div className="rr-hs-jp-scores" data-testid="hotseat-jeopardy-scores" data-gold={gold} data-coral={coral}>
-      {chip("gold")}
-      <span className="rr-hs-jp-left">{done ? "Final" : `${jeopardy.cluesLeft} ${jeopardy.cluesLeft === 1 ? "clue" : "clues"} left`}</span>
-      {chip("coral")}
+    <div className="rr-jp-leaders" data-testid="hotseat-jeopardy-scores">
+      {ids.slice(start, start + 4).map((id, i) => (
+        <div className="rr-hs-jp-team" data-score={scores[id] ?? 0} key={id}>
+          <span>{start + i + 1}. {memberName(members, id)}</span>
+          {jeopardy.phase === "board" && id === jeopardy.pickingSeatId && <span aria-label="Picking">🎯</span>}
+          {id === jeopardy.cooldownSeatId && <span aria-label="Cooling off">🔥</span>}
+          <b className="rr-hs-jp-team-score">{jeopardyMoney(scores[id] ?? 0)}</b>
+        </div>
+      ))}
     </div>
   );
 }
 
-/** Category columns of 200 / 400 / 600 squares; a solved square shows who won it (or nothing, when nobody did). */
 function JeopardyBoard({ jeopardy }: { jeopardy: JeopardyPublicState }) {
   const rows = Math.max(1, ...jeopardy.categories.map((c) => c.clues.length));
   return (
@@ -1199,16 +1194,16 @@ function JeopardyColumn({ title, clues, category, rows }: { title: string; clues
         return (
           <span
             key={row}
-            className={`rr-hs-jp-square${sq.solved ? " is-solved" : ""}${sq.winnerTeam ? ` is-${sq.winnerTeam}` : ""}`}
+            className={`rr-hs-jp-square${sq.solved ? " is-solved" : ""}`}
             data-testid="hotseat-jeopardy-square"
             data-category={category}
             data-row={row}
             data-value={sq.value}
             data-solved={sq.solved ? "true" : "false"}
-            data-winner={sq.winnerTeam}
-            aria-label={sq.solved ? `${title} ${sq.value}: ${sq.winnerTeam ? `won by Team ${FEUD_TEAM_LABEL[sq.winnerTeam]}` : "nobody got it"}` : `${title} for ${sq.value}`}
+            data-winner={sq.winnerSeatId}
+            aria-label={sq.solved ? `${title} ${sq.value}: ${sq.winnerSeatId ? "solved" : "nobody got it"}` : `${title} for ${sq.value}`}
           >
-            {sq.solved ? (sq.winnerTeam ? <small>{FEUD_TEAM_LABEL[sq.winnerTeam]}</small> : null) : sq.value}
+            {sq.solved ? (sq.winnerSeatId ? <small>✓</small> : null) : sq.value}
           </span>
         );
       })}
@@ -1222,7 +1217,6 @@ function JeopardyClueCard({ jeopardy, members }: { jeopardy: JeopardyPublicState
   const media = active.media;
   const hasPhoto = !!media?.url;
   const revealed = jeopardy.phase === "revealed";
-  const reps = repsVersus(jeopardy, members);
   return (
     <>
       <article
@@ -1254,7 +1248,7 @@ function JeopardyClueCard({ jeopardy, members }: { jeopardy: JeopardyPublicState
         </div>
       </article>
       {revealed ? (
-        <p className="rr-hs-jp-answer" data-testid="hotseat-jeopardy-answer" data-winner={jeopardy.lastResult?.winnerTeam}>
+        <p className="rr-hs-jp-answer" data-testid="hotseat-jeopardy-answer" data-winner={jeopardy.lastResult?.winnerSeatId}>
           <span className="rr-hs-jp-answer-head">
             <span>Answer</span>
             <span className="rr-hs-jp-result" data-testid="hotseat-jeopardy-result">
@@ -1268,10 +1262,7 @@ function JeopardyClueCard({ jeopardy, members }: { jeopardy: JeopardyPublicState
         </p>
       ) : (
         <footer className="rr-hs-jp-foot">
-          <p className="rr-hs-jp-reps" data-testid="hotseat-jeopardy-reps">
-            {reps ? `📣 ${reps}` : "📣 Reps to the buzzers!"}
-          </p>
-          <p className={`rr-hs-jp-banner${jeopardy.buzzedTeam ? ` is-${jeopardy.buzzedTeam}` : ""}`} data-testid="hotseat-jeopardy-status">
+          <p className="rr-hs-jp-banner" data-testid="hotseat-jeopardy-status">
             {jeopardyBanner(jeopardy, members)}
           </p>
         </footer>

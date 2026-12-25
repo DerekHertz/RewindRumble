@@ -609,10 +609,10 @@ export function feudSfx(prev: FeudCue | null, next: FeudCue | null): Array<"feud
 }
 
 // ---------------------------------------------------------------------------
-// DER-77 Face-Off reps (Family Feud and Personal Jeopardy)
+// DER-77 Family Feud Face-Off reps
 // ---------------------------------------------------------------------------
 
-/** The two Face-Off reps a board names (Feud board or Jeopardy clue): only they may buzz. */
+/** The two Face-Off reps a Feud board names: only they may buzz. */
 export interface FaceoffReps {
   faceoffGoldSeatId?: string;
   faceoffCoralSeatId?: string;
@@ -664,12 +664,6 @@ export function jeopardyBuzzMessage(roundId: string, clueSeq: number): ShowRoomC
   return { type: "show-jeopardy-buzz", roundId, clueSeq };
 }
 
-export function jeopardyTeamOf(view: JeopardyPublicState, seatId: string): FeudTeam | null {
-  if (view.teams.gold.includes(seatId)) return "gold";
-  if (view.teams.coral.includes(seatId)) return "coral";
-  return null;
-}
-
 /** `show-jeopardy-subject`, kept by the phone: the open clue of `roundId` at `category`/`row` is about this seat. */
 export interface JeopardySubjectNotice {
   roundId: string;
@@ -681,62 +675,43 @@ export interface JeopardySubjectNotice {
 export function isJeopardySubject(notice: JeopardySubjectNotice | null | undefined, roundId: string, view: JeopardyPublicState): boolean {
   const a = view.active;
   if (!notice || !a || notice.roundId !== roundId) return false;
-  if (!(view.phase === "clue" || view.phase === "answering" || view.phase === "rebound")) return false;
+  if (!(view.phase === "clue" || view.phase === "answering")) return false;
   return notice.category === a.category && notice.row === a.row;
 }
 
-/** The team whose turn it is right now: the one that buzzed, or the rebounding team. */
-const answeringTeam = (view: JeopardyPublicState) => view.buzzedTeam;
+export function jeopardyMoney(score: number): string {
+  return (score < 0 ? "-$" : "$") + Math.abs(score);
+}
 
-/** The TV's status line for the open clue (board phase: whose pick it is). */
 export function jeopardyBanner(view: JeopardyPublicState, members: Record<string, HotSeatMember>): string {
-  const who = view.buzzedSeatId ? repLabel(memberName(members, view.buzzedSeatId)) : null;
-  const team = answeringTeam(view);
-  const teamName = team ? `Team ${FEUD_TEAM_LABEL[team]}` : "";
   switch (view.phase) {
     case "board":
-      return `Team ${FEUD_TEAM_LABEL[view.pickingTeam]}'s pick!`;
+      return view.pickingSeatId ? memberName(members, view.pickingSeatId) + " picks!" : "Pick a square";
     case "clue":
-      return "Reps: first to buzz answers!";
+      return view.triedSeatIds.length ? "Rebound! Buzz in!" : "Buzz in!";
     case "answering":
-      return who ? `🔔 ${who} buzzed in for ${teamName}!` : `🔔 ${teamName} buzzed in!`;
-    case "rebound":
-      return who ? `↩️ Rebound! ${who} answers for ${teamName}` : `↩️ Rebound! ${teamName}, your shot`;
+      return repLabel(memberName(members, view.buzzedSeatId ?? "")) + " buzzed first!";
     case "revealed":
       return jeopardyResultLine(view, members);
     case "done":
-      return "That's the board!";
+      return "Final scores";
   }
 }
 
-/** How the clue ended: who won its value, or nobody. */
 export function jeopardyResultLine(view: JeopardyPublicState, members: Record<string, HotSeatMember>): string {
   const r = view.lastResult;
-  if (!r?.winnerTeam) return "❌ Nobody got it!";
-  const who = r.seatId ? `${repLabel(memberName(members, r.seatId))} got it! ` : "";
-  return `✅ ${who}Team ${FEUD_TEAM_LABEL[r.winnerTeam]} +${r.value}`;
+  return r?.winnerSeatId ? repLabel(memberName(members, r.winnerSeatId)) + " +" + jeopardyMoney(r.value) : "Nobody got it";
 }
 
-/** The phone's status line for this seat on the open board (the buzzer and the subject card say the rest). */
 export function jeopardyPhoneStatus(view: JeopardyPublicState, seatId: string, members: Record<string, HotSeatMember>): string {
-  const mine = jeopardyTeamOf(view, seatId);
-  switch (view.phase) {
-    case "board":
-      return view.pickingTeam === mine ? "Your team's pick! Shout a square to the host" : `Team ${FEUD_TEAM_LABEL[view.pickingTeam]} is picking…`;
-    case "clue":
-      return "Reps: first to buzz answers!";
-    case "answering":
-    case "rebound":
-      if (view.buzzedSeatId === seatId) return view.phase === "rebound" ? "Rebound! Your answer, out loud!" : "You buzzed first! Say your answer out loud!";
-      return jeopardyBanner(view, members);
-    case "revealed":
-      return jeopardyResultLine(view, members);
-    case "done":
-      return "That's the board! Results are on the TV";
+  if (view.phase === "answering" && view.buzzedSeatId === seatId) return "You buzzed first! Say your answer out loud!";
+  if (view.phase === "clue") {
+    if (view.triedSeatIds.includes(seatId)) return "Already tried. Back in on the next clue!";
+    if (view.cooldownSeatId === seatId) return "🔥 Cooling off for this clue";
   }
+  return jeopardyBanner(view, members);
 }
 
-/** The board as a TV sound cue sees it (DER-77): which round and where the open clue is. */
 export interface JeopardyCue {
   roundId: string;
   view: JeopardyPublicState;
@@ -747,7 +722,7 @@ export function jeopardyCue(show: { step: string; prompt?: ShowPrompt; jeopardy?
 }
 
 /**
- * DER-77: the TV sounds for one Jeopardy update, reusing the Feud clips: `feudBuzz` when a rep buzzes in,
+ * DER-77: the TV sounds for one Jeopardy update, reusing the Feud clips: `feudBuzz` when a player buzzes in,
  * `feudFlip` when the host calls an answer correct, `feudStrike` on each wrong answer. A skip is silent, and so are a
  * new board and the first snapshot of one.
  */
@@ -757,9 +732,9 @@ export function jeopardySfx(prev: JeopardyCue | null, next: JeopardyCue | null):
   const b = next.view;
   const out: Array<"feudBuzz" | "feudFlip" | "feudStrike"> = [];
   if (a.phase === "clue" && b.phase === "answering") out.push("feudBuzz");
-  const judged = (a.phase === "answering" || a.phase === "rebound") && b.phase !== a.phase;
-  if (judged && b.phase === "revealed" && b.lastResult?.winnerTeam) out.push("feudFlip");
-  if ((b.triedTeams?.length ?? 0) > (a.triedTeams?.length ?? 0)) out.push("feudStrike");
+  const judged = a.phase === "answering" && b.phase !== a.phase;
+  if (judged && b.phase === "revealed" && b.lastResult?.winnerSeatId) out.push("feudFlip");
+  if ((b.triedSeatIds?.length ?? 0) > (a.triedSeatIds?.length ?? 0)) out.push("feudStrike");
   return out;
 }
 
@@ -777,7 +752,7 @@ export const HOW_IT_WORKS: Partial<Record<RoundKind, string>> = {
   freeze_frame: "Predict what happens next, then vote for your favorite",
   finish_sentence: "Write an ending, then vote for the funniest one",
   family_feud: "Reps buzz in, name the top answers. 3 strikes and the other team steals",
-  personal_jeopardy: "Pick a square, your rep buzzes, then answer out loud",
+  personal_jeopardy: "Buzz in and answer out loud. A miss costs the clue value.",
   who_wrote_that: "Read the quote, then guess which family member wrote it",
   survey_says: "Guess the family's #1 answer from the pregame survey",
   wyr: "Pick a side, then see how the family splits",

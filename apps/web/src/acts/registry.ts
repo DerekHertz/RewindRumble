@@ -98,7 +98,7 @@ export interface OpenRound {
 
 export function openRound(show: ShowStateSnapshot): OpenRound | null {
   if (!("prompt" in show) || "revealData" in show) return null;
-  const staged = "sentence" in show && !!show.sentence;
+  const staged = ("sentence" in show && !!show.sentence) || ("photoMeme" in show && !!show.photoMeme);
   return { prompt: show.prompt, answeredSeatIds: show.answeredSeatIds, ...(staged ? { staged: true as const } : {}) };
 }
 

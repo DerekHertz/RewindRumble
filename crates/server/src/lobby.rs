@@ -254,6 +254,7 @@ pub enum RoomServerMessage {
     /// DER-79: direct to a phone while Finish the Sentence is voting: the
     /// ballot entry that is its own ending ("Your entry"). Never broadcast.
     ShowSentenceMine { round_id: String, entry_id: String },
+    ShowMemeHand { round_id: String, photos: Vec<crate::show::ShowMedia> },
     /// DER-109: direct to the phone(s) of a member an Act 3 survey-results
     /// round is about (the secret minority, a write-in's author, the family's
     /// voters): they sit `round_id` out. Never broadcast. `locked_in`: the
@@ -497,6 +498,13 @@ impl LobbyState {
     /// DER-77: tells the open Jeopardy clue's subject (only them) it is about them.
     fn send_jeopardy_subject(&self) {
         let seats = self.seat_refs();
+        for c in self.conns.values().filter(|c| c.channel == Channel::Room) {
+            if let Some((round_id, photos)) = c.seat.as_deref().and_then(|id| self.show.meme_hand(id)) {
+                // A dealt photo must load on the join-code listener even before the public vote.
+                self.shown_media.lock().unwrap_or_else(|e| e.into_inner()).extend(photos.iter().map(|m| m.media_id.clone()));
+                let _ = c.tx.send(Outbound::Msg(RoomServerMessage::ShowMemeHand { round_id, photos }));
+            }
+        }
         // DER-79: each writer's own ballot entry, to that writer only.
         for (seat, round_id, entry_id) in self.show.sentence_mine(&seats) {
             for c in self.conns.values().filter(|c| c.channel == Channel::Room && c.seat.as_deref() == Some(seat.as_str())) {
@@ -1181,6 +1189,7 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
         ShowRoomCommand::ShowCoopInput { mission_visit, .. } => *mission_visit,
         _ => None,
     };
+    let meme_pick = matches!(cmd, ShowRoomCommand::ShowMemePick { .. });
     let result = match cmd {
         ShowRoomCommand::ShowReact { reaction } => {
             if let Some(ev) = l.show.react(&me, reaction, now_ms()) {
@@ -1243,6 +1252,19 @@ pub async fn show_room_message(state: &AppState, conn_id: u64, cmd: ShowRoomComm
             let seats = l.seat_refs();
             let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
             l.show.jeopardy_buzz(&me, &round_id, clue_seq, &ctx)
+        }
+        ShowRoomCommand::ShowMemePick { round_id, media_id } | ShowRoomCommand::ShowMemeVote { round_id, entry_id: media_id } => {
+            let seats = l.seat_refs();
+            let ctx = ShowCtx { seats: &seats, now_ms: l.now(), timers: state.config.timers };
+            let r = if meme_pick {
+                l.show.meme_pick(&me, &round_id, &media_id, &ctx)
+            } else {
+                l.show.meme_vote(&me, &round_id, &media_id, &ctx)
+            };
+            if r.is_ok() {
+                l.send(conn_id, RoomServerMessage::ShowAnswerAccepted { round_id, answer: AnswerView::Choice { choice_id: media_id } });
+            }
+            r
         }
         ShowRoomCommand::ShowSentenceSubmit { round_id, text } => {
             let seats = l.seat_refs();
