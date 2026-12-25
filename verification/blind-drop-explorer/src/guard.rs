@@ -695,6 +695,24 @@ pub fn run(base: &Baseline) -> (usize, Vec<Violation>, Vec<String>) {
             if lineup != 200 || String::from_utf8_lossy(&body).contains("Secret response") {
                 self_fail.push("D-38 lineup unavailable or exposed a clue answer".into());
             }
+            let mut linked = custom_board();
+            let member = &w.fx(Who::A).id;
+            linked["categories"][0]["clues"][0]["subjectMemberId"] = json!(member);
+            let (status, _) = send(w.gm.clone(), build(&Method::PUT, path, &BodyKind::Json(linked), &local).unwrap()).await;
+            w.state.store.lock().await.members.retain(|m| &m.id != member);
+            let (get, body) = send(w.gm.clone(), build(&Method::GET, path, &BodyKind::None, &local).unwrap()).await;
+            if status != 200 || get != 200 || json_body(&body).ok() != Some(custom_board()) {
+                self_fail.push("D-38 editor lost clues after a member left".into());
+            }
+            // Restore a board with no links so no invalid reference can mask a failed reset.
+            let (status, _) = send(w.gm.clone(), build(&Method::PUT, path, &BodyKind::Json(custom_board()), &local).unwrap()).await;
+            if status != 200 { self_fail.push("D-38 repaired board was not editable".into()); }
+            let reset = build(&Method::POST, "/api/gm/seed-demo?force=true", &BodyKind::None, &local).unwrap();
+            let (status, _) = send(w.gm.clone(), reset).await;
+            let (get, body) = send(w.gm.clone(), build(&Method::GET, path, &BodyKind::None, &local).unwrap()).await;
+            if status != 200 || get != 200 || json_body(&body).ok() != Some(json!({"categories": []})) {
+                self_fail.push("D-38 demo replacement did not clear the family board".into());
+            }
             for uri in ["/api/room/lore".to_owned(), with_room("/api/room/lore", &w.state.join.code())] {
                 for (router, expected) in [(w.gm.clone(), 200), (w.submit.clone(), 404)] {
                     let (s, _) = send(router, build(&Method::GET, &uri, &BodyKind::None, &local).unwrap()).await;

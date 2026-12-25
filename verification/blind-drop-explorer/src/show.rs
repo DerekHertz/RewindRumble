@@ -6365,18 +6365,45 @@ fn d38_control(mut src: rewind_rumble_server::show::DeckSource) -> Result<(), St
             id: format!("photo-{i}"), caption: format!("secret caption {i}"), ..src.media[0].clone()
         });
     }
+    use rewind_rumble_server::model::{AssignedAct, PromptCategory, PromptSubmission, SubmissionStatus};
+    for (id, text) in [("linked", "Baked bread"), ("unlinked", "Secret response")] {
+        src.prompts.push(PromptSubmission {
+            id: id.into(), member_id: "a".into(), member_name: "Player a".into(),
+            category: PromptCategory::BragOrDisaster, prompt_text: String::new(), answer_text: text.into(),
+            about_member_id: None, about_name: None, status: SubmissionStatus::Approved,
+            assigned_act: AssignedAct::Unassigned, created_at: "x".into(),
+        });
+    }
+    src.feud.survey_says.push(rewind_rumble_server::feud::SurveySaysRound {
+        id: "imported-wall".into(), prompt: "Best line?".into(), respondents: 2,
+        answers: ["First", "Second"].map(|s| rewind_rumble_server::feud::SurveySaysAnswer {
+            label: s.into(), count: 1,
+        }).to_vec(),
+    });
     src.jeopardy = Some(serde_json::from_value(json!({"categories": vec![json!({
-        "title": "Who?", "clues": vec![json!({"clue": "Test", "answer": "Secret response", "nominatorName": "Anonymous author"}); 4]
+        "title": "Who?", "clues": vec![json!({"clue": "Secret\nresponse by Anonymous\tauthor", "answer": "Secret response", "nominatorName": "Anonymous author"}); 4]
     }); 4]})).unwrap());
+    src.jeopardy.as_mut().unwrap().categories[0].clues[0].prompt_id = Some("linked".into());
     let gm = |e: &mut ShowEngine, cmd| e.gm(&cmd, Some(&src), &ctx).map_err(|err| format!("{err:?}"));
     let next = |e: &mut ShowEngine| gm(e, ShowGmCommand::ShowNext { expect_version: None });
     gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act1Receipts })?;
+    let at = e.host_cues().rounds.iter().position(|r| r.kind == RoundKind::GuessCaption).ok_or("missing guess round")?;
+    gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: at, expect_version: None })?;
+    let guess = json!(e.public_snapshot()).to_string();
     for kind in [RoundKind::CaptionThis, RoundKind::FakeCaption] {
         let at = e.host_cues().rounds.iter().position(|r| r.kind == kind).ok_or("missing caption round")?;
         gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: at, expect_version: None })?;
         let writing = e.public_snapshot();
         if json!(writing).to_string().contains("secret caption") { return Err("caption visible while writing".into()); }
         let rid = round_of(&writing).ok_or("missing caption id")?;
+        if kind == RoundKind::FakeCaption {
+            let photo = writing.view.quiz().and_then(|q| q.prompt.as_ref()).and_then(|p| p.media.as_ref()).ok_or("missing photo")?;
+            let truth = &src.media.iter().find(|m| m.id == photo.media_id).ok_or("unknown photo")?.caption;
+            if guess.contains(truth) { return Err("Guess Caption exposed a later truth".into()); }
+            if !matches!(e.sentence_submit(&seats[0], &rid, truth, &ctx), Err(rewind_rumble_server::show::ShowError::InvalidAnswer(_))) {
+                return Err("Fake Caption accepted the truth".into());
+            }
+        }
         for seat in &seats {
             e.sentence_submit(seat, &rid, &seat.name, &ctx).map_err(|err| format!("{err:?}"))?;
         }
@@ -6398,7 +6425,12 @@ fn d38_control(mut src: rewind_rumble_server::show::DeckSource) -> Result<(), St
     }
     gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat })?;
     let rounds = e.host_cues().rounds;
-    if rounds.iter().any(|r| r.kind == RoundKind::OpenWall) { return Err("duplicate wall".into()); }
+    if rounds.iter().any(|r| matches!(r.kind, RoundKind::OpenWall | RoundKind::SurveySays)) { return Err("duplicate wall".into()); }
+    gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::FinaleAwards })?;
+    if json!(e.public_snapshot())["highlights"].as_array().map(Vec::len) != Some(2) {
+        return Err("a reserved clue suppressed an unplayed highlight".into());
+    }
+    gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat })?;
     let at = rounds.iter().position(|r| r.kind == RoundKind::PersonalJeopardy).ok_or("missing grid")?;
     gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: at, expect_version: None })?;
     for col in 0..4 {
@@ -6412,6 +6444,11 @@ fn d38_control(mut src: rewind_rumble_server::show::DeckSource) -> Result<(), St
             if reveal["jeopardy"]["nominatorName"] != "Anonymous author" { return Err("missing reveal author".into()); }
             gm(&mut e, ShowGmCommand::ShowJeopardyBack { expect_version: None })?;
         }
+    }
+    gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::FinaleAwards })?;
+    let finale = json!(e.public_snapshot());
+    if finale["highlights"].as_array().map(Vec::len) != Some(1) || finale["highlights"][0]["text"] != "Secret response" {
+        return Err("only an explicitly linked, opened clue should consume a highlight".into());
     }
     Ok(())
 }
