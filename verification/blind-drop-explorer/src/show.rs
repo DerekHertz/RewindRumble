@@ -4690,6 +4690,9 @@ pub fn run(base: &Baseline, seqs: usize, len: usize, threads: usize) -> (usize, 
 async fn self_check(world: &World) -> Vec<String> {
     let mut fails = Vec::new();
     let state = &world.state;
+    // D-40: use the one-photo WhoSubmitted fallback for the correct-answer control.
+    // Restore the full fixture once the deck is frozen, before any other run.
+    let other_media = state.store.lock().await.media.split_off(1);
     let mut r = fresh(world).await;
     let mut phases = BTreeSet::new();
     let mut walk = Vec::new();
@@ -4705,6 +4708,7 @@ async fn self_check(world: &World) -> Vec<String> {
             fails.push(format!("scripted control {op:?} tripped {p}: {d}"));
         }
     }
+    state.store.lock().await.media.extend(other_media);
     let s = lobby::snapshot(state).await.show_state;
     let score = s.scores.get(&r.a).copied().unwrap_or(0);
     if score < rewind_rumble_server::show::points::CORRECT {
@@ -4743,13 +4747,17 @@ async fn self_check(world: &World) -> Vec<String> {
     if !s.round_timer.is_some_and(|t| t.all_in) {
         fails.push(format!("SH10 control: both seats answered but no all-in beat: {:?}", s.round_timer));
     }
-    for op in [SOp::Tick(2_000), SOp::Next, SOp::TimerPause, SOp::Tick(600_000), SOp::TimerResume, SOp::Tick(61_000)] {
+    // The two-photo fixture's middle round is host-paced. Pause its timed final.
+    for op in [SOp::Tick(2_000), SOp::JumpRound(2), SOp::TimerPause, SOp::Tick(600_000), SOp::TimerResume, SOp::Tick(61_000)] {
         let before = before_op(state, &r, op).await;
         exec(state, &mut r, op).await;
         if let Some((p, d)) = check(state, &mut r, op, &before).await.into_iter().next() {
             fails.push(format!("SH10 control {op:?} tripped {p}: {d}"));
         }
         let after = lobby::snapshot(state).await.show_state;
+        if matches!(op, SOp::JumpRound(2)) && !after.round_timer.as_ref().is_some_and(|t| t.total_ms == 45_000) {
+            fails.push(format!("SH10 control: missing 45s photo final timer: {:?}", after.round_timer));
+        }
         let want_reveal = matches!(op, SOp::Tick(2_000) | SOp::Tick(61_000));
         if want_reveal != after.view.step().is_reveal() {
             fails.push(format!("SH10 control: after {op:?} the step is {:?}", after.view.step()));

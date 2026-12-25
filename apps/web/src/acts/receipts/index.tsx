@@ -1,6 +1,6 @@
 /**
- * Act 1 — Receipts! The witness stand: a family photo, video or quote goes up as evidence and the room
- * votes on who sent it in, what the caption was, or (with no receipts submitted) the crowd's pick.
+ * Act 1 — Receipts! Award family photos, match them to meme prompts and crown the photo of the year.
+ * Small decks also support individual receipts, quotes and crowd picks.
  */
 import { useState, type CSSProperties } from "react";
 import type { RevealData, ShowMedia, ShowPrompt } from "@rewind-rumble/protocol";
@@ -149,8 +149,18 @@ export const receiptsModule: ActModule<"act1_receipts"> = {
   title: "Act 1 · Receipts!",
   TvStage: ReceiptsTvStage,
   PlayView: ReceiptsPlayView,
-  revealLine: (show, seatId) => show.step === "reveal" && show.prompt.allowText && !show.prompt.choices.length
-    ? nameGuessLine(show.revealData, seatId) : null,
+  revealLine: (show, seatId) => {
+    if (show.step !== "reveal") return null;
+    const { prompt, revealData } = show;
+    if (prompt.allowText && !prompt.choices.length) return nameGuessLine(revealData, seatId);
+    if (prompt.kind !== "photo_award" && prompt.kind !== "photo_of_the_year") return null;
+    const pick = revealData.seatPicks[seatId];
+    if (pick?.kind !== "choice") return null;
+    const caption = prompt.choices.find((c) => c.id === pick.choiceId)?.media?.caption;
+    if (!caption) return null;
+    const points = revealData.points[seatId];
+    return points ? `+${points.toLocaleString()} points! “${caption}”` : `“${caption}”`;
+  },
 };
 
 export function TimelineSliderPad({ roundId, sendShow }: Pick<PlayActProps, "sendShow"> & { roundId: string }) {

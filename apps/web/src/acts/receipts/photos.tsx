@@ -28,6 +28,10 @@ export function noteMemeHand(seatId: string | undefined, msg: Hand) {
 
 type Photos = { prompt: ShowPrompt; meme?: PhotoMemeView };
 
+function Caption({ media }: { media: ShowMedia }) {
+  return media.caption ? <span className="rr-photo-caption">“{media.caption}”</span> : null;
+}
+
 export function Gallery({ prompt, meme, reveal }: Photos & { reveal: RevealData | null }) {
   const cards = meme ? meme.entries.map((e, i) => ({
     ...e, label: e.name ?? String(i + 1),
@@ -49,7 +53,10 @@ export function Gallery({ prompt, meme, reveal }: Photos & { reveal: RevealData 
         {cards.slice(start, start + 4).map(({ id, label, media, votes, crowned }) => media && (
           <figure key={id} data-winner={crowned || undefined}>
             <StagePhoto url={media.url} alt={label} />
-            <figcaption>{crowned && "👑 "}{label}{votes !== undefined && ` · ${votes} vote${votes === 1 ? "" : "s"}`}</figcaption>
+            <figcaption>
+              {crowned && "👑 "}{label}{votes !== undefined && ` · ${votes} vote${votes === 1 ? "" : "s"}`}
+              <Caption media={media} />
+            </figcaption>
           </figure>
         ))}
       </div>}
@@ -68,12 +75,12 @@ export function PhotoPad({ prompt, meme, seatId, sendShow }: Photos & Pick<PlayA
   return <section className="rr-quiz" data-testid="photo-pad">
     <h2 className="rr-quiz-title">{prompt.title}</h2>
     <p>{picking ? "Tap the funniest match" : "Vote for your favorite"}</p>
-    <div className="rr-photo-grid">
+    <div className="rr-photo-grid" role="group" aria-label="Your answer">
       {cards.map(({ media, id, label }) => media && <button key={id} disabled={mine === id} type="button"
         onClick={() => sendShow(picking ? { type: "show-meme-pick", roundId, mediaId: id }
           : meme ? { type: "show-meme-vote", roundId, entryId: id } : { type: "show-submit-answer", roundId, choiceId: id })}>
         <img src={displayPhotoUrl(media.url, 480)} alt={`Photo ${label}`} />
-        {mine === id ? "Your pick" : label}
+        <span>{mine === id ? "Your pick" : label}<Caption media={media} /></span>
       </button>)}
     </div>
   </section>;

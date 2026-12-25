@@ -394,7 +394,7 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
                 if let Some(subject) = &c.subject_member_id { names.extend(words(subject)); }
                 names.extend(c.nominator_name.iter().map(|name| normalize(name, 80)));
                 let media = live_media.iter().find(|m| Some(&m.id) == c.media_id.as_ref()).map(|m| ShowMedia {
-                    media_id: m.id.clone(), kind: m.kind, url: m.media_url.clone(), freeze_at_sec: None,
+                    media_id: m.id.clone(), kind: m.kind, url: m.media_url.clone(), freeze_at_sec: None, caption: None,
                 });
                 let mut d = draft(redact(&normalize(&c.clue, CLUE_CHARS), &names), c.answer.clone(), media, c.subject_member_id.clone());
                 d.nominator = c.nominator_name.clone();
@@ -436,7 +436,7 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
             let name = name_of(&m.member_id, &m.member_name);
             let caption = clean_text(&m.caption, 120);
             let answer = if caption.is_empty() { name } else { format!("{name}: “{caption}”") };
-            let media = ShowMedia { media_id: m.id.clone(), kind: m.kind, url: m.media_url.clone(), freeze_at_sec: None };
+            let media = ShowMedia { media_id: m.id.clone(), kind: m.kind, url: m.media_url.clone(), freeze_at_sec: None, caption: None };
             let mut row = draft("Whose 2026 photo is this, and what's the story?".into(), answer, Some(media), Some(m.member_id.clone()));
             row.tier = if m.assigned_act == AssignedAct::Jeopardy { 0 } else if act1_photo_ids.contains(&m.id) { 2 } else { 1 };
             row

@@ -594,6 +594,10 @@ async fn an_unpaired_phone_opens_its_invite_on_the_gm_listener() {
 
 /// Gives `member` a selfie and adds two Receipts photos; returns their ids.
 async fn add_media(state: &AppState, member: &str) -> Vec<String> {
+    add_photos(state, member, 2).await
+}
+
+async fn add_photos(state: &AppState, member: &str, count: usize) -> Vec<String> {
     let mut store = state.store.lock().await;
     let dir = store.member_dir(member);
     std::fs::create_dir_all(&dir).unwrap();
@@ -602,7 +606,7 @@ async fn add_media(state: &AppState, member: &str) -> Vec<String> {
     m.selfie = Some(StoredFile { file_name: "selfie.png".into(), mime_type: "image/png".into(), size_bytes: 14, exif_stripped: true, updated_at: "2026-12-01T00:00:00.000Z".into() });
     let name = m.name.clone();
     let mut ids = vec![];
-    for i in 0..2 {
+    for i in 0..count {
         let id = format!("med-{i}");
         let file_name = format!("{id}.png");
         std::fs::write(dir.join(&file_name), format!("\u{89}PNG photo {i}")).unwrap();
@@ -635,7 +639,7 @@ async fn add_media(state: &AppState, member: &str) -> Vec<String> {
 async fn wifi_tv_and_phones_load_room_selfies_and_shown_round_media_only() {
     const TV: &str = "192.168.1.60:50000";
     let s = server().await;
-    let ids = add_media(&s.state, "grandma-rose").await;
+    let ids = add_photos(&s.state, "grandma-rose", 5).await;
     let info = get_as(&s.state, "/api/room/info", PHONE, None, &[]).await;
     let rose = info.json["rosterChoices"].as_array().unwrap().iter().find(|c| c["memberId"] == "grandma-rose").unwrap().clone();
     let selfie = rose["avatar"]["selfieUrl"].as_str().unwrap().to_string();
@@ -653,11 +657,11 @@ async fn wifi_tv_and_phones_load_room_selfies_and_shown_round_media_only() {
         assert_eq!(get_as(&s.state, &path, LAPTOP, None, &[]).await.status, StatusCode::OK, "the laptop previews any");
     }
 
-    // The laptop runs the show until a round shows one of the photos.
+    // The opening award shows four photos and leaves one private.
     let mut gm = Client::connect(s.gm, "/ws/gm", &[]).await;
     gm.recv_type("show-host-cues").await;
     gm.send(json!({"type": "show-start"})).await;
-    let mut shown = None;
+    let mut shown = Vec::new();
     for _ in 0..200 {
         let v = gm.recv().await;
         let show = match v["type"].as_str() {
@@ -666,26 +670,30 @@ async fn wifi_tv_and_phones_load_room_selfies_and_shown_round_media_only() {
             _ => continue,
         };
         let text = show.to_string();
-        if let Some(id) = ids.iter().find(|id| text.contains(&format!("/api/room/media/{id}/file"))) {
-            shown = Some(id.clone());
+        assert!(!text.contains("/api/gm/"), "public frames carry room URLs only: {text}");
+        if show["prompt"]["kind"] == "photo_award" {
+            shown = ids.iter().filter(|id| text.contains(&format!("/api/room/media/{id}/file"))).collect();
             break;
         }
-        assert!(!text.contains("/api/gm/"), "public frames carry room URLs only: {text}");
         gm.send(json!({"type": "show-next", "expectVersion": show["version"]})).await;
     }
-    let shown = shown.expect("a Receipts round shows a photo");
-    let unshown = ids.iter().find(|id| **id != shown).unwrap();
+    assert_eq!(shown.len(), 4);
+    let unshown = ids.iter().find(|id| !shown.contains(id)).unwrap();
     for peer in [PHONE, TV] {
-        let a = get_as(&s.state, &format!("/api/room/media/{shown}/file"), peer, None, &[]).await;
-        assert_eq!(a.status, StatusCode::OK, "{peer}: the current round's photo");
-        assert!(a.text.contains("PNG photo"), "{}", a.text);
+        for id in &shown {
+            let a = get_as(&s.state, &format!("/api/room/media/{id}/file"), peer, None, &[]).await;
+            assert_eq!(a.status, StatusCode::OK, "{peer}: the current round's photo");
+            assert!(a.text.contains("PNG photo"), "{}", a.text);
+            assert_eq!(get_as(&s.state, &format!("/api/gm/media/{id}/file"), peer, None, &[]).await.status, StatusCode::FORBIDDEN, "{peer}: GM file route");
+        }
         assert_eq!(get_as(&s.state, &format!("/api/room/media/{unshown}/file"), peer, None, &[]).await.status, StatusCode::NOT_FOUND, "{peer}: not shown yet");
-        assert_eq!(get_as(&s.state, &format!("/api/gm/media/{shown}/file"), peer, None, &[]).await.status, StatusCode::FORBIDDEN, "{peer}: GM file route");
         assert_eq!(get_as(&s.state, "/api/room/media/med-nope/file", peer, None, &[]).await.status, StatusCode::NOT_FOUND);
     }
     // Tunnel traffic never reaches the room media routes either.
     for marks in TUNNEL_MARKS {
-        assert_eq!(get_as(&s.state, &format!("/api/room/media/{shown}/file"), PHONE, None, marks).await.status, StatusCode::FORBIDDEN, "{marks:?}");
+        for id in &shown {
+            assert_eq!(get_as(&s.state, &format!("/api/room/media/{id}/file"), PHONE, None, marks).await.status, StatusCode::FORBIDDEN, "{marks:?}");
+        }
         assert_eq!(get_as(&s.state, &selfie, PHONE, None, marks).await.status, StatusCode::FORBIDDEN, "{marks:?}");
     }
 }

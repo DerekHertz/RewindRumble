@@ -597,6 +597,16 @@
 }
 .rr-receipts[data-gallery] .rr-receipts-body { grid-template-rows: minmax(0, 1fr); }
 .rr-photo-grid figcaption { overflow-wrap: anywhere; }
+.rr-photo-caption {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: 0.82em;
+  opacity: 0.9;
+  line-height: 1.2;
+}
 .rr-receipts-exhibit img,
 .rr-receipts-exhibit video {
   display: block;
@@ -1276,6 +1286,11 @@
   -webkit-line-clamp: 3;
   line-clamp: 3;
   overflow: hidden;
+}
+[data-show-phase="act1_receipts"] .rr-show-banner.has-line .rr-show-banner-text strong {
+  overflow-wrap: anywhere;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
 }
 /* The second line under it ("Your pick: <answer>", the answer up to 140 characters) gets one line: the reveal line
    above already says the outcome, and three lines of it here pushed Full's ring down to 105px on a 360×640 phone. */

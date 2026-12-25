@@ -1139,8 +1139,15 @@ pub(crate) fn saved_jeopardy(store: &crate::store::Store) -> Option<crate::jeopa
 /// Copies what the show deck needs from the store (the store lock is released
 /// before the lobby lock is taken), plus the optional `bingo.json`.
 pub async fn deck_source(state: &AppState) -> DeckSource {
-    let mut src = {
+    use crate::model::{MediaKind, SubmissionStatus};
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let (mut src, files) = {
         let store = state.store.lock().await;
+        let files: Vec<_> = store.media.iter()
+            .filter(|m| m.kind == MediaKind::Photo && m.status != SubmissionStatus::Rejected)
+            .map(|m| (m.id.clone(), store.member_dir(&m.member_id).join(&m.file_name)))
+            .collect();
         let mut src = DeckSource {
             members: store.members.iter().map(|m| (m.id.clone(), display_name(m))).collect(),
             // Jeopardy blanks the display name above plus this alternate name.
@@ -1148,6 +1155,7 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
             // DER-86: room media URLs; `/api/room/media/*` serves one only
             // after a public show frame or the scrapbook has carried it.
             media: store.media.iter().map(|m| m.to_api(UrlScope::Room)).collect(),
+            media_hashes: Default::default(),
             prompts: store.prompts.clone(),
             survey_questions: store.survey_questions.clone(),
             survey_answers: store.survey_answers.clone(),
@@ -1162,8 +1170,18 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
                 .filter(|s| s.source != crate::sentence_starters::StarterSource::Builtin).collect(),
         };
         src.jeopardy = saved_jeopardy(&store).and_then(|board| board.validate(&src.members, &src.media, &src.prompts).ok());
-        src
+        (src, files)
     };
+    // Read one file at a time, after dropping the store guard and before taking the room lock.
+    for (id, path) in files {
+        if let Ok(bytes) = tokio::fs::read(path).await {
+            let mut hex = String::with_capacity(64);
+            for byte in Sha256::digest(bytes) {
+                write!(&mut hex, "{byte:02x}").expect("write to String");
+            }
+            src.media_hashes.insert(id, hex);
+        }
+    }
     if let Ok(bytes) = tokio::fs::read(state.config.data_dir.join(show::BINGO_FILE)).await {
         src.bingo = show::parse_bingo(&bytes);
     }
@@ -2368,6 +2386,30 @@ async fn run_socket(state: AppState, mut socket: WebSocket, channel: Channel, gu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn d40_deck_hashes_only_readable_non_rejected_photos() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(crate::Config::new(dir.path().join("local"))).unwrap();
+        let path = {
+            let mut store = state.store.lock().await;
+            for (id, kind, status) in [("a", "photo", "approved"), ("b", "photo", "pending"),
+                ("c", "photo", "rejected"), ("d", "video", "approved"), ("missing", "photo", "approved")] {
+                store.media.push(serde_json::from_value(json!({
+                    "id": id, "memberId": "ann", "memberName": "Ann", "kind": kind, "mimeType": "image/jpeg",
+                    "sizeBytes": 3, "fileName": format!("{id}.jpg"), "caption": "", "status": status,
+                    "assignedAct": "receipts", "exifStripped": true, "createdAt": "x"
+                })).unwrap());
+            }
+            store.member_dir("ann")
+        };
+        std::fs::create_dir_all(&path).unwrap();
+        for id in ["a", "b", "c", "d"] { std::fs::write(path.join(format!("{id}.jpg")), b"abc").unwrap(); }
+        let hashes = deck_source(&state).await.media_hashes;
+        assert_eq!(hashes.len(), 2);
+        assert_eq!(hashes["a"], "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(hashes["b"], hashes["a"]);
+    }
 
     #[tokio::test]
     async fn nickname_in_room_and_deck_keeps_both_names_redacted() {

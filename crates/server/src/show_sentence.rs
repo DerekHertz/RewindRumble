@@ -71,9 +71,11 @@ pub fn tv_pages<'a>(texts: impl Iterator<Item = &'a str> + Clone) -> usize {
 }
 
 /// A live or preloaded anonymous ballot.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct SentencePlay {
     pub(super) stage: SentenceStage,
+    /// A reconnect sees the original deal even after another player joins.
+    pub(super) hands: BTreeMap<String, Vec<ShowMedia>>,
     /// Author seat to ending, prediction or survey answer.
     entries: BTreeMap<String, String>,
     /// The ballot, in display order: `(entry id, author seat)`. Dealt when voting opens.
@@ -287,10 +289,54 @@ impl Run {
             SentenceStage::Revealed => MemeStage::Revealed,
         };
         let entries = view.entries.into_iter().filter_map(|e| {
-            let media = self.deck.photos.iter().filter_map(|c| c.media.as_ref()).find(|m| m.media_id == e.text)?.clone();
+            let mut media = self.deck.photos.iter().filter_map(|c| c.media.as_ref()).find(|m| m.media_id == e.text)?.clone();
+            if stage != MemeStage::Revealed { media.caption = None; }
             Some(MemeEntry { id: e.id, media, seat_id: e.seat_id, name: e.name, votes: e.votes, crowned: e.crowned })
         }).collect();
         PhotoMemeView { stage, entries, spectator_seat_ids: view.spectator_seat_ids, all_in: view.all_in }
+    }
+
+    fn deal_meme_hands<'a>(&self, p: &SentencePlay, seed: u64, seats: impl Iterator<Item = &'a str>) -> BTreeMap<String, Vec<ShowMedia>> {
+        let pool = if self.deck.meme_photos.len() >= 4 { &self.deck.meme_photos } else { &self.deck.photos };
+        let mut pending: Vec<_> = seats.map(|seat| {
+            let cards = pool.iter().filter_map(|c| c.media.as_ref()).collect();
+            (seat, shuffled(cards, mix(seed, seat)), Vec::new())
+        }).collect();
+        let mut dealt: BTreeSet<_> = p.hands.values().flatten().map(|m| m.media_id.as_str()).collect();
+        // One card per seat per pass. The seeded order breaks ties within each tier.
+        for _ in 0..4 {
+            for (seat, cards, hand) in &mut pending {
+                let seen = self.meme_seat_seen.get(*seat);
+                let best = cards.iter().enumerate().min_by_key(|(_, m)| {
+                    let id = &m.media_id;
+                    if seen.is_some_and(|ids| ids.contains(id)) { return 4; }
+                    if !self.meme_ballot_used.contains(id) { return u8::from(dealt.contains(id.as_str())); }
+                    if self.meme_winner_used.contains(id) { 3 } else { 2 }
+                });
+                if let Some((i, _)) = best {
+                    let card = cards.remove(i);
+                    dealt.insert(&card.media_id);
+                    hand.push(card.clone());
+                }
+            }
+        }
+        pending.into_iter().map(|(seat, _, hand)| (seat.to_owned(), hand)).collect()
+    }
+
+    pub(super) fn ensure_meme_hands(&mut self, seats: &[SeatRef]) -> bool {
+        let Stage::Quiz(_, QuizStage::Round(rs)) = &self.stage else { return false };
+        let Some(p) = &rs.sentence else { return false };
+        if p.stage != SentenceStage::Writing || p.due_at.is_some() { return false; }
+        let Some(AnswerKey::Meme { seed }) = self.round_def(rs).map(|r| &r.key) else { return false };
+        let missing = seats.iter().map(|s| s.id.as_str()).filter(|s| !p.hands.contains_key(*s) && !p.spectators.contains(*s));
+        let hands = self.deal_meme_hands(p, mix(*seed, &rs.round_id), missing);
+        if hands.is_empty() { return false; }
+        for (seat, cards) in &hands {
+            self.meme_seat_seen.entry(seat.clone()).or_default().extend(cards.iter().map(|m| m.media_id.clone()));
+        }
+        let Stage::Quiz(_, QuizStage::Round(rs)) = &mut self.stage else { return false };
+        rs.sentence.as_mut().unwrap().hands.extend(hands);
+        true
     }
 
     fn hand(&self, seat: &str) -> Option<(String, Vec<ShowMedia>)> {
@@ -298,8 +344,12 @@ impl Run {
         let AnswerKey::Meme { seed } = self.round_def(rs)?.key else { return None };
         let p = rs.sentence.as_ref()?;
         if p.stage != SentenceStage::Writing || p.spectators.contains(seat) { return None; }
-        let pool = self.deck.photos.iter().filter_map(|c| c.media.as_ref()).collect();
-        let hand = shuffled(pool, mix(mix(seed, &rs.round_id), seat)).into_iter().take(4).cloned().collect();
+        let hand = match p.hands.get(seat) {
+            Some(cards) => cards.clone(),
+            // A claim can request its private frame before seats_changed marks a late spectator.
+            None if p.due_at.is_some() => return None,
+            None => self.deal_meme_hands(p, mix(seed, &rs.round_id), std::iter::once(seat)).remove(seat)?,
+        };
         Some((rs.round_id.clone(), hand))
     }
 
@@ -354,7 +404,9 @@ impl Run {
     /// opens the vote (straight to the reveal with fewer than 2 endings);
     /// voting reveals.
     pub(super) fn sentence_advance(&mut self) {
-        let Some((rs, seed)) = self.sentence_round() else { return };
+        let Stage::Quiz(act, QuizStage::Round(rs)) = &mut self.stage else { return };
+        let key = &self.deck.quiz_rounds(*act)[rs.index].key;
+        let Some((_, seed)) = starter_parts(key) else { return };
         if !rs.is_open() {
             return;
         }
@@ -364,6 +416,9 @@ impl Run {
         match p.stage {
             SentenceStage::Writing if p.entries.len() + usize::from(p.truth.is_some()) >= 2 => {
                 p.start_vote(mix(seed, &round_id));
+                if matches!(key, AnswerKey::Meme { .. }) {
+                    self.meme_ballot_used.extend(p.entries.values().cloned());
+                }
             }
             SentenceStage::Writing | SentenceStage::Voting => {
                 if p.ballot.is_empty() && p.truth.is_some() { p.start_vote(mix(seed, &round_id)); }
@@ -416,6 +471,9 @@ impl Run {
             many => format!("\u{1f451} A tie at {top}! {}", many.iter().map(|s| name(s)).collect::<Vec<_>>().join(" & ")),
         };
         let Some(round) = self.deck.quiz_rounds(*act).get(index) else { return };
+        if matches!(round.key, AnswerKey::Meme { .. }) {
+            self.meme_winner_used.extend(crowned.iter().filter_map(|seat| p.entries.get(seat)).cloned());
+        }
         let deck_id = round.id.clone();
         let correct = if p.truth.is_some() { crowned.iter().cloned().collect() } else { BTreeSet::new() };
         let reveal = RevealData {
