@@ -48,6 +48,8 @@ import { LOBBY_CUE } from "../../kit3d/sets/cue";
 import { steerVelocity } from "../../kit3d/sets/choreo";
 import { LOOSE_PROPS } from "../../kit3d/props";
 import { slabBob } from "../../kit3d/QrSlab";
+import { cityMatrix, linkDna, planCity } from "../../kit3d/qrCity";
+import { inspectBody } from "./LobbyScene";
 
 type Rapier = RapierContext["rapier"];
 type World = InstanceType<Rapier["World"]>;
@@ -344,6 +346,25 @@ const MOON: Surface = {
     return { world, c };
   },
 };
+
+it("inspects the feet across a QR step edge even when the centre ray sees the lower step", async () => {
+  // DER-220 lobby run. The join URL seeds the steps. Remove the moon's bob from the rider's height.
+  const url = "http://127.0.0.1:56409/play";
+  const world = new R.World({ x: 0, y: 0, z: 0 });
+  const { quaternion, position: p } = SLAB_POSE;
+  const slab = world.createRigidBody(R.RigidBodyDesc.fixed().setTranslation(p.x, p.y, p.z).setRotation(quaternion));
+  for (const shape of slabColliders(planCity(cityMatrix(url), await linkDna(url)))) {
+    const desc = shape.kind === "deck" ? R.ColliderDesc.cylinder(shape.halfHeight, shape.radius) : R.ColliderDesc.cuboid(...shape.half);
+    world.createCollider(desc.setTranslation(...shape.position), slab);
+  }
+  const c = addChibi(world, [6.87, 4.507, -9.62], LIVE);
+  world.step();
+  expect(groundGap(world, c.ray, c.b, 40)).toBeGreaterThan(0.1);
+  expect(inspectBody(world, c.ball, c.b).air).toBeLessThan(0.01);
+  c.b.setTranslation({ x: 6.87, y: 5, z: -9.62 }, true);
+  expect(inspectBody(world, c.ball, c.b).air).toBeGreaterThan(0.1);
+  world.free();
+});
 
 /** The Finale's podium top, with the island under it. */
 const PODIUM_TOP: Surface = {

@@ -78,7 +78,6 @@
       ".claude/skills/verify-rewind-rumble/scripts/journeys/lobby.mjs | retry-loop | for (let attempt = 1; attempt <= 4 && !(rest && onCloud(rest) && Math.abs(rest[1] - CROWN) < 0.4); attempt++) {": 1,
       ".claude/skills/verify-rewind-rumble/scripts/journeys/lobby.mjs | swallowed-wait | ).catch(() => null);": 1,
       ".claude/skills/verify-rewind-rumble/scripts/journeys/lobby.mjs | swallowed-wait | }, { what: \"hat swapped by Space\", timeout: 3000 }).catch(() => null);": 1,
-      ".claude/skills/verify-rewind-rumble/scripts/journeys/lobby.mjs | swallowed-wait | await until(async () => ((await pos())?.[0] ?? 0) > 7.6, { what: \"Kai clears the gap\", timeout: 4000 }).catch(() => {});": 1,
       ".claude/skills/verify-rewind-rumble/scripts/journeys/show.mjs | reload | await tv.reload();": 1,
       ".claude/skills/verify-rewind-rumble/scripts/journeys/show.mjs | swallowed-wait | ).catch(() => false);": 1,
       ".claude/skills/verify-rewind-rumble/scripts/journeys/show.mjs | swallowed-wait | ).catch(() => null);": 1,
