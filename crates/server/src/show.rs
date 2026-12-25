@@ -4580,7 +4580,7 @@ impl Run {
                 _ => {}
             }
             if rs.feud.is_some() {
-                feud_play::deal_new_seats(&mut self.feud_teams, ctx.seats);
+                self.deal_new_seats(ctx.seats);
             }
             self.stage = Stage::Quiz(act, QuizStage::Round(rs));
             // DER-77: the Face-Off reps for this board.
@@ -5400,7 +5400,7 @@ impl ShowEngine {
             let dealt = match self.run.as_mut() {
                 Some(r) if r.jeopardy_open() => r.refresh_picker(ctx.seats),
                 Some(r) if r.feud_open() => {
-                    let dealt = feud_play::deal_new_seats(&mut r.feud_teams, ctx.seats);
+                    let dealt = r.deal_new_seats(ctx.seats);
                     r.refresh_reps(ctx.seats) || dealt
                 }
                 _ => false,
@@ -9925,8 +9925,16 @@ mod tests {
         e.public_snapshot().view.quiz().and_then(|q| q.feud.clone()).expect("a Family Feud board")
     }
 
+    // For the two- to four-player rep and scoring fixtures, this seed deals
+    // Ann and Cy to Gold, Bob and Dee to Coral.
+    const TEAM_FIXTURE_SEED: u64 = 66;
+
     fn to_board(src: &DeckSource, seats: &[SeatRef]) -> ShowEngine {
-        let mut e = ShowEngine::with_seed(3);
+        to_board_seeded(src, seats, TEAM_FIXTURE_SEED)
+    }
+
+    fn to_board_seeded(src: &DeckSource, seats: &[SeatRef], seed: u64) -> ShowEngine {
+        let mut e = ShowEngine::with_seed(seed);
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, src, seats).unwrap();
         let at = e.host_cues().rounds.iter().position(|r| r.kind == RoundKind::FamilyFeud).expect("a board in Act 3");
         gm(&mut e, ShowGmCommand::ShowJumpRound { round_index: at, expect_version: None }, src, seats).unwrap();
@@ -10255,7 +10263,7 @@ mod tests {
         let mut e = to_board(&src, &seats);
         let v = feud_view(&e);
         assert_eq!(v.stage, FeudStage::Faceoff);
-        assert_eq!(v.teams, FeudTeams { gold: vec!["ann".into(), "cy".into()], coral: vec!["bob".into(), "dee".into()] }, "alternating by join order");
+        assert_eq!(v.teams, FeudTeams { gold: vec!["ann".into(), "cy".into()], coral: vec!["bob".into(), "dee".into()] });
         assert_eq!(v.author_seat_id.as_deref(), Some("dee"));
         assert_eq!(v.tiles.len(), 4);
         let public = serde_json::to_string(&e.public_snapshot()).unwrap();
@@ -10345,6 +10353,31 @@ mod tests {
     }
 
     #[test]
+    fn der221_feud_initial_deal_varies_by_run_and_preserves_seats_until_shuffle() {
+        let src = feud_board_source();
+        let seats = d112_seats(8);
+        let initial = &seats[..7];
+        let mut splits = BTreeSet::new();
+        for seed in 1..=8 {
+            let mut e = to_board_seeded(&src, initial, seed);
+            let mut teams = feud_view(&e).teams;
+            assert_eq!((teams.gold.len(), teams.coral.len()), (4, 3));
+            assert_eq!(teams, feud_view(&to_board_seeded(&src, initial, seed)).teams);
+            splits.insert(teams.gold.clone());
+
+            assert_eq!(e.seats_changed(&ctx(&seats)), Outcome::Changed);
+            teams.coral.push(seats[7].id.clone());
+            assert_eq!(feud_view(&e).teams, teams, "only the newcomer joins Coral");
+        }
+        assert!(splits.len() > 2, "expected more than alternating join order, got {splits:?}");
+
+        let mut e = to_board_seeded(&src, &seats, 1);
+        let before = feud_view(&e).teams;
+        feud(&mut e, SHUFFLE, &src, &seats).unwrap();
+        assert_ne!(feud_view(&e).teams, before, "the first GM shuffle uses a fresh deal");
+    }
+
+    #[test]
     fn der76_feud_teams_deal_late_joiners_and_shuffle_deterministically() {
         let src = feud_board_source();
         let seats = [seat("ann"), seat("bob"), seat("cy")];
@@ -10353,14 +10386,13 @@ mod tests {
         assert_eq!(e.seats_changed(&ctx(&more)), Outcome::Changed);
         let t = feud_view(&e).teams;
         assert_eq!((t.gold.len(), t.coral.len()), (3, 2));
-        let shuffled_teams = |seed| {
+        let shuffled_teams = || {
             let mut e = to_board(&src, &more);
-            let _ = seed;
             feud(&mut e, ShowGmCommand::ShowFeudShuffleTeams { expect_version: None }, &src, &more).unwrap();
             feud_view(&e).teams
         };
-        assert_eq!(shuffled_teams(1), shuffled_teams(2), "seeded by the run, so reproducible");
-        let t = shuffled_teams(1);
+        let t = shuffled_teams();
+        assert_eq!(t, shuffled_teams(), "seeded by the run, so reproducible");
         assert_eq!(t.gold.len() + t.coral.len(), 5);
         // A guest who leaves for good drops off their team.
         assert_eq!(e.forget_seat("eve"), Outcome::Changed);
@@ -10647,7 +10679,7 @@ something  ".into();
             ..Default::default()
         };
         let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
-        let mut e = ShowEngine::with_seed(3);
+        let mut e = ShowEngine::with_seed(TEAM_FIXTURE_SEED);
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, &src, &seats).unwrap();
         let reps = |e: &ShowEngine| {
             let v = feud_view(e);
