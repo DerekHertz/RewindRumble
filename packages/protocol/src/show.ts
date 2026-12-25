@@ -33,7 +33,7 @@ export type FeudRoundKind = "who_wrote_that" | "survey_says";
  * The first two reveal `RevealData.surveySplit`.
  *
  * DER-77: `personal_jeopardy` closes Act 3: one host-paced board of clues about the family
- * (`QuizView.jeopardy`); the two reps buzz with `show-jeopardy-buzz`. `scenario` is never
+ * (`QuizView.jeopardy`); players buzz with `show-jeopardy-buzz`. `scenario` is never
  * scheduled any more (kept so old fixtures still parse).
  *
  * DER-79: `finish_sentence`: everyone finishes a starter sentence on their phone
@@ -43,6 +43,10 @@ export type FeudRoundKind = "who_wrote_that" | "survey_says";
 export type ReadTheRoomKind = "read_the_room" | "spot_the_minority";
 
 export type RoundKind =
+  | "zoom_roulette"
+  | "photo_meme"
+  | "photo_award"
+  | "photo_of_the_year"
   | "who_submitted"
   | "guess_caption"
   | "caption_this"
@@ -137,13 +141,10 @@ export type ShowRoomClientMessage =
    */
   | { type: "show-feud-buzz"; roundId: string }
   /**
-   * DER-77: buzz on the open Personal Jeopardy clue. Only the two reps may (`not_rep`);
-   * the member the clue is about gets `author_locked` (unless they hold their team's rep
-   * slot: alone on their team, they play it); a later buzz changes nothing. `clueSeq` is
-   * the open clue's (`JeopardyActiveClue.clueSeq`): a buzz for another clue is
-   * `stale_round`, so a late buzz from a skipped clue never claims the next one. Never
-   * changes `version`.
+   * An eligible seat can buzz once per clue. A stale clueSeq never claims the next square.
    */
+  | { type: "show-meme-pick"; roundId: string; mediaId: string }
+  | { type: "show-meme-vote"; roundId: string; entryId: string }
   | { type: "show-jeopardy-player-pick"; roundId: string; category: number; row: number }
   | { type: "show-jeopardy-buzz"; roundId: string; clueSeq: number }
   /**
@@ -239,6 +240,13 @@ export type ShowGmClientMessage =
 // ---------------------------------------------------------------------------
 // DER-79 Finish the Sentence
 // ---------------------------------------------------------------------------
+
+export interface PhotoMemeView {
+  stage: "picking" | "voting" | "revealed";
+  entries: Array<{ id: string; media: ShowMedia; seatId?: string; name?: string; votes?: number; crowned?: boolean }>;
+  spectatorSeatIds: string[];
+  allIn: boolean;
+}
 
 export type SentenceStage = "writing" | "voting" | "revealed";
 
@@ -367,17 +375,15 @@ export interface FeudHostBoard {
 export const JEOPARDY_VALUES = [200, 400, 600, 800] as const;
 
 /**
- * board → (pick) → clue → (rep buzz) → answering → (correct) → revealed → (back) → board
- * answering → (wrong) → rebound (other team's rep) → revealed; clue → (skip) → revealed;
- * `done`: the board's reveal.
+ * A miss reopens the same clue to the remaining players.
  */
-export type JeopardyPhase = "board" | "clue" | "answering" | "rebound" | "revealed" | "done";
+export type JeopardyPhase = "board" | "clue" | "answering" | "revealed" | "done";
 
 export interface JeopardySquare {
   value: number;
   solved: boolean;
   /** Who answered it (absent: nobody did). */
-  winnerTeam?: FeudTeam;
+  winnerSeatId?: string;
 }
 
 export interface JeopardyColumn {
@@ -399,8 +405,7 @@ export interface JeopardyActiveClue {
 }
 
 export interface JeopardyResult {
-  winnerTeam?: FeudTeam;
-  seatId?: string;
+  winnerSeatId?: string;
   value: number;
 }
 
@@ -408,25 +413,17 @@ export interface JeopardyResult {
 export interface JeopardyPublicState {
   phase: JeopardyPhase;
   categories: JeopardyColumn[];
-  /** Whose pick it is (the last team to answer right; Gold first). */
-  pickingTeam: FeudTeam;
   pickingSeatId?: string;
   active?: JeopardyActiveClue;
-  /** The reps while a clue is up (absent: that team has nobody eligible). */
-  faceoffGoldSeatId?: string;
-  faceoffCoralSeatId?: string;
   buzzedSeatId?: string;
-  buzzedTeam?: FeudTeam;
-  /** Teams that already missed the open clue. */
-  triedTeams?: FeudTeam[];
+  cooldownSeatId?: string;
+  triedSeatIds: string[];
   /** Only once the clue is over (`revealed`). */
   revealedAnswer?: string;
   nominatorName?: string;
   lastResult?: JeopardyResult;
   cluesLeft: number;
-  teams: { gold: string[]; coral: string[] };
-  /** Jeopardy points each team won on this board. */
-  teamScores: { gold: number; coral: number };
+  playerScores: Record<string, number>;
 }
 
 export interface JeopardyHostClue {
@@ -460,6 +457,7 @@ export interface ShowMedia {
 }
 
 export interface ShowChoice {
+  media?: ShowMedia;
   /** Opaque `c0`, `c1`, … assigned after a seeded shuffle. */
   id: string;
   label: string;
@@ -573,6 +571,7 @@ export type QuizView<Open extends string, Reveal extends string> =
       feud?: FeudBoardView;
       jeopardy?: JeopardyPublicState;
       sentence?: SentencePublicState;
+      photoMeme?: PhotoMemeView;
     }
   | {
       step: Reveal;
@@ -584,6 +583,7 @@ export type QuizView<Open extends string, Reveal extends string> =
       feud?: FeudBoardView;
       jeopardy?: JeopardyPublicState;
       sentence?: SentencePublicState;
+      photoMeme?: PhotoMemeView;
     };
 
 /** @deprecated D-30: stage 1 is Mission Control (`CoopState.gadgets` / `orders`); kept for old fixtures. */
@@ -909,6 +909,7 @@ export type ShowServerMessage =
    */
   | { type: "show-jeopardy-subject"; roundId: string; category: number; row: number }
   /** DER-79: direct to a phone while Finish the Sentence is voting: its own ballot entry ("Your entry"). */
+  | { type: "show-meme-hand"; roundId: string; photos: ShowMedia[] }
   | { type: "show-sentence-mine"; roundId: string; entryId: string }
   /**
    * DER-109: direct to the phone of a member an Act 3 survey-results round is about (the

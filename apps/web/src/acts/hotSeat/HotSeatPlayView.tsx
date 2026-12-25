@@ -23,7 +23,7 @@ import {
   isLockedIn,
   jeopardyBuzzMessage,
   jeopardyPhoneStatus,
-  jeopardyTeamOf,
+  jeopardyMoney,
   kindLabel,
   MAX_ENDING_CHARS,
   clipEnding,
@@ -335,14 +335,6 @@ export function feudSpectatorLine(team: FeudTeam | null, repSeatId: string | und
   return `📣 ${memberName(members, repSeatId)} is at the buzzer for Team ${FEUD_TEAM_LABEL[team]} — cheer them on!`;
 }
 
-/** DER-77: everyone but the reps (and the clue's subject) while a Jeopardy clue waits for its first buzz. */
-export function jeopardySpectatorLine(view: JeopardyPublicState, team: FeudTeam | null, members: Record<string, HotSeatMember>): string {
-  const mine = team ? repOf(view, team) : undefined;
-  if (mine) return `📣 ${memberName(members, mine)} is up at the buzzer!`;
-  const reps = [view.faceoffGoldSeatId, view.faceoffCoralSeatId].filter((id): id is string => !!id).map((id) => memberName(members, id));
-  return reps.length > 0 ? `📣 ${reps.join(" vs ")} at the buzzers!` : "📣 Watch the TV!";
-}
-
 // ---------------------------------------------------------------------------
 // DER-79 "How it works" and Finish the Sentence
 // ---------------------------------------------------------------------------
@@ -470,12 +462,6 @@ export function SentencePlay({
 // DER-77 Personal Jeopardy
 // ---------------------------------------------------------------------------
 
-/**
- * The phone on the Personal Jeopardy board: this seat's team, the scores and the open clue. While a clue waits for
- * its first buzz the team's rep gets the BUZZER (always, even the clue's subject when the server made them the rep:
- * alone on their team), the member the clue is about (told privately by `show-jeopardy-subject`) sits back, and
- * everyone else cheers their rep on. Never shows the answer before the TV does.
- */
 export function JeopardyPlay({
   show,
   jeopardy,
@@ -485,7 +471,6 @@ export function JeopardyPlay({
   sendShow,
 }: Omit<HotSeatPlayProps, "show"> & { show: HotSeatOpenShow; jeopardy: JeopardyPublicState; subject: JeopardySubjectNotice | null }) {
   const members = memberIndex(snapshot);
-  const team = jeopardyTeamOf(jeopardy, seatId);
   const active = jeopardy.active;
   const picker = jeopardy.phase === "board" ? jeopardy.pickingSeatId : undefined;
   if (picker && picker === seatId) {
@@ -513,10 +498,9 @@ export function JeopardyPlay({
     );
   }
   const aboutMe = isJeopardySubject(subject, show.prompt.roundId, jeopardy);
-  const rep = isFeudRep(jeopardy, seatId);
-  // The server's rep slot decides; the "about you" notice is for a subject who is NOT their team's rep.
-  const live = jeopardy.phase === "clue" && rep && !!active;
-  const sittingOut = aboutMe && !rep;
+  const sittingOut = aboutMe && snapshot.players.filter((p) => p.connected && p.memberId !== seatId).length >= 2;
+  const live = jeopardy.phase === "clue" && !!active && !sittingOut
+    && jeopardy.cooldownSeatId !== seatId && !jeopardy.triedSeatIds.includes(seatId);
   const buzz = () => {
     if (!live || !active) return;
     if (sendShow(jeopardyBuzzMessage(show.prompt.roundId, active.clueSeq)) === false) return;
@@ -524,17 +508,13 @@ export function JeopardyPlay({
   };
   return (
     <div
-      className={`rr-hsp-card rr-hsp-feud rr-hsp-jp${team ? ` is-${team}` : ""}`}
+      className="rr-hsp-card rr-hsp-feud rr-hsp-jp"
       data-testid="hotseat-jeopardy-play"
       data-phase={jeopardy.phase}
-      data-team={team ?? undefined}
       data-subject={sittingOut ? "true" : undefined}
     >
       <p className="rr-hsp-meta">
         <span className="rr-hsp-sign">Personal Jeopardy</span>
-        <span className="rr-hsp-team" data-testid="hotseat-jeopardy-team">
-          {team ? `Team ${FEUD_TEAM_LABEL[team]}` : "Joining a team…"}
-        </span>
       </p>
       <HowItWorks kind="personal_jeopardy" />
       {active ? (
@@ -549,7 +529,7 @@ export function JeopardyPlay({
         <h2 className="rr-hsp-question">{show.prompt.body ?? show.prompt.title}</h2>
       )}
       <p className="rr-hsp-feud-status" role="status" data-testid="hotseat-jeopardy-status">
-        {picker ? `👀 ${memberName(members, picker)} is picking from the board…` : jeopardyPhoneStatus(jeopardy, seatId, members)}
+        {sittingOut ? "Watch this clue" : picker ? `👀 ${memberName(members, picker)} is picking from the board…` : jeopardyPhoneStatus(jeopardy, seatId, members)}
       </p>
       {sittingOut ? (
         <p className="rr-hsp-feud-lock" data-testid="hotseat-jeopardy-subject">
@@ -562,10 +542,6 @@ export function JeopardyPlay({
             BUZZ!
           </button>
         </>
-      ) : jeopardy.phase === "clue" ? (
-        <p className="rr-hsp-spectator" data-testid="hotseat-jeopardy-spectator">
-          {jeopardySpectatorLine(jeopardy, team, members)}
-        </p>
       ) : null}
       {jeopardy.phase === "revealed" && jeopardy.revealedAnswer ? (
         <p className="rr-hsp-jp-answer" data-testid="hotseat-jeopardy-answer-play">
@@ -575,8 +551,7 @@ export function JeopardyPlay({
         </p>
       ) : null}
       <p className="rr-hsp-feud-score" data-testid="hotseat-jeopardy-score">
-        <span className="is-gold">Gold {jeopardy.teamScores.gold}</span>
-        <span className="is-coral">Coral {jeopardy.teamScores.coral}</span>
+        Your score {jeopardyMoney(jeopardy.playerScores[seatId] ?? 0)}
       </p>
     </div>
   );
@@ -736,10 +711,8 @@ export function revealLine(show: HotSeatRevealShow, seatId: string): string {
   const scored = pts > 0 ? `${pointsLabel(pts)}!` : null;
   if (prompt.kind === "finish_sentence" || prompt.kind === "open_wall") return sentenceRevealLine(show.sentence, seatId, pts, !!revealData.alreadyScored, prompt.kind === "open_wall" ? "answer" : "ending");
   if (prompt.kind === "personal_jeopardy") {
-    // Every member of a team gets its Jeopardy total; `winnerSeatIds` is the leading team (both on a dead heat).
-    if (scored) return revealData.winnerSeatIds.includes(seatId) ? `Your team won Jeopardy! ${scored}` : `Your team scored ${scored}`;
     if (revealData.alreadyScored) return "Replay: points already counted.";
-    return revealData.note ?? "Results are on the TV!";
+    return (revealData.winnerSeatIds.includes(seatId) ? "You won Jeopardy! " : "Your Jeopardy score ") + jeopardyMoney(pts);
   }
   if (prompt.kind === "family_feud") {
     if (scored) return `Your team banked it! ${scored}`;

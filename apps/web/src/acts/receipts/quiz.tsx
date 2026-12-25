@@ -12,6 +12,10 @@ import { Check, Send, Users, WifiOff } from "lucide-react";
 export const MAX_TEXT_ANSWER = 140;
 
 export const KIND_HINT: Record<RoundKind, string> = {
+  zoom_roulette: "Zoom Roulette · speed bonus!",
+  photo_meme: "What Do You Meme?",
+  photo_award: "Award the Photo",
+  photo_of_the_year: "Vote for your favorite!",
   who_submitted: "Who sent this in?",
   caption_this: "Write the funniest caption",
   fake_caption: "Find the real caption",

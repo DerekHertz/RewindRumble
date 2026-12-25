@@ -426,7 +426,7 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                     assert_eq!(show["feud"]["buzzedSeatId"], "grandpa-hal");
                     feud_checked = true;
                 } else if show["prompt"]["kind"] == "personal_jeopardy" {
-                    // DER-77: the GM opens a square, a rep buzzes, the GM rules it right.
+                    // Both phones can buzz. A miss immediately reopens the same clue.
                     assert!(show["roundTimer"].is_null() && show["livePicks"].is_null(), "{show}");
                     assert_eq!(show["jeopardy"]["phase"], "board");
                     let key = &cues["jeopardyBoard"]["categories"];
@@ -436,14 +436,23 @@ async fn gm_drives_the_full_show_arc_with_live_phones() {
                     show = tv.show_where(|s| s["jeopardy"]["phase"] == "clue").await;
                     assert!(show["jeopardy"]["revealedAnswer"].is_null(), "the answer stays off the TV: {show}");
                     let j = &show["jeopardy"];
-                    let rep = [&j["faceoffGoldSeatId"], &j["faceoffCoralSeatId"]].into_iter().find_map(|r| r.as_str()).expect("a rep").to_string();
-                    let phone = if rep == "grandma-rose" { &mut p1 } else { &mut p2 };
-                    phone.send(json!({"type": "show-jeopardy-buzz", "roundId": round_id, "clueSeq": j["active"]["clueSeq"]})).await;
+                    let buzz = json!({"type": "show-jeopardy-buzz", "roundId": round_id, "clueSeq": j["active"]["clueSeq"]});
+                    let value = j["active"]["value"].as_i64().unwrap();
+                    p1.send(buzz.clone()).await;
                     show = tv.show_where(|s| s["jeopardy"]["phase"] == "answering").await;
-                    assert_eq!(show["jeopardy"]["buzzedSeatId"], rep.as_str());
+                    assert_eq!(show["jeopardy"]["buzzedSeatId"], "grandma-rose");
+                    gm.send(json!({"type": "show-jeopardy-judge", "correct": false})).await;
+                    show = tv.show_where(|s| s["jeopardy"]["phase"] == "clue").await;
+                    assert_eq!(show["jeopardy"]["triedSeatIds"], json!(["grandma-rose"]));
+                    assert_eq!(show["jeopardy"]["playerScores"]["grandma-rose"], -value);
+                    p2.send(buzz).await;
+                    show = tv.show_where(|s| s["jeopardy"]["phase"] == "answering").await;
+                    assert_eq!(show["jeopardy"]["buzzedSeatId"], "grandpa-hal");
                     gm.send(json!({"type": "show-jeopardy-judge", "correct": true})).await;
                     show = tv.show_where(|s| s["jeopardy"]["phase"] == "revealed").await;
                     assert_eq!(show["jeopardy"]["revealedAnswer"], answer.as_str());
+                    assert_eq!(show["jeopardy"]["playerScores"], json!({"grandma-rose": -value, "grandpa-hal": value}));
+                    assert_eq!(show["jeopardy"]["pickingSeatId"], "grandpa-hal");
                     jeopardy_checked = true;
                 } else if show["sentence"].is_object() {
                     // DER-79: both phones write, the GM opens the vote, each votes for the other.

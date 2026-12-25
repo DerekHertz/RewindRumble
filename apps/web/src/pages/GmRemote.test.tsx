@@ -4,7 +4,7 @@ import type { HostCues, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-r
 import { act1Intro, act1Prompt, act1Reveal, prompt, room } from "../acts/receipts/testFixtures";
 import { cuesFor } from "../lib/roomSocket";
 import { FeudHostPanel, guestDraftView, JeopardyHostPanel } from "./GmRemote";
-import { feudView, feudVoteShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
+import { feudView, feudVoteShow, JEOPARDY_ACTIVE_QUOTE, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
 import { advanceControls, answeredCount, bingoSteps, crewSkips, goalWalkControls, MISSION_STALL_HINT, MISSION_STALL_MS, MissionStallCue, missionStalled, autoAdvanceToggle, bingoMessage, createHostSender, createPaceGate, gatedJudge, HostCueCard, IN_FLIGHT_MS, PACE_BURST_GAP_MS, PACE_LOCK_MS, liveAnswerGroups, paceButtons, roundProgress, ShowProducer, tapAdvancePause, timerControls, TIMER_EXTEND_MS } from "./GmRemote";
 
 const lobby: ShowStateSnapshot = { phase: "lobby", step: "idle", version: 2, scores: {} };
@@ -647,7 +647,7 @@ describe("PR #164: Feud and Jeopardy judging share the pace gate", () => {
     const feudShow = feudVoteShow(feudView({ stage: "playing", controlTeam: "gold", strikes: 2 }, [0])) as ShowStateSnapshot;
     const feud = feudView({ stage: "playing", controlTeam: "gold", strikes: 2 }, [0]);
     const faceoff = feudView({ stage: "faceoff", faceoffGoldSeatId: "m-nana", faceoffCoralSeatId: "m-jess" });
-    const jp = jeopardyView({ phase: "answering", active: JEOPARDY_ACTIVE_QUOTE, buzzedSeatId: "m-nana", ...JEOPARDY_REPS });
+    const jp = jeopardyView({ phase: "answering", active: JEOPARDY_ACTIVE_QUOTE, buzzedSeatId: "m-nana" });
     const jpShow = { ...voteShow(WYR_PROMPT, []), jeopardy: jp } as unknown as ShowStateSnapshot;
     const board = jeopardyView();
     const boardShow = { ...voteShow(WYR_PROMPT, []), jeopardy: board } as unknown as ShowStateSnapshot;

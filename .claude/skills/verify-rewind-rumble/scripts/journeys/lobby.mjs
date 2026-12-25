@@ -575,9 +575,15 @@ export default async function lobby(s) {
     });
 
     await proof.step("phone 2 keyboard: a WASD pair walks the chibi, Space jumps, releasing the keys stops it", async () => {
-      const before = await alicePos();
+      // The preceding tomato can still be knocking the player across the veranda.
+      const atRest = async () => {
+        const { me } = await sampleSlab(tv, alice.member.id);
+        return settled(me) ? me.p : null;
+      };
+      const before = await until(atRest, { what: "the player settles before keyboard input", interval: 40, timeout: 4000 });
       const pairs = { "KeyW+KeyD": [0, -1], "KeyS+KeyA": [0, 1], "KeyW+KeyA": [-1, 0], "KeyS+KeyD": [1, 0] };
-      const ranked = Object.entries(pairs).map(([pair, dir]) => ({ pair, runway: safeRunway(before, dir) }));
+      // Inside the veranda every runway scores zero. Break ties toward the open plaza, away from the furniture.
+      const ranked = rankDirections(pairs, towardLane(before)).map((pair) => ({ pair, runway: safeRunway(before, pairs[pair]) }));
       ranked.sort((a, b) => b.runway - a.runway);
       const keys = ranked[0].pair.split("+");
       // Nothing interactive focused (the Full pill was just clicked): Space is the controller's jump.
@@ -595,7 +601,10 @@ export default async function lobby(s) {
       const moved = before && after ? Math.hypot(after[0] - before[0], after[2] - before[2]) : 0;
       proof.check("TV: holding a WASD pair on the phone walks the chibi", moved > 0.5, { keys, moved: +moved.toFixed(2), before: before?.map((v) => +v.toFixed(2)), after: after?.map((v) => +v.toFixed(2)) });
       proof.check("TV: Space on the phone makes the chibi jump", peak - (before?.[1] ?? 0) > 0.6, { rise: +(peak - (before?.[1] ?? 0)).toFixed(2) });
-      await sleep(500);
+      // Require release on the TV even while airborne. Measure drift on the ground after the running jump.
+      await until(() => tv.evaluate((id) => window.__rrLobby?.inspect?.(id)?.input.every((v) => v === 0), alice.member.id),
+        { what: "the TV receives neutral steering", interval: 40, timeout: 500 });
+      await until(atRest, { what: "the running jump lands and stops", interval: 40, timeout: 2500 });
       const { d, driftFrom, driftTo } = await drift();
       proof.check("TV: after the keys come up the chibi stands still", d < 0.2, { driftFrom, driftTo, driftOver700ms: +d.toFixed(3) });
     });
@@ -898,7 +907,8 @@ export default async function lobby(s) {
         }
         await record();
         kaiSeat.send({ type: "move", x: 0.7071, y: -0.7071 }); // world +x
-        const lip = await until(async () => ((await pos())?.[0] ?? 0) > 5.1, { what: "Kai reaches the east lip", timeout: 4000 }).catch((e) => {
+        // At 5.4 units/s the default 200 ms poll can skip the entire takeoff window (x 5.1 to 5.42).
+        const lip = await until(async () => ((await pos())?.[0] ?? 0) > 5.1, { what: "Kai reaches the east lip", timeout: 4000, interval: 16 }).catch((e) => {
           if (e instanceof GpuFailure) throw e;
           return false;
         });
@@ -909,7 +919,7 @@ export default async function lobby(s) {
           continue;
         }
         kaiSeat.send({ type: "jump" });
-        await until(async () => ((await pos())?.[0] ?? 0) > 7.6, { what: "Kai clears the gap", timeout: 4000 }).catch(() => {});
+        await until(async () => ((await pos())?.[0] ?? 0) > 7.6, { what: "Kai clears the gap", timeout: 4000, interval: 16 });
         kaiSeat.send({ type: "move", x: 0, y: 0 });
         // The bounces die down (or a miss falls, POOF!s and lands back on the deck): Kai stands still somewhere.
         rest = (await standStill("Kai settles")).me.p;

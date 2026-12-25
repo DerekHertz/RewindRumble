@@ -9,6 +9,7 @@ import type { ActModule, PlayActProps, TvActProps } from "../types";
 import { SentencePlay } from "../hotSeat/HotSeatPlayView";
 import { SentenceStage } from "../hotSeat/HotSeatTvStage";
 import { memberIndex } from "../hotSeat/model";
+import { Gallery, PhotoPad, zoomOrigin } from "./photos";
 import { StagePhoto } from "../shared/StagePhoto";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import { HowToPlay } from "../shared/howToPlay";
@@ -18,13 +19,15 @@ import { dayOfYearPercent, dayOfYearToLabel, MONTH_TICKS } from "./timelineDate"
 import "./timeline.css";
 import { Face, faceOf, AnsweredCounter, ChoiceBoard, KIND_HINT, nameGuessLine, PointsStrip, QuizAnswerPad, RoundPlate, TallyBoard, TextAnswers, winningChoiceIds } from "./quiz";
 
-function Exhibit({ media }: { media: ShowMedia }) {
+function Exhibit({ media, zoom, paused }: { media: ShowMedia; zoom: boolean; paused?: boolean }) {
   return (
     <figure className="rr-receipts-exhibit" data-kind={media.kind}>
       {media.kind === "video" ? (
         <video src={media.url} muted loop autoPlay playsInline preload="auto" aria-label="Exhibit video" />
       ) : (
-        <StagePhoto url={media.url} alt="Exhibit photo" />
+        <div className="rr-zoom-frame" data-zoom={zoom} style={{ "--zoom-origin": zoomOrigin(media.mediaId), "--zoom-play": paused ? "paused" : "running" } as CSSProperties}>
+          <StagePhoto url={media.url} alt="Exhibit photo" />
+        </div>
       )}
       <figcaption className="rr-receipts-tag">Exhibit A</figcaption>
     </figure>
@@ -42,7 +45,7 @@ const chars = (s: string | undefined) => (s ? Array.from(s).length : 0);
  * with every word whole.
  */
 export function roomyReceiptsScale(prompt: ShowPrompt): RoomyScale | null {
-  if (prompt.media || chars(prompt.title) + chars(prompt.body) > ROOMY_PROMPT_CHARS) return null;
+  if (prompt.media || prompt.choices.some((c) => c.media) || chars(prompt.title) + chars(prompt.body) > ROOMY_PROMPT_CHARS) return null;
   const n = prompt.choices.length;
   if (n < 2 || n > 6 || !prompt.choices.every((c) => chars(c.label) <= 20)) return null;
   return roomyReceiptsFit(prompt);
@@ -68,6 +71,7 @@ export function ReceiptsTvStage({ show, snapshot, membersById }: TvActProps<"act
 
   const { prompt } = show;
   const reveal = show.step === "reveal" ? show.revealData : null;
+  const gallery = !!show.photoMeme || !!prompt.choices[0]?.media;
   const writeIn = prompt.allowText && !prompt.choices.length;
   const winners = reveal ? winningChoiceIds(reveal) : [];
   const winnerLabels = prompt.choices.filter((c) => winners.includes(c.id)).map((c) => c.label);
@@ -78,6 +82,8 @@ export function ReceiptsTvStage({ show, snapshot, membersById }: TvActProps<"act
       className="rr-act rr-receipts"
       data-testid="act1-stage"
       data-step={show.step}
+      data-gallery={gallery || undefined}
+      data-zoom-round={prompt.kind === "zoom_roulette" || undefined}
       data-round={prompt.roundId}
       data-has-media={!!prompt.media}
       data-roomy={roomy !== null ? "true" : undefined}
@@ -85,13 +91,13 @@ export function ReceiptsTvStage({ show, snapshot, membersById }: TvActProps<"act
     >
       <RoundPlate icon={<Receipt aria-hidden size={22} strokeWidth={2.5} />} act="Receipts!" roundIndex={show.roundIndex} totalRounds={show.totalRounds} hint={KIND_HINT[prompt.kind]} />
       <div className={`rr-receipts-body${prompt.media ? " has-media" : ""}`}>
-        {prompt.media && <Exhibit media={prompt.media} />}
+        {prompt.media && <Exhibit key={prompt.roundId} media={prompt.media} zoom={!reveal && prompt.kind === "zoom_roulette"} paused={show.roundTimer?.paused} />}
         <div className="rr-receipts-case">
-          {show.sentence ? (
+          {gallery ? <Gallery key={prompt.roundId} prompt={prompt} meme={show.photoMeme} reveal={reveal} /> : show.sentence ? (
             <SentenceStage kind={prompt.kind} title={prompt.title} sentence={show.sentence} snapshot={snapshot}
               members={memberIndex(snapshot, membersById, reveal ?? undefined)} />
           ) : <>
-          <h2 className="rr-act-title">{prompt.title}</h2>
+          {!(reveal && prompt.kind === "zoom_roulette") && <h2 className="rr-act-title">{prompt.title}</h2>}
           {prompt.body && <p className="rr-act-body">{prompt.body}</p>}
           {prompt.kind === "photo_date" ? <Timeline snapshot={snapshot} reveal={reveal} /> : writeIn ? null : reveal ? <TallyBoard prompt={prompt} reveal={reveal} snapshot={snapshot} /> : <ChoiceBoard prompt={prompt} snapshot={snapshot} />}
           </>}
@@ -99,14 +105,14 @@ export function ReceiptsTvStage({ show, snapshot, membersById }: TvActProps<"act
       </div>
       {reveal ? (
         <footer className="rr-act-reveal">
-          {!show.sentence && !writeIn && prompt.kind !== "photo_date" && <p className="rr-act-verdict" data-testid="act-verdict">
+          {!show.photoMeme && !show.sentence && !writeIn && prompt.kind !== "photo_date" && <p className="rr-act-verdict" data-testid="act-verdict">
             <Gavel aria-hidden size={26} strokeWidth={2.5} />
             <span>
               {reveal.correctChoiceId ? "The receipts say" : "The crowd says"}: <b>{winnerLabels.join(" & ") || "nobody!"}</b>
             </span>
           </p>}
-          {reveal.note && <p className="rr-act-note">{reveal.note}</p>}
-          {!show.sentence && <TextAnswers reveal={reveal} />}
+          {!gallery && prompt.kind !== "zoom_roulette" && reveal.note && <p className="rr-act-note">{reveal.note}</p>}
+          {!show.photoMeme && !show.sentence && <TextAnswers reveal={reveal} />}
           <PointsStrip reveal={reveal} snapshot={snapshot} />
           <AdvanceCountdown timer={show.advanceTimer} />
         </footer>
@@ -125,6 +131,9 @@ export function ReceiptsPlayView({ show, snapshot, simpleMode, sendShow, ...prop
       </p>
     );
   }
+  if (show.photoMeme || show.prompt.choices[0]?.media) return (
+    <PhotoPad prompt={show.prompt} meme={show.photoMeme} seatId={props.seatId} sendShow={sendShow} />
+  );
   if (show.sentence) return (
     <section className={`rr-hsp${simpleMode ? " is-simple" : ""}`}>
       <SentencePlay {...props} key={show.prompt.roundId} show={show} sentence={show.sentence}

@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     clean_text, mix, points, shuffled, AnswerKey, Outcome, QuizStage, RevealData, RoundState, RoundStep, Run, Scored, SeatRef, ShowCtx,
-    ShowEngine, ShowError, Stage, TextAnswer,
+    ShowEngine, ShowError, ShowMedia, Stage, TextAnswer,
 };
 
 /// Endings are 1–100 characters.
@@ -167,10 +167,15 @@ impl SentencePlay {
         }
     }
     /// The earliest the voting beat may end: once the TV showed every ballot page.
-    fn pages_shown_at(&self) -> Option<i64> {
-        let pages = tv_pages(self.ballot.iter().filter_map(|(id, s)| self.text(id, s).map(String::as_str)));
+    fn pages_shown_at(&self, photos: bool) -> Option<i64> {
+        let (pages, duration) = if photos {
+            // Gallery shows four photos at a time for five seconds each.
+            (self.ballot.len().div_ceil(4), 5_000)
+        } else {
+            (tv_pages(self.ballot.iter().filter_map(|(id, s)| self.text(id, s).map(String::as_str))), SENTENCE_PAGE_MS)
+        };
         let since = self.voting_since.filter(|_| self.stage == SentenceStage::Voting && pages > 1)?;
-        Some(since.saturating_add(i64::try_from(pages).unwrap_or(i64::MAX).saturating_mul(SENTENCE_PAGE_MS)))
+        Some(since.saturating_add(i64::try_from(pages).unwrap_or(i64::MAX).saturating_mul(duration)))
     }
 }
 
@@ -239,12 +244,65 @@ pub struct SentenceHostBoard {
 
 fn starter_parts(key: &AnswerKey) -> Option<(Option<&str>, u64)> {
     match key {
+        AnswerKey::Meme { seed } => Some((None, *seed)),
         AnswerKey::Sentence { author_name, seed, .. } => Some((author_name.as_deref(), *seed)),
         _ => None,
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemeStage { Picking, Voting, Revealed }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemeEntry {
+    pub id: String,
+    pub media: ShowMedia,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub seat_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub votes: Option<u32>,
+    #[serde(default, skip_serializing_if = "super::is_false")]
+    pub crowned: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoMemeView {
+    pub stage: MemeStage,
+    pub entries: Vec<MemeEntry>,
+    pub spectator_seat_ids: Vec<String>,
+    pub all_in: bool,
+}
+
 impl Run {
+    pub(super) fn meme_view(&self, key: &AnswerKey, p: &SentencePlay) -> PhotoMemeView {
+        let view = self.sentence_view(key, p);
+        let stage = match view.stage {
+            SentenceStage::Writing => MemeStage::Picking,
+            SentenceStage::Voting => MemeStage::Voting,
+            SentenceStage::Revealed => MemeStage::Revealed,
+        };
+        let entries = view.entries.into_iter().filter_map(|e| {
+            let media = self.deck.photos.iter().filter_map(|c| c.media.as_ref()).find(|m| m.media_id == e.text)?.clone();
+            Some(MemeEntry { id: e.id, media, seat_id: e.seat_id, name: e.name, votes: e.votes, crowned: e.crowned })
+        }).collect();
+        PhotoMemeView { stage, entries, spectator_seat_ids: view.spectator_seat_ids, all_in: view.all_in }
+    }
+
+    fn hand(&self, seat: &str) -> Option<(String, Vec<ShowMedia>)> {
+        let Stage::Quiz(_, QuizStage::Round(rs)) = &self.stage else { return None };
+        let AnswerKey::Meme { seed } = self.round_def(rs)?.key else { return None };
+        let p = rs.sentence.as_ref()?;
+        if p.stage != SentenceStage::Writing || p.spectators.contains(seat) { return None; }
+        let pool = self.deck.photos.iter().filter_map(|c| c.media.as_ref()).collect();
+        let hand = shuffled(pool, mix(mix(seed, &rs.round_id), seat)).into_iter().take(4).cloned().collect();
+        Some((rs.round_id.clone(), hand))
+    }
+
     fn sentence_round(&mut self) -> Option<(&mut RoundState, u64)> {
         let deck = &self.deck;
         let Stage::Quiz(act, QuizStage::Round(rs)) = &mut self.stage else { return None };
@@ -269,7 +327,7 @@ impl Run {
     /// the beat runs on whoever is connected. Otherwise the beat arms once
     /// every connected seat that can act is in. `true` if the public round moved.
     pub(super) fn sentence_settle(&mut self, ctx: &ShowCtx) -> bool {
-        let Stage::Quiz(_, QuizStage::Round(rs)) = &mut self.stage else { return false };
+        let Stage::Quiz(act, QuizStage::Round(rs)) = &mut self.stage else { return false };
         let Some(p) = rs.sentence.as_mut() else { return false };
         if !rs.step.eq(&RoundStep::Open) {
             return false;
@@ -288,7 +346,7 @@ impl Run {
             return false;
         }
         let beat = ctx.now_ms.saturating_add(i64::try_from(ctx.timers.all_in_delay_ms).unwrap_or(i64::MAX));
-        p.due_at = Some(p.pages_shown_at().map_or(beat, |at| at.max(beat)));
+        p.due_at = Some(p.pages_shown_at(matches!(self.deck.quiz_rounds(*act)[rs.index].key, AnswerKey::Meme { .. })).map_or(beat, |at| at.max(beat)));
         true
     }
 
@@ -479,6 +537,29 @@ impl Run {
 }
 
 impl ShowEngine {
+    pub fn meme_hand(&self, seat: &str) -> Option<(String, Vec<ShowMedia>)> {
+        self.run.as_ref()?.hand(seat)
+    }
+
+    pub fn meme_pick(&mut self, seat: &SeatRef, round_id: &str, media_id: &str, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
+        let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
+        let (id, hand) = run.hand(&seat.id).ok_or(ShowError::WrongStep)?;
+        if id != round_id { return Err(ShowError::StaleRound); }
+        if !hand.iter().any(|m| m.media_id == media_id) { return Err(ShowError::InvalidAnswer("Choose a photo from your hand")); }
+        let (rs, _) = run.sentence_round().ok_or(ShowError::WrongStep)?;
+        let p = rs.sentence.as_mut().ok_or(ShowError::WrongStep)?;
+        if p.entries.insert(seat.id.clone(), media_id.to_owned()).as_deref() == Some(media_id) {
+            return Ok(Outcome::Unchanged);
+        }
+        run.names.insert(seat.id.clone(), seat.name.clone());
+        run.sentence_settle(ctx);
+        Ok(Outcome::Changed)
+    }
+
+    pub fn meme_vote(&mut self, seat: &SeatRef, round_id: &str, entry_id: &str, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
+        self.ballot_vote(seat, round_id, entry_id, ctx, true)
+    }
+
     /// `show-sentence-submit`: write (or rewrite) the seat's ending while the
     /// round is writing. Never bumps `version`.
     pub fn sentence_submit(&mut self, seat: &SeatRef, round_id: &str, text: &str, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
@@ -514,8 +595,13 @@ impl ShowEngine {
     /// `show-sentence-vote`: the seat's vote for one ending (not its own:
     /// `self_vote`); a later vote replaces it. Never bumps `version`.
     pub fn sentence_vote(&mut self, seat: &SeatRef, round_id: &str, entry_id: &str, ctx: &ShowCtx) -> Result<Outcome, ShowError> {
+        self.ballot_vote(seat, round_id, entry_id, ctx, false)
+    }
+
+    fn ballot_vote(&mut self, seat: &SeatRef, round_id: &str, entry_id: &str, ctx: &ShowCtx, meme: bool) -> Result<Outcome, ShowError> {
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
-        let Stage::Quiz(_, QuizStage::Round(rs)) = &mut run.stage else { return Err(ShowError::StaleRound) };
+        let Stage::Quiz(act, QuizStage::Round(rs)) = &mut run.stage else { return Err(ShowError::StaleRound) };
+        if matches!(run.deck.quiz_rounds(*act)[rs.index].key, AnswerKey::Meme { .. }) != meme { return Err(ShowError::WrongStep); }
         if rs.round_id != round_id {
             return Err(ShowError::StaleRound);
         }

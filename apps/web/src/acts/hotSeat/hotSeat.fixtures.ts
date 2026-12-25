@@ -745,10 +745,9 @@ export function jeopardyView(patch: Partial<JeopardyPublicState> = {}, titles = 
   return {
     phase: "board",
     categories: titles.map((title) => ({ title, clues: [200, 400, 600].map((value) => ({ value, solved: false })) })),
-    pickingTeam: "gold",
+    triedSeatIds: [],
     cluesLeft: titles.length * 3,
-    teams: { gold: ["m-nana", "m-pops", "m-derek"], coral: ["m-jess", "m-tio", "m-ava"] },
-    teamScores: { gold: 0, coral: 0 },
+    playerScores: {},
     ...patch,
   };
 }
@@ -774,7 +773,6 @@ export const JEOPARDY_ACTIVE_QUOTE: JeopardyActiveClue = {
   clueSeq: 1,
 };
 
-export const JEOPARDY_REPS = { faceoffGoldSeatId: "m-nana", faceoffCoralSeatId: "m-jess" };
 
 export function jeopardyVoteShow(jeopardy: JeopardyPublicState, prompt: ShowPrompt = JEOPARDY_PROMPT): HotSeatShow {
   return { ...voteShow(prompt, []), roundIndex: 10, jeopardy } as HotSeatShow;
@@ -818,7 +816,6 @@ export function jeopardyHostBoard(view: JeopardyPublicState = jeopardyView(), ac
  * 220-character clue and a 160-character answer, and a name is at most 24 characters.
  */
 const JP_LONG_NAMES = { [PARTY_SEATS[0]]: wideAnswer(23, 1), [PARTY_SEATS[1]]: wideAnswer(23, 2) };
-const JP_PARTY_TEAMS = { gold: PARTY_SEATS.filter((_, i) => i % 2 === 0), coral: PARTY_SEATS.filter((_, i) => i % 2 === 1) };
 const JP_WORST_TITLES = ["Pop Culture Throwback", "Rewind Rumble Lore", "Family Grab Bag", "Survey Secrets"];
 
 export interface JeopardyFitCase {
@@ -830,13 +827,13 @@ export interface JeopardyFitCase {
 }
 
 const jpSolvedBoard = (titles: string[]) =>
-  titles.map((title, ci) => ({ title, clues: [200, 400, 600].map((value, row) => ({ value, solved: true, winnerTeam: (ci + row) % 3 === 2 ? undefined : (ci + row) % 2 ? ("coral" as const) : ("gold" as const) })) }));
+  titles.map((title, ci) => ({ title, clues: [200, 400, 600].map((value, row) => ({ value, solved: true, winnerSeatId: (ci + row) % 3 === 2 ? undefined : PARTY_SEATS[(ci + row) % 2] })) }));
 
 export const JEOPARDY_FIT_CASES: JeopardyFitCase[] = [
   {
     id: "jp-board",
     what: "a fresh 4 × 3 board with the longest category titles",
-    view: jeopardyView({ teams: JP_PARTY_TEAMS }, JP_WORST_TITLES),
+    view: jeopardyView({ pickingSeatId: PARTY_SEATS[0] }, JP_WORST_TITLES),
     names: JP_LONG_NAMES,
   },
   {
@@ -847,9 +844,8 @@ export const JEOPARDY_FIT_CASES: JeopardyFitCase[] = [
         phase: "revealed",
         active: { ...JEOPARDY_ACTIVE_PHOTO, categoryTitle: "Pop Culture Throwback", clue: wideAnswer(219, 1), value: 600 },
         revealedAnswer: wideAnswer(159, 2),
-        lastResult: { winnerTeam: "coral", seatId: PARTY_SEATS[1], value: 600 },
-        teams: JP_PARTY_TEAMS,
-        teamScores: { gold: 9999, coral: 9999 },
+        lastResult: { winnerSeatId: PARTY_SEATS[1], value: 600 },
+        playerScores: { [PARTY_SEATS[0]]: -9999, [PARTY_SEATS[1]]: 9999 },
       },
       JP_WORST_TITLES,
     ),
@@ -860,14 +856,10 @@ export const JEOPARDY_FIT_CASES: JeopardyFitCase[] = [
     what: "a 220-character `W` clue (no photo) on the rebound, 24-character reps",
     view: jeopardyView(
       {
-        phase: "rebound",
+        phase: "clue",
         active: { ...JEOPARDY_ACTIVE_QUOTE, clue: wideAnswer(219, 3) },
-        faceoffGoldSeatId: PARTY_SEATS[0],
-        faceoffCoralSeatId: PARTY_SEATS[1],
-        buzzedSeatId: PARTY_SEATS[1],
-        buzzedTeam: "coral",
-        triedTeams: ["gold"],
-        teams: JP_PARTY_TEAMS,
+        triedSeatIds: [PARTY_SEATS[0]],
+        playerScores: { [PARTY_SEATS[0]]: -200 },
       },
       JP_WORST_TITLES,
     ),
@@ -880,11 +872,7 @@ export const JEOPARDY_FIT_CASES: JeopardyFitCase[] = [
       {
         phase: "answering",
         active: { ...JEOPARDY_ACTIVE_PHOTO, clue: wideAnswer(219, 4) },
-        faceoffGoldSeatId: PARTY_SEATS[0],
-        faceoffCoralSeatId: PARTY_SEATS[1],
         buzzedSeatId: PARTY_SEATS[0],
-        buzzedTeam: "gold",
-        teams: JP_PARTY_TEAMS,
       },
       JP_WORST_TITLES,
     ),
@@ -893,7 +881,7 @@ export const JEOPARDY_FIT_CASES: JeopardyFitCase[] = [
   {
     id: "jp-done",
     what: "the revealed board: every square solved, the final note",
-    view: jeopardyView({ phase: "done", categories: jpSolvedBoard(JP_WORST_TITLES), cluesLeft: 0, teams: JP_PARTY_TEAMS, teamScores: { gold: 2400, coral: 2600 } }),
+    view: jeopardyView({ phase: "done", categories: jpSolvedBoard(JP_WORST_TITLES), cluesLeft: 0, playerScores: { [PARTY_SEATS[0]]: 2400, [PARTY_SEATS[1]]: -2600 } }),
     names: JP_LONG_NAMES,
   },
 ];

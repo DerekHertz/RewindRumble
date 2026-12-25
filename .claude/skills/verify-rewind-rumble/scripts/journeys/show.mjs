@@ -147,6 +147,7 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
   });
   const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
   const done = new Set();
+  const hands = new Map();
   /** `mine`: DER-79, this bot's own Finish the Sentence entry per round (`show-sentence-mine`). */
   const stats = { me: null, sent: 0, echoed: 0, errors: [], sawAdvancing: false, squadPresses: [], mine: {} };
   let show = null;
@@ -172,6 +173,22 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
     // DER-79 Finish the Sentence: one ending while writing, then one vote while voting, for an ending that isn't this
     // bot's own (the first one for the first 14 bots, so the crowd crowns a winner). Keyed apart from `done`, which
     // `show-answer-accepted` fills with the round id after the ending lands.
+    if (p && show.photoMeme) {
+      const { stage, entries } = show.photoMeme;
+      const key = p.roundId + "#" + stage;
+      if (done.has(key) || show.step !== "prompt") return;
+      const photos = hands.get(p.roundId);
+      if (stage === "picking" && photos?.length) {
+        done.add(key);
+        send({ type: "show-meme-pick", roundId: p.roundId, mediaId: photos[i % photos.length].mediaId });
+      } else if (stage === "voting" && stats.mine[p.roundId]) {
+        const pick = entries.find((e) => e.id !== stats.mine[p.roundId]);
+        if (!pick) return;
+        done.add(key);
+        send({ type: "show-meme-vote", roundId: p.roundId, entryId: pick.id });
+      }
+      return;
+    }
     if (p && show.sentence) {
       const fs = show.sentence;
       if (!["vote", "frozen"].includes(show.step) || !fs) return;
@@ -199,11 +216,11 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
       }
       return;
     }
-    // DER-77 Personal Jeopardy: the rep buzzes once per clue; nobody else does.
+    // Personal Jeopardy opens to every eligible seat.
     if (p.kind === "personal_jeopardy") {
       const j = show.jeopardy;
       const clue = j?.active ? `${p.roundId}:${j.active.category}:${j.active.row}` : null;
-      if (show.step === "vote" && j?.phase === "clue" && clue && !done.has(clue) && isRep(j, stats.me)) {
+      if (show.step === "vote" && j?.phase === "clue" && clue && !done.has(clue) && !j.triedSeatIds.includes(stats.me) && j.cooldownSeatId !== stats.me) {
         done.add(clue);
         send({ type: "show-jeopardy-buzz", roundId: p.roundId, clueSeq: j.active.clueSeq });
       }
@@ -221,6 +238,7 @@ export async function botPlayer(s, i, join, ledger = null, squad = {}) {
     if (msg.type === "show-state") show = msg.show;
     else if (msg.type === "snapshot") show = msg.room?.showState ?? show;
     else if (msg.type === "show-answer-accepted") done.add(msg.roundId);
+    else if (msg.type === "show-meme-hand") hands.set(msg.roundId, msg.photos);
     else if (msg.type === "show-sentence-mine") stats.mine[msg.roundId] = msg.entryId;
     if (ledger) recordCoop(ledger, show?.coopState, `bot ${i}`);
     // D-30: the TANK FULL beat is short; record it from every frame so a slow poll can't miss it.
@@ -995,8 +1013,10 @@ export default async function show(s) {
       await pace("NEXT →");
       await atStep("act1_receipts", "prompt");
       await tvTimer().waitFor();
-      const opened = (await showOf(s)).roundTimer;
-      proof.check("D-24 server + TV: the round opens with a 45s countdown, pill on the TV and both phones", opened?.totalMs === 45_000 && !opened.paused && (await simple.getByTestId("round-timer").count()) === 1 && (await full.getByTestId("round-timer").count()) === 1, opened);
+      const firstRound = await showOf(s);
+      const opened = firstRound.roundTimer;
+      const duration = firstRound.prompt.kind === "zoom_roulette" ? 12_000 : 45_000;
+      proof.check("D-24 server + TV: the round opens with its countdown, pill on the TV and both phones", opened?.totalMs === duration && !opened.paused && (await simple.getByTestId("round-timer").count()) === 1 && (await full.getByTestId("round-timer").count()) === 1, opened);
       await pauseTimer("Act 1");
       const pausedAt = (await showOf(s)).roundTimer.remainingMs;
       await gm.getByTestId("gm-timer-extend").click();

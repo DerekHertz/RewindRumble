@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { HostActMessage, HostKey, HostRoomMessage, ShowGmClientMessage, ShowStateSnapshot } from "@rewind-rumble/protocol";
-import { FEUD_ANSWERS, feudView, feudVoteShow, introShow, JEOPARDY_ACTIVE_QUOTE, JEOPARDY_REPS, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
+import { FEUD_ANSWERS, feudView, feudVoteShow, introShow, JEOPARDY_ACTIVE_QUOTE, jeopardyView, makeSnapshot, voteShow, WYR_PROMPT } from "../acts/hotSeat/hotSeat.fixtures";
 import { advanceControls, createPaceGate } from "../pages/GmRemote";
 import { HOST_COMMANDS, isHostCommand } from "../lib/hostPair";
 import { ACT_JUMPS, actJumpChips, autoAdvanceSwitch, backMessage, bingoCellMark, confirmAcross, confirmPress, createTapCooldown, hostAdvanceClick, hostAdvanceTap, ROOM_PAUSE_COOLDOWN_MS, feudFlipButtons, jeopardyHostAnswer, type GuestDraft, guestDraftView, HostBarView, hostPaceButtons, HostRoomControls, hostRoomTaps, hostShellReducer, jumpChips, PairCard, subscribePairHash, watchPairing } from "./HostBar";
@@ -26,9 +26,9 @@ const timerShow = { ...vote, roundTimer: { totalMs: 30_000, remainingMs: 20_000,
 const faceoffShow = feudVoteShow(feudView({ stage: "faceoff", faceoffGoldSeatId: "m-nana", faceoffCoralSeatId: "m-jess" })) as ShowStateSnapshot;
 const answeringShow = {
   ...voteShow(WYR_PROMPT, []),
-  jeopardy: jeopardyView({ phase: "answering", active: JEOPARDY_ACTIVE_QUOTE, buzzedSeatId: "m-nana", ...JEOPARDY_REPS }),
+  jeopardy: jeopardyView({ phase: "answering", active: JEOPARDY_ACTIVE_QUOTE, buzzedSeatId: "m-nana" }),
 } as unknown as ShowStateSnapshot;
-const clueShow = { ...voteShow(WYR_PROMPT, []), jeopardy: jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_QUOTE, ...JEOPARDY_REPS }) } as unknown as ShowStateSnapshot;
+const clueShow = { ...voteShow(WYR_PROMPT, []), jeopardy: jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_QUOTE }) } as unknown as ShowStateSnapshot;
 const ALL_SHOWS = [vote, timerShow, feudShow, faceoffShow, jeopardyShow, answeringShow, clueShow];
 
 describe("DER-84 host bar", () => {
@@ -118,7 +118,7 @@ describe("DER-84 host bar", () => {
       expect(clue).not.toContain("Uncle Ray");
       expect(clue).toContain("Reconnecting…");
       // Nor a response the cached snapshot already revealed: offline, the bar shows nothing from before.
-      const revealedShow = { ...voteShow(WYR_PROMPT, []), jeopardy: jeopardyView({ phase: "revealed", active: JEOPARDY_ACTIVE_QUOTE, revealedAnswer: "Aunt Lou", ...JEOPARDY_REPS }) } as unknown as ShowStateSnapshot;
+      const revealedShow = { ...voteShow(WYR_PROMPT, []), jeopardy: jeopardyView({ phase: "revealed", active: JEOPARDY_ACTIVE_QUOTE, revealedAnswer: "Aunt Lou" }) } as unknown as ShowStateSnapshot;
       const revealed = offline(revealedShow, jpKey);
       expect(revealed).toContain('data-testid="host-jeopardy-answer"');
       expect(revealed).not.toContain("Aunt Lou");

@@ -2,7 +2,7 @@
 // workbench (preview writes nothing, import builds the Feud bank) and the bank's two Act 4 rounds, Who Wrote That?!
 // and Survey Says!, plus a DER-76 Family Feud board (faceoff buzzer, host flips, strikes, the steal), DER-77's Face-Off
 // reps on the imported Most Likely To board (a non-rep teammate cheers, the GM swaps the rep, only the rep's buzz lands)
-// and the Personal Jeopardy board that closes the act (pick, rep buzz, judge, back to the board, end), played on /tv,
+// and the Personal Jeopardy board that closes the act (pick, miss, rebound, back to the board, end), played on /tv,
 // two /play phones, one raw /ws/room seat and the /gm Live Show Producer against the real show engine. DER-79 / PR
 // Act 4 plays every round (the default deck's classics and Finish the Sentence starters plus every import), so
 // the journey keeps the default deck and opens each round with the GM's `Jump to round` strip (`show-jump-round`).
@@ -153,14 +153,14 @@ export function roundChip(chips, { kind, title = () => true, skip = new Set() })
 
 export const producerAtVersion = (version) => `[data-testid="gm-producer"][data-show-version="${Number(version)}"]`;
 
-/** DER-76: the team a seat plays for on this board, or null. DER-77: the Jeopardy view has the same `teams`. */
+/** DER-76: the team a seat plays for on this board, or null. */
 export const feudTeamOf = (feud, seat) => (feud?.teams?.gold?.includes(seat) ? "gold" : feud?.teams?.coral?.includes(seat) ? "coral" : null);
 
-/** DER-77: `team`'s rep (the seat at its buzzer) on a Feud board or Jeopardy clue, or null. */
+/** DER-77: `team`'s rep (the seat at its buzzer) on a Feud board, or null. */
 export const repOf = (view, team) => (team === "gold" ? view?.faceoffGoldSeatId : team === "coral" ? view?.faceoffCoralSeatId : null) ?? null;
 
 /** DER-77: the GM's Personal Jeopardy answer key fields; none may reach the room. */
-const JEOPARDY_SECRET_KEYS = new Set(["answer", "subjectSeatId", "subjectName", "jeopardyBoard", "activeCategory", "activeRow"]);
+const JEOPARDY_SECRET_KEYS = new Set(["answer", "nominator", "nominatorSeatId", "subjectSeatId", "subjectName", "jeopardyBoard", "activeCategory", "activeRow"]);
 /**
  * DER-77: every way the public Personal Jeopardy board (`showState.jeopardy`) gives away the GM's key (empty = clean):
  * any answer-key field anywhere, and `revealedAnswer` before the clue is over (`revealed`).
@@ -172,7 +172,7 @@ export function jeopardyLeaks(view) {
     if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${at}[${i}]`));
     else if (v && typeof v === "object")
       for (const [k, x] of Object.entries(v)) {
-        if (JEOPARDY_SECRET_KEYS.has(k)) leaks.push(`${at}.${k}`);
+        if (JEOPARDY_SECRET_KEYS.has(k) || (k === "nominatorName" && (view.phase !== "revealed" || at !== "$"))) leaks.push(`${at}.${k}`);
         walk(x, `${at}.${k}`);
       }
   };
@@ -200,19 +200,12 @@ export function repPhoneFails(seen, { rep, subject = false }) {
   return fails;
 }
 
-/**
- * DER-77: End Jeopardy pays every member of each team its team's total (teams on 0 get nothing, nobody else gets
- * anything). `jeopardy` is the board's final view, `points` the reveal's `points`. Empty = right.
- */
+/** End Jeopardy must preserve every signed individual delta. */
 export function jeopardyPayoutFails(jeopardy, points = {}) {
   const fails = [];
-  const want = {};
-  for (const team of ["gold", "coral"]) {
-    const total = jeopardy?.teamScores?.[team] ?? 0;
-    if (total > 0) for (const seat of jeopardy.teams?.[team] ?? []) want[seat] = total;
-  }
+  const want = jeopardy?.playerScores ?? {};
   for (const [seat, n] of Object.entries(want)) if (points[seat] !== n) fails.push(`${seat} got ${points[seat] ?? 0}, not ${n}`);
-  for (const seat of Object.keys(points)) if (!(seat in want)) fails.push(`${seat} got ${points[seat]} without a winning team`);
+  for (const seat of Object.keys(points)) if (!(seat in want)) fails.push(`${seat} got ${points[seat]} without playing`);
   return fails;
 }
 
@@ -1004,7 +997,7 @@ export default async function feud(s) {
       proof.check(`server: ${BOT_SEAT}'s rep buzz gives ${team} control, and the version doesn't move`, playing.feud.buzzedSeatId === BOT_SEAT && playing.feud.controlTeam === team && playing.version === v1, { buzzed: playing.feud.buzzedSeatId, control: playing.feud.controlTeam, v1, v: playing.version });
     });
 
-    await proof.step("Act 4 · Personal Jeopardy (DER-77): the GM opens a square, a rep buzzes, the GM judges it right, back to the board, End Jeopardy pays the team", async () => {
+    await proof.step("Act 4 · Personal Jeopardy (DER-220) · individual buzzing, penalty, rebound and payout", async () => {
       const sh = await openRound("personal_jeopardy", { ready: (p) => p.getByTestId("hotseat-jeopardy-play") });
       const j0 = sh.jeopardy;
       const squares = (j0?.categories ?? []).reduce((n, c) => n + c.clues.length, 0);
@@ -1012,7 +1005,7 @@ export default async function feud(s) {
       proof.check("public room state: no livePicks and none of the GM's Jeopardy key", !sh.livePicks && jeopardyLeaks(j0).length === 0 && !/jeopardyBoard|subjectSeatId|subjectName/.test(await roomText()), jeopardyLeaks(j0));
       await tv.getByTestId("hotseat-jeopardy-board").waitFor({ timeout: 10_000 });
       const tvSquares = tv.getByTestId("hotseat-jeopardy-square");
-      proof.check(`TV: the board shows all ${squares} squares, none solved, scores 0 / 0`, (await tvSquares.count()) === squares && (await tv.locator('[data-testid="hotseat-jeopardy-square"][data-solved="true"]').count()) === 0 && (await tv.getByTestId("hotseat-jeopardy-scores").getAttribute("data-gold")) === "0", { squares: await tvSquares.count() });
+      proof.check(`TV: the board shows all ${squares} squares, none solved, all individual scores zero`, (await tvSquares.count()) === squares && (await tv.locator('[data-testid="hotseat-jeopardy-square"][data-solved="true"]').count()) === 0 && (await tv.getByTestId("hotseat-jeopardy-scores").locator("[data-score]").evaluateAll((els) => els.length >= 3 && els.every((el) => el.dataset.score === "0"))), { squares: await tvSquares.count() });
       const panel = producer.getByTestId("gm-jeopardy-panel");
       await panel.waitFor({ timeout: 10_000 });
       await shot(tv, "tv-jeopardy-board");
@@ -1037,66 +1030,57 @@ export default async function feud(s) {
       }, { what: "the GM's answer key for the clue" });
       proof.check("server: the clue is up with no answer, subject or revealed answer in the room state", jc.active?.category === pick.category && jc.active?.row === pick.row && jeopardyLeaks(jc).length === 0 && !/subjectSeatId|subjectName|jeopardyBoard/.test(await roomText()) && (answer.length < 4 || !JSON.stringify(jc).includes(answer)), { active: jc.active, leaks: jeopardyLeaks(jc) });
       await tv.getByTestId("hotseat-jeopardy-clue").waitFor({ timeout: 10_000 });
-      await tv.getByTestId("hotseat-jeopardy-reps").waitFor({ timeout: 10_000 });
+      await tv.getByTestId("hotseat-jeopardy-status").waitFor({ timeout: 10_000 });
       const hasPhoto = (await tv.getByTestId("hotseat-jeopardy-clue").getAttribute("data-has-photo")) === "true";
-      proof.check("TV: the clue card (photo iff the clue has one), the reps line, and no answer box yet", hasPhoto === !!jc.active?.media && (await tv.getByTestId("hotseat-jeopardy-answer").count()) === 0, { hasPhoto, media: !!jc.active?.media });
-      // Each phone: the rep buzzes, everyone else cheers, the subject sits back.
-      const reps = [jc.faceoffGoldSeatId, jc.faceoffCoralSeatId].filter(Boolean);
-      // The subject sits out only when a teammate can buzz instead; alone on their team, they keep the buzzer.
-      const subjectAlone = !!subject && (jc.teams?.[feudTeamOf(jc, subject)]?.length ?? 0) < 2;
-      proof.check("server: a rep for each team with an eligible player, never the clue's subject unless they're alone on their team", reps.length >= 1 && (!subject || subjectAlone || !reps.includes(subject)) && reps.every((id) => feudTeamOf(jc, id)), { reps, subject, subjectAlone });
-      const seen = {};
-      const fails = [];
+      proof.check("TV: the clue card (photo iff the clue has one), the status line, and no answer box yet", hasPhoto === !!jc.active?.media && (await tv.getByTestId("hotseat-jeopardy-answer").count()) === 0, { hasPhoto, media: !!jc.active?.media });
+      const eligible = inPlay.filter((id) => id !== subject);
       for (const p of [GUESSER, OTHER]) {
-        await phones[p.id].locator(`[data-testid="hotseat-jeopardy-play"][data-phase="clue"]`).waitFor({ timeout: 10_000 });
-        if (p.id === subject) await phones[p.id].getByTestId("hotseat-jeopardy-subject").waitFor({ timeout: 10_000 }).catch(() => null);
-        seen[p.id] = await phoneBuzzer(phones[p.id], { jeopardy: true });
-        fails.push(...repPhoneFails(seen[p.id], { rep: isRep(jc, p.id), subject: p.id === subject }).map((f) => `${p.name}: ${f}`));
+        await phones[p.id].locator('[data-testid="hotseat-jeopardy-play"][data-phase="clue"]').waitFor({ timeout: 10_000 });
+        await phones[p.id].getByTestId(p.id === subject ? "hotseat-jeopardy-subject" : "hotseat-jeopardy-buzzer").waitFor({ timeout: 10_000 });
+        const seen = await phoneBuzzer(phones[p.id], { jeopardy: true });
+        proof.check(p.name + " can buzz immediately unless privately locked", p.id === subject ? seen.subject && !seen.buzzer : seen.enabled && !seen.subject, seen);
+        await shot(phones[p.id], "phone-jeopardy-clue-" + p.mode.toLowerCase());
       }
-      proof.check("phones: a rep gets hotseat-jeopardy-buzzer; a non-rep has none and cheers (hotseat-jeopardy-spectator), or reads `That's about you` (hotseat-jeopardy-subject)", fails.length === 0, { fails, seen, reps, subject });
       await shot(tv, "tv-jeopardy-clue");
-      for (const p of [GUESSER, OTHER]) await shot(phones[p.id], `phone-jeopardy-clue-${p.mode.toLowerCase()}`);
-      // The bot, when it isn't a rep, is refused and changes nothing.
-      const v0 = clue.version;
-      if (!isRep(jc, BOT_SEAT)) {
-        const errs = bot.state.errors.length;
-        bot.send({ type: "show-jeopardy-buzz", roundId: sh.prompt.roundId, clueSeq: jc.active.clueSeq });
-        const refused = await botRefusal(bot, errs);
-        const still = await showOf();
-        proof.check(`server: ${BOT_SEAT} (not a rep${BOT_SEAT === subject ? ", the subject" : ""}) is refused and nothing moves`, ["not_rep", "author_locked"].includes(refused?.code) && still.jeopardy.phase === "clue" && !still.jeopardy.buzzedSeatId && still.version === v0, { refused, phase: still.jeopardy.phase, v0, v: still.version });
-      }
-      // A rep buzzes: a phone's buzzer when a phone is up, else the bot's frame.
-      const phoneRep = [GUESSER, OTHER].find((p) => isRep(jc, p.id));
-      const buzzer = phoneRep?.id ?? reps[0];
-      if (phoneRep) await phones[phoneRep.id].getByTestId("hotseat-jeopardy-buzzer").click();
-      else bot.send({ type: "show-jeopardy-buzz", roundId: sh.prompt.roundId, clueSeq: jc.active.clueSeq });
-      await until(async () => ((await showOf()).jeopardy?.phase === "answering" ? true : null), { what: "the rep's buzz lands" });
-      const answering = await showOf();
-      const team = feudTeamOf(jc, buzzer);
-      proof.check(`server: ${buzzer}'s buzz takes the clue for ${team}, without moving the version or the scores`, answering.jeopardy.buzzedSeatId === buzzer && answering.jeopardy.buzzedTeam === team && answering.version === v0 && answering.jeopardy.teamScores.gold === 0 && answering.jeopardy.teamScores.coral === 0, { buzzed: answering.jeopardy.buzzedSeatId, team: answering.jeopardy.buzzedTeam, v0, v: answering.version });
-      // ✅ Correct: the value to that team, the answer goes public.
-      await atVersion(panel.getByTestId("gm-jeopardy-correct"));
-      await until(async () => ((await showOf()).jeopardy?.phase === "revealed" ? true : null), { what: "the GM judges it right" });
-      const judged = (await showOf()).jeopardy;
+      const [miss, winner] = eligible;
       const value = jc.active.value;
-      proof.check(`server: Correct banks ${value} for ${team} and reveals the answer the GM saw`, judged.teamScores[team] === value && judged.lastResult?.winnerTeam === team && judged.lastResult?.value === value && judged.revealedAnswer?.trim() === answer && jeopardyLeaks(judged).length === 0, { teamScores: judged.teamScores, lastResult: judged.lastResult, revealedAnswer: judged.revealedAnswer, answer });
+      const buzz = async (id) => {
+        const before = await showOf();
+        if (id === BOT_SEAT) bot.send({ type: "show-jeopardy-buzz", roundId: sh.prompt.roundId, clueSeq: jc.active.clueSeq });
+        else await phones[id].getByTestId("hotseat-jeopardy-buzzer").click();
+        await until(async () => (await showOf()).jeopardy?.phase === "answering", { what: "individual buzz lands" });
+        const answering = await showOf();
+        proof.check(id + " takes the clue without moving the version", answering.jeopardy.buzzedSeatId === id && answering.version === before.version && jeopardyLeaks(answering.jeopardy).length === 0, answering.jeopardy);
+        return answering.jeopardy;
+      };
+      const first = await buzz(miss);
+      proof.check("Buzzing alone scores nothing", Object.values(first.playerScores).every((n) => n === 0), first.playerScores);
+      await atVersion(panel.getByTestId("gm-jeopardy-wrong"));
+      await until(async () => (await showOf()).jeopardy?.phase === "clue", { what: "immediate rebound" });
+      const rebound = (await showOf()).jeopardy;
+      await phones[miss].locator('[data-testid="hotseat-jeopardy-play"][data-phase="clue"]').waitFor({ timeout: 10_000 });
+      proof.check("A miss deducts the value and locks out only that player", rebound.playerScores[miss] === -value && rebound.triedSeatIds.join() === miss && !(await phoneBuzzer(phones[miss], { jeopardy: true })).buzzer && jeopardyLeaks(rebound).length === 0, rebound);
+      await buzz(winner);
+      await atVersion(panel.getByTestId("gm-jeopardy-correct"));
+      await until(async () => (await showOf()).jeopardy?.phase === "revealed", { what: "the GM judges it right" });
+      const judged = (await showOf()).jeopardy;
+      proof.check("Correct banks the value for the rebound winner and reveals the answer", judged.playerScores[winner] === value && judged.playerScores[miss] === -value && judged.lastResult?.winnerSeatId === winner && judged.lastResult?.value === value && judged.revealedAnswer?.trim() === answer && jeopardyLeaks(judged).length === 0, judged);
       await tv.getByTestId("hotseat-jeopardy-answer").waitFor({ timeout: 10_000 });
-      await phones[GUESSER.id].getByTestId("hotseat-jeopardy-answer-play").waitFor({ timeout: 10_000 }).catch(() => null);
+      await phones[GUESSER.id].getByTestId("hotseat-jeopardy-answer-play").waitFor({ timeout: 10_000 });
       proof.check("TV + phones: the answer box shows the answer; the GM can go back to the board or finish the act", ((await tv.getByTestId("hotseat-jeopardy-answer").textContent()) ?? "").includes(answer) && (await panel.getByTestId("gm-jeopardy-back").count()) === 1 && (await panel.getByTestId("gm-jeopardy-finish").count()) === 1 && (await phones[GUESSER.id].getByTestId("hotseat-jeopardy-answer-play").count()) === 1);
       await shot(tv, "tv-jeopardy-answer");
-      // Back to the board: the square is solved for that team.
+      // Back to the board: the winner controls the board.
       await atVersion(panel.getByTestId("gm-jeopardy-back"));
       await until(async () => ((await showOf()).jeopardy?.phase === "board" ? true : null), { what: "back to the board" });
       const back = (await showOf()).jeopardy;
       const solved = tv.locator(`[data-testid="hotseat-jeopardy-square"][data-category="${pick.category}"][data-row="${pick.row}"][data-solved="true"]`);
       await solved.waitFor({ timeout: 10_000 });
-      proof.check(`server + TV: back on the board, ${squares - 1} clues left, the square is solved for ${team}, and ${team} picks next`, back.cluesLeft === squares - 1 && back.categories[pick.category].clues[pick.row].solved && back.categories[pick.category].clues[pick.row].winnerTeam === team && back.pickingTeam === team && !back.active && (await solved.getAttribute("data-winner")) === team, { cluesLeft: back.cluesLeft, picking: back.pickingTeam });
-      // 🏁 End Jeopardy: the board's reveal pays each member of the team its total.
+      proof.check("The winner owns the solved square and picks next", back.cluesLeft === squares - 1 && back.categories[pick.category].clues[pick.row].solved && back.categories[pick.category].clues[pick.row].winnerSeatId === winner && back.pickingSeatId === winner && !back.active && (await solved.getAttribute("data-winner")) === winner, back);
       await atVersion(panel.getByTestId("gm-jeopardy-end"));
       await until(async () => ((await showOf()).step === "reveal" ? true : null), { what: "End Jeopardy reveals the board" });
       const done = await showOf();
       const pays = jeopardyPayoutFails(done.jeopardy, done.revealData?.points);
-      proof.check(`server: End Jeopardy reveals the board (phase done) and pays every ${team} member ${value}, nobody else`, done.jeopardy?.phase === "done" && pays.length === 0 && (done.revealData?.points?.[buzzer] ?? 0) === value, { pays, points: done.revealData?.points, teams: done.jeopardy?.teams });
+      proof.check("End Jeopardy pays the signed individual scores exactly once", done.jeopardy?.phase === "done" && pays.length === 0 && done.revealData?.points?.[winner] === value && done.revealData?.points?.[miss] === -value, { pays, points: done.revealData?.points });
       await tv.getByTestId("hotseat-jeopardy-final").waitFor({ timeout: 10_000 });
       await shot(tv, "tv-jeopardy-final");
     });

@@ -1,7 +1,7 @@
 import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TomatoVolley } from "./TomatoVolley";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
-import { CuboidCollider, CylinderCollider, Physics, RigidBody, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
+import { CuboidCollider, CylinderCollider, Physics, RigidBody, useRapier, type RapierCollider, type RapierRigidBody } from "@react-three/rapier";
 import * as THREE from "three";
 import type { LobbyEmoteKind } from "@rewind-rumble/protocol";
 import { blastOf, chibiBlastVelocity, FALL_SUPPORT_Y, morphState, propBlastVelocity, type QrMorphState } from "../../lib/lobbyMath";
@@ -10,7 +10,7 @@ import { CloudLedge, SkyClouds } from "../../kit3d/Clouds";
 import { FxCard, type FxKind } from "../../kit3d/Fx";
 import { DECK_TOP, deckLayout, deckScaleFor, JUMP_PAD, type DeckLayout } from "../../kit3d/Island";
 import { galaColumn, actDecorColliders, actDiscs, insideActPlatform } from "../../kit3d/actStageColliders";
-import { islandColliders } from "../../kit3d/islandColliders";
+import { islandColliders, supportGap, SUPPORT_BALL_RADIUS } from "../../kit3d/islandColliders";
 import { clipRect, markerPlan } from "../../kit3d/sets/pads";
 import { rn } from "../../kit3d/sets/choreo";
 import { SOLE_CLEARANCE } from "../../kit3d/Chibi";
@@ -255,6 +255,12 @@ function debugHook(): LobbyDebug {
 
 /** D-26: the TV may pass the expected roster (everyone invited), so the deck is sized before they all join. */
 export type LobbyStageProps = LobbySceneProps & { expectedPlayers?: number };
+
+/** A rider can rest across a QR step edge while the shadow ray sees the lower step. */
+export function inspectBody(world: Parameters<typeof supportGap>[0], ball: Parameters<typeof supportGap>[1], body: RapierRigidBody) {
+  const v = body.linvel();
+  return { air: supportGap(world, ball, body, 40) ?? 40, vel: [v.x, v.y, v.z] as [number, number, number] };
+}
 
 function World({
   players,
@@ -764,14 +770,16 @@ function World({
 
   // 👑 QR Moon Monarch: who is standing on the slab right now (polled a few times a second).
   const gl = useThree((s) => s.gl);
+  const { world, rapier } = useRapier();
+  const ball = useMemo(() => new rapier.Ball(SUPPORT_BALL_RADIUS), [rapier]);
   const inspect = useCallback<NonNullable<LobbyDebug["inspect"]>>(
     (id) => {
       const a = registry.get(id);
-      if (!a) return null;
-      const v = a.body()?.linvel();
-      return { input: [a.input.x, a.input.z], held: a.held, autoRun: a.autoRun.active, holding: a.autoRun.holding !== null, air: a.air, vel: v ? [v.x, v.y, v.z] : null };
+      const body = a?.body();
+      if (!a || !body) return null;
+      return { input: [a.input.x, a.input.z], held: a.held, autoRun: a.autoRun.active, holding: a.autoRun.holding !== null, ...inspectBody(world, ball, body) };
     },
-    [registry],
+    [registry, world, ball],
   );
   useFrame(({ clock }, delta) => {
     // Read-only test hook (like window.__kit3d): live chibi positions, so drivers can steer closed-loop.

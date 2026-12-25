@@ -722,7 +722,6 @@ export function HostBarView({ show, room, online, send, sendRoom, sendAct, notic
                 <b>{online ? (jeopardyHostAnswer(show, hostKey) ?? jeopardy.revealedAnswer ?? "Syncing the answer…") : "Reconnecting…"}</b>
               </p>
             ) : null}
-            {jeopardy.phase === "clue" ? <RepSwap show={show} reps={jeopardy} prefix="host-jeopardy" nameOf={nameOf} sendShow={gatedSend} locked={locked} disabled={!online} /> : null}
             <div className="rr-hostbar-row" role="group" aria-label="Jeopardy controls">
               {jeopardyHostButtons(show, jeopardy)
                 .filter((b) => isHostCommand(b.msg))

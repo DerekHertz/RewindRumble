@@ -114,7 +114,7 @@ struct Credit {
     players: BTreeSet<String>,
 }
 
-/// A Feud or Jeopardy board's unpaid points, credited to players
+/// A Feud board's unpaid points, credited to players
 /// the moment they are earned: the members of the earning team then, by
 /// seat id (as `Run::scores` is keyed). The board pays exactly these when it
 /// ends, and its team totals for the TV and phones are derived from them.
@@ -133,9 +133,7 @@ struct Credit {
 ///   settlement never reads who is in control: it pays every credit to the
 ///   players it names. So the pot can be split (Gold flipped some tiles,
 ///   then Coral had control and flipped others): each team's earners get
-///   their own share, and the board's winner is [`Self::winner`];
-/// - Jeopardy has no negative values (a wrong answer earns nothing), and a
-///   zero award is not recorded.
+///   their own share, and the board's winner is [`Self::winner`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct TeamCredits {
     entries: Vec<Credit>,
@@ -314,9 +312,7 @@ impl FeudPlay {
     }
 }
 
-/// Who may buzz right now: `Some(locked)` while a Feud Face-Off or a Jeopardy
-/// clue waits for its first buzz (`locked`: the board's author / the clue's
-/// subject, who never reps unless they are the only phone in the room).
+/// During a Feud faceoff the board author sits out when another teammate can buzz.
 pub(super) type RepRace = Option<Option<String>>;
 
 fn team_index(team: FeudTeam) -> usize {
@@ -403,7 +399,7 @@ impl Run {
     }
 
     /// See [`RepRace`].
-    pub(super) fn rep_race(&self, seats: &[SeatRef]) -> RepRace {
+    pub(super) fn rep_race(&self, _seats: &[SeatRef]) -> RepRace {
         let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &self.stage else { return None };
         if !rs.is_open() {
             return None;
@@ -412,18 +408,14 @@ impl Run {
             let author = self.deck.hot_seat.get(rs.index).and_then(board_parts).and_then(|(_, a)| a.map(str::to_owned));
             return (p.stage == FeudStage::Faceoff).then_some(author);
         }
-        if let Some(p) = &rs.jeopardy {
-            return p.reps_live().then(|| self.jeopardy_locked(seats));
-        }
         None
     }
 
     /// The two reps of the board or clue on screen (Gold, Coral).
     fn reps(&self) -> [Option<String>; 2] {
         match &self.stage {
-            Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) => match (&rs.feud, &rs.jeopardy) {
-                (Some(p), _) => [p.gold_rep.clone(), p.coral_rep.clone()],
-                (_, Some(p)) => [p.gold_rep.clone(), p.coral_rep.clone()],
+            Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) => match &rs.feud {
+                Some(p) => [p.gold_rep.clone(), p.coral_rep.clone()],
                 _ => [None, None],
             },
             _ => [None, None],
@@ -432,9 +424,8 @@ impl Run {
 
     fn set_rep(&mut self, team: FeudTeam, rep: Option<String>) {
         if let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &mut self.stage {
-            let slot = match (&mut rs.feud, &mut rs.jeopardy) {
-                (Some(p), _) => [&mut p.gold_rep, &mut p.coral_rep],
-                (_, Some(p)) => [&mut p.gold_rep, &mut p.coral_rep],
+            let slot = match &mut rs.feud {
+                Some(p) => [&mut p.gold_rep, &mut p.coral_rep],
                 _ => return,
             };
             let [gold, coral] = slot;
@@ -469,10 +460,9 @@ impl Run {
 
     /// Keeps both reps valid while the buzzer is live: a rep who left (or
     /// changed team) hands over to the next teammate; an empty slot is
-    /// filled as soon as the team has someone. After a Jeopardy buzz, the
-    /// rebound's rep stays valid the same way. `true` if a rep changed.
+    /// filled as soon as the team has someone.
     pub(super) fn refresh_reps(&mut self, seats: &[SeatRef]) -> bool {
-        let Some(locked) = self.rep_race(seats) else { return self.refresh_rebound_rep(seats) };
+        let Some(locked) = self.rep_race(seats) else { return false };
         let solo = seats.len() == 1;
         let mut changed = false;
         for team in [FeudTeam::Gold, FeudTeam::Coral] {
