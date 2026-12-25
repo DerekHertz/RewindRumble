@@ -306,7 +306,7 @@ export function PlayShowStatus({
 }) {
   const revealBar = room && revealBarFor(show, { snapshot: room, seatId, simpleMode: simple, acceptedRoundId: accepted?.roundId ?? null, sendShow });
   // DER-78: every act intro is a How to Play card on the phone too, until the host starts the act.
-  if (handoff.reason === "intro" && hasHowToPlay(show.phase)) return <PhoneHowToPlay phase={show.phase} />;
+  if (handoff.reason === "intro" && hasHowToPlay(show.phase)) return <PhoneHowToPlay phase={show.phase} survey={show.phase === "act2_freeze_frame" && show.surveyMode} />;
   return (
     <>
       {/* Simple Mode has no spare height for the RevealBar: the status tightens while it is up. */}

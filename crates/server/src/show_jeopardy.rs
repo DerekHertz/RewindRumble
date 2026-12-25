@@ -28,15 +28,17 @@ use super::feud_play::{deal_new_seats, FeudTeam, FeudTeamScores, FeudTeams, Team
 use crate::model::{AssignedAct, MediaKind, PromptCategory, SubmissionItem, SubmissionStatus, SurveyQuestionKind};
 
 /// The value of each row (one clue per category per row).
-pub const JEOPARDY_VALUES: [u32; 3] = [200, 400, 600];
+pub const JEOPARDY_VALUES: [u32; 4] = [200, 400, 600, 800];
 pub const MIN_JEOPARDY_CATEGORIES: usize = 3;
-pub const MAX_JEOPARDY_CATEGORIES: usize = 4;
+pub const MAX_JEOPARDY_CATEGORIES: usize = 5;
 const CLUE_CHARS: usize = 220;
 const ANSWER_CHARS: usize = 160;
 const EXCERPT_CHARS: usize = 90;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct JeopardyClue {
+    pub(super) prompt_id: Option<String>,
+    pub(super) nominator: Option<String>,
     pub(super) value: u32,
     pub(super) clue: String,
     pub(super) answer: String,
@@ -139,6 +141,8 @@ pub struct JeopardyPublicState {
     /// Only once the clue is over (`revealed`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revealed_answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nominator_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_result: Option<JeopardyResult>,
     pub clues_left: usize,
@@ -287,6 +291,8 @@ impl JeopardyPlay {
 /// One candidate clue before it gets a value.
 #[derive(Debug, Clone, PartialEq)]
 struct Draft {
+    prompt_id: Option<String>,
+    nominator: Option<String>,
     tier: u8,
     clue: String,
     answer: String,
@@ -295,7 +301,7 @@ struct Draft {
 }
 
 fn draft(clue: String, answer: String, media: Option<ShowMedia>, subject: Option<String>) -> Draft {
-    Draft { tier: 1, clue: clean_text(&clue, CLUE_CHARS), answer: clean_text(&answer, ANSWER_CHARS), media, subject }
+    Draft { prompt_id: None, nominator: None, tier: 1, clue: clean_text(&clue, CLUE_CHARS), answer: clean_text(&answer, ANSWER_CHARS), media, subject }
 }
 
 /// Fun built-in clues: they need no submissions and are about nobody.
@@ -426,22 +432,39 @@ fn category(title: &str, drafts: Vec<Draft>) -> JeopardyCategory {
         clues: drafts
             .into_iter()
             .zip(JEOPARDY_VALUES)
-            .map(|(d, value)| JeopardyClue { value, clue: d.clue, answer: d.answer, media: d.media, subject: d.subject })
+            .map(|(d, value)| JeopardyClue { prompt_id: d.prompt_id, nominator: d.nominator, value, clue: d.clue, answer: d.answer, media: d.media, subject: d.subject })
             .collect(),
     }
 }
 
-/// The Personal Jeopardy board for this show: the submitted categories that
-/// have 3 clues (Who Said It?, Photo Receipts, 2026 Receipts, Survey
-/// Secrets), a Family Grab Bag of the leftovers, then built-in categories
-/// until there are at least 3. Never fewer than 3×3, never more than 4×3.
+/// Custom boards are rectangular. Auto boards retain the original three rows.
 pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)], live_media: &[&SubmissionItem], act1_photo_ids: &BTreeSet<String>, nonce: u64) -> Vec<JeopardyCategory> {
     let name_of = |id: &str, fallback: &str| members.iter().find(|(m, _)| m == id).map_or_else(|| fallback.to_string(), |(_, n)| n.clone());
     let known = |id: &str| members.iter().any(|(m, _)| m == id);
     // No public clue text names the member it is about.
     let words = |id: &str| name_words(id, members, &src.nicknames);
     let blank = |text: &str, id: &str| redact(text, &words(id));
-    let prompts: Vec<_> = src.prompts.iter().filter(|p| p.status != SubmissionStatus::Rejected).filter_map(|p| {
+    if let Some(custom) = &src.jeopardy {
+        return custom.categories.iter().map(|cat| {
+            let clues = cat.clues.iter().map(|c| {
+                let normalize = |text: &str, limit| clean_text(text, limit).split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut names = vec![normalize(&c.answer, ANSWER_CHARS)];
+                if let Some(subject) = &c.subject_member_id { names.extend(words(subject)); }
+                names.extend(c.nominator_name.iter().map(|name| normalize(name, 80)));
+                let media = live_media.iter().find(|m| Some(&m.id) == c.media_id.as_ref()).map(|m| ShowMedia {
+                    media_id: m.id.clone(), kind: m.kind, url: m.media_url.clone(), freeze_at_sec: None,
+                });
+                let mut d = draft(redact(&normalize(&c.clue, CLUE_CHARS), &names), c.answer.clone(), media, c.subject_member_id.clone());
+                d.nominator = c.nominator_name.clone();
+                d.prompt_id = c.prompt_id.clone();
+                d
+            }).collect();
+            category(&cat.title, clues)
+        }).collect();
+    }
+    let prompts: Vec<_> = src.prompts.iter().filter(|p| p.status == SubmissionStatus::Approved
+        && matches!(p.assigned_act, AssignedAct::Jeopardy | AssignedAct::Unassigned)
+        && p.category != PromptCategory::InsideJoke).filter_map(|p| {
         if let Some(name) = super::prompt_non_player_name(p, members) {
             return Some((p, name.to_string(), None, super::name_parts(name)));
         }
@@ -449,7 +472,7 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
         known(id).then(|| (p, name_of(id, &p.member_name), Some(id.to_owned()), words(id)))
     }).collect();
 
-    // 1. Who Said It?: submitted quotes and the GM's approved Who Wrote That?! quotes.
+    // Who Said It? Imported Who Wrote That quotes already play in the lightning round.
     let mut who_said: Vec<Draft> = Vec::new();
     for (p, name, subject, names) in prompts.iter().filter(|(p, ..)| p.category == PromptCategory::Quote) {
         let quote = redact(&clean_text(&p.answer_text, 160), names);
@@ -459,16 +482,10 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
         let context = redact(&clean_text(&p.prompt_text, 80), names);
         let clue = if context.is_empty() { format!("“{quote}”") } else { format!("“{quote}” ({context})") };
         let mut row = draft(clue, name.clone(), None, subject.clone());
+        row.prompt_id = Some(p.id.clone());
         row.tier = u8::from(p.assigned_act != AssignedAct::Jeopardy);
         who_said.push(row);
     }
-    for q in src.feud.who_wrote_that.iter().filter(|q| known(&q.author_member_id)) {
-        let quote = blank(&clean_text(&q.quote, 160), &q.author_member_id);
-        if !quote.is_empty() && who_said.iter().all(|d| !d.clue.contains(&quote)) {
-            who_said.push(draft(format!("“{quote}”"), name_of(&q.author_member_id, ""), None, Some(q.author_member_id.clone())));
-        }
-    }
-
     // 2. Photo Receipts: the family's photos (the TV shows the picture).
     let photos: Vec<Draft> = live_media
         .iter()
@@ -484,7 +501,7 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
         })
         .collect();
 
-    // 3. 2026 Receipts: brags, disasters, inside jokes and nominations, names blanked.
+    // 3. 2026 Receipts: brags, disasters and nominations, names blanked.
     let mut receipts: Vec<Draft> = Vec::new();
     for (p, name, subject, mut names) in prompts.into_iter().filter(|(p, ..)| p.category != PromptCategory::Quote) {
         let full = clean_text(&p.answer_text, 140);
@@ -493,6 +510,10 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
         }
         // Every roster name is blanked here, the author's nickname and name words too.
         names.extend(members.iter().map(|(_, n)| n.trim().to_string()).filter(|n| !n.is_empty()));
+        if p.category == PromptCategory::AwardNomination {
+            names.extend(words(&p.member_id));
+            names.push(p.member_name.clone());
+        }
         let mut excerpt = redact(&full, &names);
         if excerpt.chars().count() > EXCERPT_CHARS {
             excerpt = format!("{}…", excerpt.chars().take(EXCERPT_CHARS).collect::<String>().trim_end());
@@ -500,8 +521,34 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
         let context = redact(&clean_text(&p.prompt_text, 90), &names);
         let clue = if context.is_empty() { format!("“{excerpt}”") } else { format!("{context}: “{excerpt}”") };
         let mut row = draft(clue, format!("{name}: “{full}”"), None, subject);
+        row.prompt_id = Some(p.id.clone());
         row.tier = u8::from(p.assigned_act != AssignedAct::Jeopardy);
+        if p.category == PromptCategory::AwardNomination {
+            row.nominator = Some(name_of(&p.member_id, &p.member_name));
+        }
         receipts.push(row);
+    }
+
+    // Fill from distinct submitted prompts before considering photos or survey material.
+    if who_said.len() + receipts.len() >= 9 {
+        let mut board = Vec::new();
+        let mut extra = Vec::new();
+        for (title, pool) in [("Who Said It?", who_said), ("2026 Receipts", receipts)] {
+            if pool.len() >= 3 {
+                let (three, rest) = take_three(pool, mix(nonce, title));
+                board.push(category(title, three));
+                extra.extend(rest);
+            } else {
+                extra.extend(pool);
+            }
+        }
+        for title in ["Family Grab Bag", "Wait, Who?", "Family Legends", "Encore"] {
+            if extra.len() < 3 || board.len() >= MAX_JEOPARDY_CATEGORIES { break; }
+            let (three, rest) = take_three(extra, mix(nonce, title));
+            board.push(category(title, three));
+            extra = rest;
+        }
+        return board;
     }
 
     // 4. Survey Secrets: a pregame pick only one person made (Scenario first:
@@ -558,6 +605,7 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
     let mut board: Vec<JeopardyCategory> = Vec::new();
     let mut leftovers: Vec<Draft> = Vec::new();
     for (title, pool) in [("Who Said It?", who_said), ("Photo Receipts", photos), ("2026 Receipts", receipts), ("Survey Secrets", secrets)] {
+        if title == "Survey Secrets" && board.len() >= MIN_JEOPARDY_CATEGORIES { break; }
         if pool.len() >= 3 {
             let (three, _) = take_three(pool, mix(nonce, &format!("jeopardy:{title}")));
             board.push(category(title, three));
@@ -657,6 +705,8 @@ impl Run {
                 .collect(),
             picking_team: p.picking,
             picking_seat_id: p.picker.clone(),
+            nominator_name: p.active.filter(|_| p.phase == JeopardyPhase::Revealed)
+                .and_then(|at| clue_at(cats, at)).and_then(|c| c.nominator.clone()),
             revealed_answer: p.active.filter(|_| over && p.phase == JeopardyPhase::Revealed).and_then(|at| clue_at(cats, at)).map(|c| c.answer.clone()),
             active,
             faceoff_gold_seat_id: p.gold_rep.clone().filter(|_| clue_live),
@@ -733,6 +783,7 @@ impl Run {
         let members = |t: FeudTeam| roster[usize::from(t == FeudTeam::Coral)].clone();
         let mut finish = false;
         let mut pick = false;
+        let mut opened_prompt = None;
         let mut missed: Option<(FeudTeam, bool)> = None;
         {
             let (p, cats) = self.jeopardy_mut()?;
@@ -742,13 +793,14 @@ impl Run {
                         return Err(ShowError::InvalidInput("Finish the open clue first"));
                     }
                     let at = (*category, *row);
-                    clue_at(&cats, at).ok_or(ShowError::InvalidInput("No such square"))?;
+                    let clue = clue_at(&cats, at).ok_or(ShowError::InvalidInput("No such square"))?;
                     if p.solved.contains_key(&at) {
                         return Err(ShowError::InvalidInput("That square is already done"));
                     }
                     if let Some(id) = p.picker.take() {
                         *p.pick_counts.entry(id).or_default() += 1;
                     }
+                    opened_prompt = clue.prompt_id.clone();
                     p.active = Some(at);
                     p.clue_seq += 1;
                     p.phase = JeopardyPhase::Clue;
@@ -812,6 +864,7 @@ impl Run {
         }
         self.refresh_picker(ctx.seats);
         if pick {
+            self.played_prompts.extend(opened_prompt);
             self.refresh_reps(ctx.seats);
         }
         if let Some((team, first)) = missed {

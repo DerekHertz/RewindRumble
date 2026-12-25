@@ -1,7 +1,7 @@
 /**
  * DER-76 GM Studio → 🔥 Survey → Family Feud Boards: review player pitches (approve / bench), edit any board's
  * question, answers and points (a built-in keeps the edit as an override; Restore undoes it), and add new boards.
- * All eligible boards play in Act 4 (player pitches first, then the GM's, then the built-ins).
+ * Approved pitches and GM entries play in Act 4. Built-ins are demo examples only.
  */
 import { useEffect, useState } from "react";
 import { ArcadeButton, ToyBadge, ToyCard } from "@rewind-rumble/design-system";
@@ -79,7 +79,7 @@ export function FeudBoardsPanel({ api, spice }: { api: ApiClient; spice?: SpiceL
     return run(() => (d.id ? api.gm.updateFeudBoard(d.id, req) : api.gm.createFeudBoard(req)), () => setDraft(null));
   };
 
-  const playing = new Set(playingBoardIds(boards ?? [], spice, includeBuiltins));
+  const playing = new Set(playingBoardIds(boards ?? [], spice, false));
   const shown = (boards ?? []).filter((b) => includeBuiltins || b.source !== "builtin");
   const builtins = (boards ?? []).filter((b) => b.source === "builtin").length;
   const pitches = (boards ?? []).filter((b) => b.source === "player");
@@ -95,7 +95,7 @@ export function FeudBoardsPanel({ api, spice }: { api: ApiClient; spice?: SpiceL
         {pending > 0 ? <ToyBadge variant="sunbeam">{pending} pitch{pending === 1 ? "" : "es"} to review</ToyBadge> : null}
       </div>
       <p className="rr-hint">
-        {playing.size} approved boards play in Act 4, starting with player pitches, then yours and the built-ins. Each board has{" "}
+        {playing.size} approved boards play in Act 4, starting with player pitches, then yours. Each board has{" "}
         3–{FEUD_BOARD_MAX_ANSWERS} answers worth {FEUD_POINTS_TOTAL} points in all. A pitch's author can't buzz in on it.
       </p>
       {error ? (

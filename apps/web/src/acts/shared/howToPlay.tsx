@@ -23,12 +23,21 @@ export interface HowToPlayGuide {
   steps: readonly [HowToStep, HowToStep, HowToStep];
 }
 
+const SURVEY_GUIDE: HowToPlayGuide = {
+  title: "Act 2 · Unhinged Survey",
+  steps: [
+    { emoji: "📋", title: "Read the room", line: "Guess how the family answered before the show." },
+    { emoji: "🔎", title: "Spot the minority", line: "Find who picked the less popular side." },
+    { emoji: "🗳️", title: "Vote on the wall", line: "Pick your favorite anonymous answer, then see who wrote it." },
+  ],
+};
+
 export const HOW_TO_PLAY: Record<HowToPlayPhase, HowToPlayGuide> = {
   act1_receipts: {
     title: "Act 1 — Receipts!",
     steps: [
       { emoji: "📸", title: "Watch the TV", line: "A real 2026 photo, stat, or quote drops on screen." },
-      { emoji: "📱", title: "Tap your answer", line: "Slide to a date or pick your answer before time runs out." },
+      { emoji: "📱", title: "Tap your answer", line: "Write a caption, spot the real one, or guess who sent the photo." },
       { emoji: "🏆", title: "Score points", line: "Right answers win points and trigger live reveals." },
     ],
   },
@@ -49,9 +58,9 @@ export const HOW_TO_PLAY: Record<HowToPlayPhase, HowToPlayGuide> = {
     ],
   },
   act3_hot_seat: {
-    title: "Act 4 — Hot Seat Showdown",
+    title: "Act 4 — Family Lore Showdown",
     steps: [
-      { emoji: "🗳️", title: "Survey & Finish the Sentence", line: "Bet on Read the Room picks & write your funniest sentence endings." },
+      { emoji: "🗳️", title: "Lightning round", line: "Guess who said it or who got nominated, then meet the nominator." },
       { emoji: "🔔", title: "Family Feud (Teams!)", line: "Rotating 1-v-1 reps hit the BUZZER, shout answers, avoid 3 strikes!" },
       { emoji: "💎", title: "Personal Jeopardy", line: "Pick on your phone when called. Your rep buzzes in and answers!" },
     ],
@@ -77,8 +86,8 @@ export const WAITING_FOR_HOST = "Waiting for host to start...";
  * The TV's How to Play card. `children` is the act's own meta line (round count, cards, a tiny picture) under the
  * steps; `testId` keeps each act's historical intro test id on the card.
  */
-export function HowToPlay({ phase, testId, className, children }: { phase: HowToPlayPhase; testId?: string; className?: string; children?: ReactNode }) {
-  const guide = HOW_TO_PLAY[phase];
+export function HowToPlay({ phase, testId, className, children, survey }: { survey?: boolean; phase: HowToPlayPhase; testId?: string; className?: string; children?: ReactNode }) {
+  const guide = survey ? SURVEY_GUIDE : HOW_TO_PLAY[phase];
   return (
     <div className={`rr-howto${className ? ` ${className}` : ""}`} data-testid={testId ?? `howto-${phase}`} data-howto={phase}>
       <p className="rr-howto-kicker">How to Play</p>
@@ -105,8 +114,8 @@ export function HowToPlay({ phase, testId, className, children }: { phase: HowTo
 }
 
 /** The phone's How to Play card during an act intro: the act, three short bullets and the host wait line. */
-export function PhoneHowToPlay({ phase }: { phase: HowToPlayPhase }) {
-  const guide = HOW_TO_PLAY[phase];
+export function PhoneHowToPlay({ phase, survey }: { survey?: boolean; phase: HowToPlayPhase }) {
+  const guide = survey ? SURVEY_GUIDE : HOW_TO_PLAY[phase];
   return (
     <section className="rr-phone-howto" data-testid="play-howto" data-howto={phase} role="status">
       <p className="rr-phone-howto-kicker">How to Play</p>

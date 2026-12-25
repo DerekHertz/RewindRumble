@@ -6,6 +6,9 @@ import { useState, type CSSProperties } from "react";
 import type { RevealData, ShowMedia, ShowPrompt } from "@rewind-rumble/protocol";
 import { Gavel, Receipt } from "lucide-react";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
+import { SentencePlay } from "../hotSeat/HotSeatPlayView";
+import { SentenceStage } from "../hotSeat/HotSeatTvStage";
+import { memberIndex } from "../hotSeat/model";
 import { StagePhoto } from "../shared/StagePhoto";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import { HowToPlay } from "../shared/howToPlay";
@@ -50,7 +53,7 @@ export function roomyReceipts(prompt: ShowPrompt): boolean {
   return roomyReceiptsScale(prompt) !== null;
 }
 
-export function ReceiptsTvStage({ show, snapshot }: TvActProps<"act1_receipts">) {
+export function ReceiptsTvStage({ show, snapshot, membersById }: TvActProps<"act1_receipts">) {
   if (show.step === "intro") {
     return (
       <section className="rr-act rr-receipts is-intro" data-testid="act1-stage" data-step="intro">
@@ -84,32 +87,37 @@ export function ReceiptsTvStage({ show, snapshot }: TvActProps<"act1_receipts">)
       <div className={`rr-receipts-body${prompt.media ? " has-media" : ""}`}>
         {prompt.media && <Exhibit media={prompt.media} />}
         <div className="rr-receipts-case">
+          {show.sentence ? (
+            <SentenceStage kind={prompt.kind} title={prompt.title} sentence={show.sentence} snapshot={snapshot}
+              members={memberIndex(snapshot, membersById, reveal ?? undefined)} />
+          ) : <>
           <h2 className="rr-act-title">{prompt.title}</h2>
           {prompt.body && <p className="rr-act-body">{prompt.body}</p>}
           {prompt.kind === "photo_date" ? <Timeline snapshot={snapshot} reveal={reveal} /> : writeIn ? null : reveal ? <TallyBoard prompt={prompt} reveal={reveal} snapshot={snapshot} /> : <ChoiceBoard prompt={prompt} snapshot={snapshot} />}
+          </>}
         </div>
       </div>
       {reveal ? (
         <footer className="rr-act-reveal">
-          {!writeIn && prompt.kind !== "photo_date" && <p className="rr-act-verdict" data-testid="act-verdict">
+          {!show.sentence && !writeIn && prompt.kind !== "photo_date" && <p className="rr-act-verdict" data-testid="act-verdict">
             <Gavel aria-hidden size={26} strokeWidth={2.5} />
             <span>
               {reveal.correctChoiceId ? "The receipts say" : "The crowd says"}: <b>{winnerLabels.join(" & ") || "nobody!"}</b>
             </span>
           </p>}
           {reveal.note && <p className="rr-act-note">{reveal.note}</p>}
-          <TextAnswers reveal={reveal} />
+          {!show.sentence && <TextAnswers reveal={reveal} />}
           <PointsStrip reveal={reveal} snapshot={snapshot} />
           <AdvanceCountdown timer={show.advanceTimer} />
         </footer>
       ) : (
-        <AnsweredCounter snapshot={snapshot} answered={show.answeredSeatIds} />
+        !show.sentence && <AnsweredCounter snapshot={snapshot} answered={show.answeredSeatIds} />
       )}
     </section>
   );
 }
 
-export function ReceiptsPlayView({ show, snapshot, simpleMode, sendShow }: PlayActProps<"act1_receipts">) {
+export function ReceiptsPlayView({ show, snapshot, simpleMode, sendShow, ...props }: PlayActProps<"act1_receipts">) {
   if (show.step !== "prompt") {
     return (
       <p className="rr-quiz-wait" data-testid="quiz-wait">
@@ -117,6 +125,12 @@ export function ReceiptsPlayView({ show, snapshot, simpleMode, sendShow }: PlayA
       </p>
     );
   }
+  if (show.sentence) return (
+    <section className={`rr-hsp${simpleMode ? " is-simple" : ""}`}>
+      <SentencePlay {...props} key={show.prompt.roundId} show={show} sentence={show.sentence}
+        snapshot={snapshot} simpleMode={simpleMode} sendShow={sendShow} />
+    </section>
+  );
   if (show.prompt.kind === "photo_date") return <TimelineSliderPad key={show.prompt.roundId} roundId={show.prompt.roundId} sendShow={sendShow} />;
   return <QuizAnswerPad key={show.prompt.roundId} prompt={show.prompt} snapshot={snapshot} simpleMode={simpleMode} sendShow={sendShow} />;
 }

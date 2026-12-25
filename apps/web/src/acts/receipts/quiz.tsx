@@ -13,6 +13,8 @@ export const MAX_TEXT_ANSWER = 140;
 
 export const KIND_HINT: Record<RoundKind, string> = {
   who_submitted: "Who sent this in?",
+  caption_this: "Write the funniest caption",
+  fake_caption: "Find the real caption",
   guess_caption: "Guess the caption",
   funny_prompt: "Whose words are these?",
   crowd_pick: "Crowd pick",

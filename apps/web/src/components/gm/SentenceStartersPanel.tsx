@@ -1,7 +1,7 @@
 /**
  * DER-79 GM Studio → 🔥 Survey → Finish the Sentence Starters: review player pitches (approve / bench), toggle or edit
  * any starter (a built-in keeps the edit as an override; Restore undoes it), add your own, delete pitches and your own.
- * All eligible starters play in Act 4 (player pitches first, then the GM's, then the built-ins of the show's spice).
+ * Approved pitches and GM entries play in Act 4. Built-ins are demo examples only.
  */
 import { useEffect, useState } from "react";
 import { ArcadeButton, ToyBadge, ToyCard } from "@rewind-rumble/design-system";
@@ -65,7 +65,7 @@ export function SentenceStartersPanel({ api, spice }: { api: ApiClient; spice?: 
   const save = (d: Draft) =>
     run(() => (d.id ? api.gm.updateSentenceStarter(d.id, { text: d.text }) : api.gm.createSentenceStarter({ text: d.text })), () => setDraft(null));
 
-  const playing = new Set(playingStarterIds(starters ?? [], spice, includeBuiltins));
+  const playing = new Set(playingStarterIds(starters ?? [], spice, false));
   const shown = (starters ?? []).filter((s) => includeBuiltins || s.source !== "builtin");
   const builtins = (starters ?? []).filter((s) => s.source === "builtin").length;
   // Pitches to review first, then the rest in the server's order.
@@ -82,7 +82,7 @@ export function SentenceStartersPanel({ api, spice }: { api: ApiClient; spice?: 
         {pending > 0 ? <ToyBadge variant="sunbeam">{pending} pitch{pending === 1 ? "" : "es"} to review</ToyBadge> : null}
       </div>
       <p className="rr-hint">
-        {playing.size} approved starters play in Act 4, starting with player pitches, then yours and the built-ins. Everyone types an
+        {playing.size} approved starters play in Act 4, starting with player pitches, then yours. Everyone types an
         ending on their phone, then votes for the funniest. Use ____ for the blank.
       </p>
       {error ? (

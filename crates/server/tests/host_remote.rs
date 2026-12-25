@@ -647,6 +647,12 @@ fn assert_no_secrets(frames: &[Value], what: &str) {
 #[tokio::test]
 async fn the_host_phone_gets_no_keys_in_voting_the_goal_guess_or_a_reconnect() {
     let s = server().await;
+    // Keep exercising the host-paced ballot with an explicit GM starter.
+    s.state.store.lock().await.sentence_starters.starters.push(rewind_rumble_server::sentence_starters::SentenceStarter {
+        id: "test-starter".into(), text: "The dog ran off with ____".into(),
+        source: rewind_rumble_server::sentence_starters::StarterSource::Gm,
+        approved: true, spice: None, author_member_id: None, updated_at: None,
+    });
     write_bingo(&s.state);
     let cookie = paired(&s.state).await;
     let seat = |id: &'static str| async move {

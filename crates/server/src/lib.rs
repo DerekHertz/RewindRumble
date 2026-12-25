@@ -21,6 +21,7 @@ pub mod forms_csv;
 mod gm;
 pub mod gm_device;
 pub mod host;
+pub mod jeopardy_board;
 pub mod lobby;
 pub mod model;
 mod pairing;

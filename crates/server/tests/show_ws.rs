@@ -48,6 +48,12 @@ async fn server() -> Server {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_path_buf();
     let s = boot(&path, TimerConfig { all_in_delay_ms: 600_000, auto_advance_ms: 0, ..TimerConfig::default() }, true, Some(dir)).await;
+    // Keep exercising the host-paced ballot with an explicit GM starter.
+    s.state.store.lock().await.sentence_starters.starters.push(rewind_rumble_server::sentence_starters::SentenceStarter {
+        id: "test-starter".into(), text: "The dog ran off with ____".into(),
+        source: rewind_rumble_server::sentence_starters::StarterSource::Gm,
+        approved: true, spice: None, author_member_id: None, updated_at: None,
+    });
     // DER-78: Act 5's rounds are Goal Count Guesses, one per Goal Bingo card.
     write_bingo(&s);
     s
@@ -2068,7 +2074,7 @@ async fn a_blipped_writer_keeps_their_seat_and_the_beat_never_waits_on_a_spectat
     let s = server_with(timers(600_000, 1_000)).await;
     {
         use rewind_rumble_server::sentence_starters::{builtin_starters, SentenceStarter, SentenceStarterBook};
-        let on = SentenceStarterBook { starters: vec![], builtin_overrides: builtin_starters().into_iter().take(1).map(|b| SentenceStarter { approved: true, ..b }).collect(), ..Default::default() };
+        let on = SentenceStarterBook { starters: builtin_starters().into_iter().take(1).map(|b| SentenceStarter { id: "test-starter".into(), source: rewind_rumble_server::sentence_starters::StarterSource::Gm, approved: true, ..b }).collect(), ..Default::default() };
         s.state.store.lock().await.replace_sentence_starters(on).unwrap();
     }
     manual_clock(&s).await;

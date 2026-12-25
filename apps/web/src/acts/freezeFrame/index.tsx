@@ -11,8 +11,9 @@ import { CLIP_SIGNAL_EVENT, type ClipSignal } from "../../kit3d/sets/cue";
 import type { ActModule, PlayActProps, TvActProps } from "../types";
 import { AdvanceCountdown } from "../shared/AdvanceCountdown";
 import { HowToPlay } from "../shared/howToPlay";
-import { SentencePlay } from "../hotSeat/HotSeatPlayView";
-import { SentenceStage } from "../hotSeat/HotSeatTvStage";
+import { SURVEY_TITLE } from "../types";
+import { HotSeatPlayView, SentencePlay, revealLine } from "../hotSeat/HotSeatPlayView";
+import { HotSeatTvStage, SentenceStage } from "../hotSeat/HotSeatTvStage";
 import { memberIndex } from "../hotSeat/model";
 import { PointsStrip } from "../receipts/quiz";
 
@@ -325,7 +326,18 @@ function Marquee({ roundIndex, totalRounds }: { roundIndex?: number; totalRounds
   );
 }
 
-export function FreezeFrameTvStage({ show, snapshot, membersById }: TvActProps<"act2_freeze_frame">) {
+export function FreezeFrameTvStage({ show, snapshot, membersById, reactions }: TvActProps<"act2_freeze_frame">) {
+  if (show.surveyMode) {
+    if (show.step === "intro") return (
+      <section className="rr-act is-intro" data-testid="act2-stage">
+        <HowToPlay phase="act2_freeze_frame" survey><span className="rr-howto-chip">{show.totalRounds} rounds</span></HowToPlay>
+      </section>
+    );
+    const survey = show.step === "frozen"
+      ? { ...show, phase: "act3_hot_seat" as const, step: "vote" as const }
+      : { ...show, phase: "act3_hot_seat" as const, step: "reveal" as const };
+    return <HotSeatTvStage show={survey} snapshot={snapshot} membersById={membersById} reactions={reactions} survey />;
+  }
   if (show.step === "intro") {
     return (
       <section className="rr-act rr-cinema is-intro" data-testid="act2-stage" data-step="intro">
@@ -366,6 +378,12 @@ export function FreezeFrameTvStage({ show, snapshot, membersById }: TvActProps<"
 }
 
 export function FreezeFramePlayView({ show, ...props }: PlayActProps<"act2_freeze_frame">) {
+  if (show.surveyMode && show.step === "frozen") return (
+    <>
+      <strong>{SURVEY_TITLE}</strong>
+      <HotSeatPlayView {...props} show={{ ...show, phase: "act3_hot_seat", step: "vote" }} />
+    </>
+  );
   if (show.step !== "frozen" || !show.sentence) {
     return (
       <p className="rr-quiz-wait" data-testid="quiz-wait">
@@ -385,4 +403,6 @@ export const freezeFrameModule: ActModule<"act2_freeze_frame"> = {
   title: "Act 2 · Freeze Frame!",
   TvStage: FreezeFrameTvStage,
   PlayView: FreezeFramePlayView,
+  revealLine: (show, seatId) => show.surveyMode && show.step === "unfrozen_reveal"
+    ? revealLine({ ...show, phase: "act3_hot_seat", step: "reveal" }, seatId) : null,
 };

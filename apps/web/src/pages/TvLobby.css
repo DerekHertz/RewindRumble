@@ -494,3 +494,22 @@
   background: var(--tv-sun);
   cursor: pointer;
 }
+
+.rr-lore {
+  pointer-events: auto;
+  padding: 8px 12px;
+  flex: none;
+  color: var(--rr-ink, #1f1d36);
+  font-size: clamp(14px, 1vw, 18px);
+}
+.rr-lore strong { font-size: .8em; letter-spacing: .08em; text-transform: uppercase; }
+.rr-lore div { max-height: 12vh; overflow: auto; }
+.rr-lore span {
+  margin-top: 4px;
+  display: block;
+  background: #fff1bf;
+  padding: 4px 8px;
+  border-radius: 8px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

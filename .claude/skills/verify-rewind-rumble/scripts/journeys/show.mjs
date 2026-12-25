@@ -54,20 +54,33 @@ const roomInfo = async (s) => (await http(gmUrl(s, "/api/room/info"))).json;
 /** DER-77: `seat` holds one of the two buzzers (`faceoffGoldSeatId` / `faceoffCoralSeatId`) on a Feud or Jeopardy view. */
 export const isRep = (view, seat) => !!seat && (view?.faceoffGoldSeatId === seat || view?.faceoffCoralSeatId === seat);
 
+/** D-38: the ballot and host board journeys use explicit fixtures on the isolated server. */
+export async function addHostRounds(s, proof) {
+  const answers = [{ label: "Apples", points: 40 }, { label: "Pears", points: 30 }, { label: "Plums", points: 20 }, { label: "Dates", points: 10 }];
+  for (const [route, data] of [
+    ["sentence-starters", { text: "I knew we were on vacation when ____" }],
+    ["feud-boards", { prompt: "Name a fruit in our lunch bags", answers }],
+    ["feud-boards", { prompt: "Name a fruit from our orchard", answers }],
+  ]) {
+    const res = await http(gmUrl(s, "/api/gm/" + route), { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
+    proof.check("GM created " + (data.text ?? data.prompt), res.status === 200, res.status);
+  }
+}
+
 /** Compare against the GM's approved lists, independently of the server's round outline. */
 export async function checkAct3Lineup(s, proof, chips) {
-  const spice = (await http(gmUrl(s, "/api/gm/spice"))).json.spice;
   for (const [route, key, field, kind] of [
     ["sentence-starters", "starters", "text", "finish_sentence"],
     ["feud-boards", "boards", "prompt", "family_feud"],
   ]) {
     const list = (await http(gmUrl(s, "/api/gm/" + route))).json;
-    const expected = ["player", "gm", "builtin"].flatMap((source) =>
-      list[key].filter((item) => item.source === source && item.approved &&
-        (source !== "builtin" || (list.includeBuiltins && (!item.spice || item.spice === spice)))).map((item) => item[field].trim()),
+    const expected = ["player", "gm"].flatMap((source) =>
+      list[key].filter((item) => item.source === source && item.approved).map((item) => item[field].trim()),
     );
     // Most Likely boards have the same kind, but play in an earlier phase.
     const actual = chips.filter((chip) => chip.kind === kind).map((chip) => chip.title);
+    const generics = list[key].filter((item) => item.source === "builtin").map((item) => item[field].trim());
+    proof.check("No generic " + kind + " rounds", !actual.some((title) => generics.includes(title)), actual);
     const playing = kind === "family_feud" ? actual.filter((title) => expected.includes(title)) : actual;
     proof.check("GM strip plays every eligible " + (key === "boards" ? "board" : "starter") + " in deck order",
       expected.length > 0 && JSON.stringify(playing) === JSON.stringify(expected), { expected, actual });
@@ -819,6 +832,7 @@ export default async function show(s) {
       if (populated) await studio.getByRole("group", { name: "Replace roster with the demo family" }).getByRole("button", { name: "Yes, replace with demo" }).click();
       const res = await seeded;
       proof.check("server: POST /api/gm/seed-demo answered 200", res.status() === 200, { status: res.status(), url: res.url() });
+      await addHostRounds(s, proof);
       const ids = (await overview(s)).members.map((m) => m.id);
       proof.check("server: exactly the 8 Demo Family members", ids.length === DEMO_IDS.length && DEMO_IDS.every((id) => ids.includes(id)), ids);
       const board = (await http(gmUrl(s, "/api/gm/bingo"))).json;
@@ -1155,7 +1169,7 @@ export default async function show(s) {
     await proof.step("Act 4 · Hot Seat: phones vote, GM REVEAL, a phone cheers from the reveal bar", async () => {
       await jump("Act 4");
       await tvStage("act3_hot_seat", "intro").waitFor();
-      proof.check("TV: header `Act 4 · Hot Seat: Unhinged Survey`", (await header()) === "Act 4 · Hot Seat: Unhinged Survey", await header());
+      proof.check("TV: header `Act 4 · Family Lore Showdown`", (await header()) === "Act 4 · Family Lore Showdown", await header());
       await howToPlayFit("act3_hot_seat", tv, simple);
       await expectSet("act3_hot_seat");
       answerGate.held = true;

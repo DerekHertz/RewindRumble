@@ -1,3 +1,4 @@
+import { LobbyLore } from "../components/lobby/LoreVault";
 import { LobbyScrapbook, useScrapbook } from "../components/lobby/LobbyScrapbook";
 import { shouldHeckleGlass } from "../components/lobby/tomatoMath";
 import { tomatoSplatDataUrl } from "../components/lobby/tomatoSplat";
@@ -785,6 +786,7 @@ export default function TvLobby() {
               )}
             </div>
           </header>
+          {!actShow && <LobbyLore />}
           {!actShow && photos.length > 0 && <LobbyScrapbook photos={photos} />}
         </div>
       )}

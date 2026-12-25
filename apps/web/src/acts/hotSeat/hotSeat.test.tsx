@@ -106,7 +106,7 @@ const asReveal = (s: HotSeatShow) => s as HotSeatRevealShow;
 describe("hotSeatModule", () => {
   it("registers Act 3 with both views", () => {
     expect(hotSeatModule.phase).toBe("act3_hot_seat");
-    expect(hotSeatModule.title).toBe("Hot Seat: Unhinged Survey");
+    expect(hotSeatModule.title).toBe("Family Lore Showdown");
     expect(hotSeatModule.RevealBar).toBe(HotSeatRevealBar);
     expect(hotSeatModule.TvStage).toBe(HotSeatTvStage);
     expect(hotSeatModule.PlayView).toBe(HotSeatPlayView);
@@ -117,7 +117,7 @@ describe("HotSeatTvStage", () => {
   it("intro: title card with the round count", () => {
     const html = tv(introShow);
     expect(html).toContain('data-step="intro"');
-    expect(html).toMatch(/Hot Seat:.*Unhinged Survey/);
+    expect(html).toContain("Family Lore Showdown");
     expect(html).toContain("11 questions");
   });
 

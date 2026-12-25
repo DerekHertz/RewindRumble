@@ -989,3 +989,91 @@ async fn import_keeps_every_playable_survey() {
     assert_eq!(v["surveySays"], 12);
     assert_eq!(v["capped"], json!([]), "{v}");
 }
+
+const GRID: &str = "/api/gm/jeopardy-board";
+
+fn family_grid() -> Value {
+    json!({"categories": vec![json!({"title":"Family", "clues":
+        vec![json!({"clue":"Family story", "answer":"Our family answer"}); 4]}); 4]})
+}
+
+#[tokio::test]
+async fn d38_force_demo_removes_private_custom_board() {
+    let h = harness();
+    seed_demo(&h).await;
+    assert_eq!(send(&h.gm, json_req(Method::PUT, GRID, &family_grid())).await.0, StatusCode::OK);
+    assert_eq!(send(&h.gm, json_req(Method::POST, "/api/gm/seed-demo", &json!({}))).await.0, StatusCode::CONFLICT);
+    assert!(lobby::deck_source(&h.state).await.jeopardy.is_some());
+    assert_eq!(send(&h.gm, json_req(Method::POST, "/api/gm/seed-demo?force=true", &json!({}))).await.0, StatusCode::OK);
+    assert!(lobby::deck_source(&h.state).await.jeopardy.is_none());
+    assert_eq!(send(&h.gm, get(GRID)).await.1, json!({"categories":[]}));
+}
+
+#[tokio::test]
+async fn d38_editor_keeps_clues_when_a_link_is_rejected() {
+    use rewind_rumble_server::model::{AssignedAct, PromptCategory, PromptSubmission, SubmissionStatus};
+    let h = harness();
+    h.state.store.lock().await.prompts.push(PromptSubmission {
+        id: "link".into(), member_id: "m".into(), member_name: "M".into(),
+        category: PromptCategory::Quote, prompt_text: "Quote".into(), answer_text: "A quote".into(),
+        about_member_id: None, about_name: None, status: SubmissionStatus::Approved,
+        assigned_act: AssignedAct::Unassigned, created_at: "x".into(),
+    });
+    let mut linked = family_grid();
+    linked["categories"][2]["clues"][3]["promptId"] = json!("link");
+    assert_eq!(send(&h.gm, json_req(Method::PUT, GRID, &linked)).await.0, StatusCode::OK);
+    assert_eq!(send(&h.gm, get(GRID)).await.1, linked);
+    h.state.store.lock().await.prompts[0].status = SubmissionStatus::Rejected;
+    assert!(lobby::deck_source(&h.state).await.jeopardy.is_none());
+    assert_eq!(send(&h.gm, get(GRID)).await.1, family_grid());
+    assert_eq!(send(&h.gm, json_req(Method::PUT, GRID, &linked)).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send(&h.gm, json_req(Method::PUT, GRID, &family_grid())).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn d38_guarded_board_validation_lineup_and_room_lore() {
+    let h = harness();
+    let path = "/api/gm/jeopardy-board";
+    let lineup = "/api/gm/lineup";
+    let lore = "/api/room/lore";
+    let board = |cols, rows| json!({"categories": vec![json!({"title":" Category ", "clues":
+        vec![json!({"clue":"A clue", "answer":"Secret answer","nominatorName":"Secret author"}); rows]}); cols]});
+    let put = |v: &Value| json_req(Method::PUT, path, v);
+    for uri in [path, lineup, lore] {
+        assert_eq!(send(&h.submit, get(uri)).await.0, StatusCode::NOT_FOUND);
+        assert_eq!(send(&h.gm, with_header(get(uri), "cf-connecting-ip", "203.0.113.9")).await.0, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(send(&h.submit, put(&board(4, 4))).await.0, StatusCode::NOT_FOUND);
+    for (cols, rows) in [(2, 3), (6, 3), (3, 2), (4, 5)] {
+        assert_eq!(send(&h.gm, put(&board(cols, rows))).await.0, StatusCode::BAD_REQUEST);
+    }
+    for (field, value) in [("clue", "  "), ("answer", &"a".repeat(161)), ("mediaId", "missing"), ("subjectMemberId", "missing")] {
+        let mut invalid = board(4, 4);
+        invalid["categories"][0]["clues"][0][field] = json!(value);
+        assert_eq!(send(&h.gm, put(&invalid)).await.0, StatusCode::BAD_REQUEST);
+    }
+    for (cols, rows) in [(3, 3), (5, 4), (4, 4)] {
+        let (status, saved) = send(&h.gm, put(&board(cols, rows))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(saved["categories"][0]["title"], "Category");
+        assert_eq!(send(&h.gm, get(path)).await.1, saved);
+        let source = lobby::deck_source(&h.state).await;
+        assert_eq!(source.jeopardy.unwrap().categories.len(), cols);
+        assert!(source.feud_boards.is_empty() && source.sentence_starters.is_empty());
+    }
+    let (_, preview) = send(&h.gm, get(lineup)).await;
+    assert_eq!(preview["acts"].as_array().unwrap().len(), 6);
+    assert!(!preview.to_string().contains("Secret"));
+    std::fs::write(h.data.join("jeopardy.json"), b"invalid").unwrap();
+    assert!(lobby::deck_source(&h.state).await.jeopardy.is_none());
+    assert!(send(&h.gm, get(lineup)).await.1.to_string().contains("personal_jeopardy"));
+    use rewind_rumble_server::model::{AssignedAct, PromptCategory, PromptSubmission, SubmissionStatus};
+    for status in [SubmissionStatus::Approved, SubmissionStatus::Pending, SubmissionStatus::Rejected] {
+        h.state.store.lock().await.prompts.push(PromptSubmission {
+            id: format!("{status:?}"), member_id: "m".into(), member_name: "M".into(),
+            category: PromptCategory::InsideJoke, prompt_text: "Joke".into(), answer_text: "  Oak  land! ".into(),
+            about_member_id: None, about_name: None, status, assigned_act: AssignedAct::Unassigned, created_at: "x".into(),
+        });
+    }
+    assert_eq!(send(&h.gm, get(lore)).await, (StatusCode::OK, json!(["  Oak  land! "])));
+}

@@ -5,6 +5,7 @@
    Ink #1F1D36 on paper #FFF8EE is 15.5:1; every text colour below is ink or cream on a ≥4.5:1 fill.
    ========================================================================== */
 
+.rr-receipts .rr-hs-fs,
 .rr-cinema .rr-hs-fs,
 .rr-hs-tv,
 .rr-hsp {
@@ -2832,3 +2833,8 @@
   opacity: 0.35;
   text-decoration: line-through;
 }
+
+.rr-receipts-case:has(.rr-hs-fs) { align-self: stretch; min-height: 0; }
+.rr-receipts .rr-hs-fs { min-height: 0; }
+.rr-receipts .rr-hs-fs-grid { overflow-y: auto; }
+.rr-receipts .rr-hs-fs-entry > :is(strong, small) { grid-column: 1 / -1; overflow-wrap: anywhere; }

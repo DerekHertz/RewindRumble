@@ -1,5 +1,7 @@
 import type {
   BingoBoardResponse,
+  CustomBoard,
+  ShowLineup,
   ChatStatsSummary,
   BuiltinsToggleRequest,
   AppendFeudAnswerRequest,
@@ -137,6 +139,9 @@ export interface SubmitApi {
 }
 
 export interface GmApi {
+  lineup?(): Promise<ShowLineup>;
+  jeopardyBoard?(): Promise<CustomBoard>;
+  saveJeopardyBoard?(board: CustomBoard): Promise<CustomBoard>;
   getOverview(): Promise<GmStudioOverview>;
   updateSettings(req: GmSettingsRequest): Promise<GmStudioOverview>;
   createMember(req: CreateMemberRequest): Promise<{ member: FamilyMember; invite: InviteRecord }>;
@@ -230,6 +235,8 @@ export const paths = {
     seedDemo: (force = false) => (force ? "/api/gm/seed-demo?force=true" : "/api/gm/seed-demo"),
     surveyQuestions: () => "/api/gm/survey/questions",
     surveyPreset: () => "/api/gm/survey/preset",
+    lineup: () => "/api/gm/lineup",
+    jeopardyBoard: () => "/api/gm/jeopardy-board",
     feudBoards: () => "/api/gm/feud-boards",
     feudBuiltins: () => "/api/gm/feud-boards/builtins",
     feudBoardAnswers: (boardId: string) => `/api/gm/feud-boards/${enc(boardId)}/answers`,
@@ -335,6 +342,9 @@ export function createApiClient(transport: Transport): ApiClient {
         path: paths.gm.surveyPreset(),
         json: (expectAnswerCount === undefined ? { preset } : { preset, expectAnswerCount }) satisfies LoadSurveyPresetRequest,
       }),
+    lineup: () => transport({ method: "GET", path: paths.gm.lineup() }),
+    jeopardyBoard: () => transport({ method: "GET", path: paths.gm.jeopardyBoard() }),
+    saveJeopardyBoard: (board) => transport({ method: "PUT", path: paths.gm.jeopardyBoard(), json: board }),
     listFeudBoards: () => transport({ method: "GET", path: paths.gm.feudBoards() }),
     createFeudBoard: (req) => transport({ method: "POST", path: paths.gm.feudBoards(), json: req }),
     appendFeudBoardAnswer: (boardId, req) => transport({ method: "POST", path: paths.gm.feudBoardAnswers(boardId), json: req }),

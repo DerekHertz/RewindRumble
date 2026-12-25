@@ -1,4 +1,4 @@
-/** DER-181: one switch that takes every built-in demo board (or starter) out of the show, in GM Studio → 🔥 Survey. */
+/** DER-181: show or hide the demo library, in GM Studio → 🔥 Survey. */
 export interface BuiltinsToggleProps {
   /** Plural, as in "Built-in demo boards". */
   noun: "boards" | "starters";
@@ -18,7 +18,7 @@ export function BuiltinsToggle({ noun, on, count, disabled, testId, onToggle }: 
         <strong>{label}</strong>
         <p className="rr-hint" style={{ margin: 0 }}>
           {on
-            ? `Turn this off to play only your own ${noun} and the ones players pitch.`
+            ? `These demo ${noun} are examples only. They stay out of the show.`
             : `Built-in demo ${noun} are off (${count} hidden). Add your own below or let players pitch from /submit.`}
         </p>
       </div>

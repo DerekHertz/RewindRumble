@@ -9,6 +9,7 @@ import type { FeudBoardListItem, GmStudioOverview, SentenceStarterListItem, Surv
 import { createDemoClient, DemoStore } from "../../demo/demoStore";
 import { ApiError, createApiClient, type ApiClient } from "../../api/client";
 import { BuiltinsToggle, keepDraft, type BuiltinsToggleProps } from "./BuiltinsToggle";
+import { BoardEditor, ShowPanel, resizeBoard } from "./ShowPanel";
 import { FeudBoardsPanel, playingBoardIds } from "./FeudBoardsPanel";
 import { playingStarterIds, SentenceStartersPanel } from "./SentenceStartersPanel";
 import presets from "../../../../../content/survey-presets.json";
@@ -51,6 +52,7 @@ type El = ReactElement<Props>;
 const elements = (node: ReactNode): El[] => {
   if (Array.isArray(node)) return node.flatMap(elements);
   if (!isValidElement<Props>(node)) return [];
+  if (node.type === BoardEditor) return [node, ...elements(BoardEditor(node.props as unknown as Parameters<typeof BoardEditor>[0]))];
   if (node.type === BuiltinsToggle) return [node, ...elements(BuiltinsToggle(node.props as unknown as BuiltinsToggleProps))];
   return [node, ...elements(node.props.children)];
 };
@@ -153,6 +155,7 @@ describe.each([
     const { s, sent } = await mount();
     expect(s.ids(attr)).toEqual(["gm-1", "bi-1", "bi-2"]);
     expect(s.heading()).toContain("(3)");
+    expect(s.draw().filter((e) => e.props["data-playing"]).map((e) => e.props[attr])).toEqual(["gm-1"]);
     expect(s.find(testId)?.props).toMatchObject({ role: "switch", "aria-checked": true, "aria-label": `Include built-in demo ${noun}` });
     await s.click(testId);
     expect(sent).toEqual([false]);
@@ -658,4 +661,35 @@ describe("D-35 prompt actions", () => {
       { label: "Camping", points: 40 }, { label: "Trip 2", points: 30 }, { label: "Trip 3", points: 20 }, { label: "Trip 4", points: 10 },
     ] });
   });
+});
+
+
+it("D-38 loads the lineup in Blind Box and reads and saves a board only after explicit editing", async () => {
+  const api = createDemoClient(new DemoStore({ seed: false }));
+  const overview = { blindBoxMode: true, members: [], media: [], prompts: [] } as unknown as GmStudioOverview;
+  const board = resizeBoard({ categories: [] }, 4, 4);
+  for (const category of board.categories) {
+    for (const clue of category.clues) Object.assign(clue, { clue: "Which relative?", answer: "Secret answer" });
+  }
+  const lineup = vi.fn(async () => ({ acts: [] }));
+  const load = vi.fn(async () => board);
+  const save = vi.fn(async (draft: typeof board) => draft);
+  Object.assign(api.gm, { lineup, jeopardyBoard: load, saveJeopardyBoard: save });
+  const s = screen(() => ShowPanel({ api, overview, setOverview: () => {}, refresh: async () => {} }));
+  await s.settle();
+  expect(lineup).toHaveBeenCalledOnce();
+  expect(s.find("Edit board and answers")).toBeUndefined();
+  expect(s.text()).not.toContain("Secret answer");
+  overview.blindBoxMode = false;
+  expect(s.find("Edit board and answers")).toBeDefined();
+  expect(load).not.toHaveBeenCalled();
+  await s.click("Edit board and answers");
+  expect(load).toHaveBeenCalledOnce();
+  const clues = s.draw().filter((e) => e.type === "textarea");
+  expect(clues).toHaveLength(16);
+  (clues[15].props.onChange as (e: unknown) => void)({ target: { value: "A revised clue" } });
+  const form = s.draw().find((e) => e.type === "form")!;
+  await (form.props.onSubmit as (e: unknown) => Promise<void>)({ preventDefault: () => {} });
+  expect(save.mock.calls[0][0].categories[3].clues[3]).toEqual({ clue: "A revised clue", answer: "Secret answer" });
+  expect(s.text()).toContain("Saved for the next show.");
 });

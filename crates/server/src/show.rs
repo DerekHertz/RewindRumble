@@ -290,6 +290,8 @@ pub enum RoundKind {
     WhoSubmitted,
     PhotoDate,
     GuessCaption,
+    CaptionThis,
+    FakeCaption,
     FunnyPrompt,
     CrowdPick,
     FreezeFrame,
@@ -1100,6 +1102,8 @@ pub struct IdleView {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QuizView {
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub survey_mode: bool,
     pub step: ShowStep,
     pub round_index: usize,
     pub total_rounds: usize,
@@ -1159,6 +1163,38 @@ pub struct FinaleView {
     pub step: ShowStep,
     pub awards: Vec<Award>,
     pub personal_awards: BTreeMap<String, PersonalAward>,
+    #[serde(flatten)]
+    pub credits: Credits,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Credits {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub superlatives: Vec<Superlative>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlights: Vec<Highlight>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lore: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Superlative {
+    pub award: String,
+    pub nominee_name: String,
+    pub nominator_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nominator_member_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Highlight {
+    pub text: String,
+    pub author_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author_member_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1498,6 +1534,7 @@ pub struct AnswerInput {
 /// Store data the deck is built from (copied before the room lock is taken).
 #[derive(Debug, Clone, Default)]
 pub struct DeckSource {
+    pub jeopardy: Option<crate::jeopardy_board::Board>,
     /// `(id, name)` of every roster member.
     pub members: Vec<(String, String)>,
     pub media: Vec<SubmissionItem>,
@@ -1628,7 +1665,7 @@ enum AnswerKey {
     /// a "Close!" consolation.
     GoalCount { correct: String, close: Vec<String>, actual: u64 },
     /// An anonymous ballot, either written live or populated from survey responses.
-    Sentence { author_name: Option<String>, seed: u64, max_chars: usize, preloaded: Vec<(String, String, String)> },
+    Sentence { truth: Option<String>, author_name: Option<String>, seed: u64, max_chars: usize, preloaded: Vec<(String, String, String)> },
     Date2026 { day_of_year: u16, iso: String },
 }
 
@@ -1649,6 +1686,7 @@ fn interleave<T>(a: Vec<T>, b: Vec<T>) -> Vec<T> {
 #[derive(Debug, Clone, PartialEq)]
 struct ChoiceRound {
     id: String,
+    prompt_id: Option<String>,
     kind: RoundKind,
     title: String,
     body: Option<String>,
@@ -1679,7 +1717,7 @@ impl ChoiceRound {
             RoundKind::FamilyFeud if matches!(self.key, AnswerKey::Board { most_likely: true, .. }) => HotSeatPhase::MostLikely,
             RoundKind::FamilyFeud | RoundKind::SurveySays => HotSeatPhase::FamilyFeud,
             RoundKind::PersonalJeopardy => HotSeatPhase::PersonalJeopardy,
-            RoundKind::PhotoDate | RoundKind::WhoSubmitted | RoundKind::GuessCaption | RoundKind::FunnyPrompt | RoundKind::CrowdPick | RoundKind::FreezeFrame | RoundKind::GoalGuess => {
+            RoundKind::CaptionThis | RoundKind::FakeCaption | RoundKind::PhotoDate | RoundKind::WhoSubmitted | RoundKind::GuessCaption | RoundKind::FunnyPrompt | RoundKind::CrowdPick | RoundKind::FreezeFrame | RoundKind::GoalGuess => {
                 return None
             }
         })
@@ -1752,6 +1790,7 @@ fn goal_guess_round(card: &BingoCard, id: String) -> Option<ChoiceRound> {
     let right = brackets.iter().position(|(lo, hi)| (*lo..=*hi).contains(&done)).unwrap_or(0);
     let close = [right.checked_sub(1), Some(right + 1)].into_iter().flatten().filter(|i| *i < choices.len()).map(|i| choices[i].id.clone()).collect();
     Some(ChoiceRound {
+        prompt_id: None,
         id,
         kind: RoundKind::GoalGuess,
         title: format!("How many 2026 goals did {} crush?", card.name),
@@ -1772,6 +1811,7 @@ fn goal_guess_round(card: &BingoCard, id: String) -> Option<ChoiceRound> {
 /// the run's secret nonce, so a round id says nothing about its answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShowDeck {
+    credits: CreditPool,
     run: u64,
     members: Vec<(String, String)>,
     receipts: Vec<ChoiceRound>,
@@ -2005,6 +2045,7 @@ fn read_the_room(q: &SurveyQuestion, answers: &[&SurveyAnswer], members: &[(Stri
             let n = small.len();
             let names: Vec<&str> = small.iter().map(|m| m.name.as_str()).collect();
             return Some(ChoiceRound {
+                prompt_id: None,
                 id,
                 kind: RoundKind::SpotTheMinority,
                 title: clean_text(&q.prompt, 280),
@@ -2031,6 +2072,7 @@ fn read_the_room(q: &SurveyQuestion, answers: &[&SurveyAnswer], members: &[(Stri
         _ => format!("A tie at the top: {}!", tops.iter().map(|i| format!("“{}”", labels[*i])).collect::<Vec<_>>().join(" & ")),
     };
     Some(ChoiceRound {
+        prompt_id: None,
         id,
         kind: RoundKind::ReadTheRoom,
         title: clean_text(&q.prompt, 280),
@@ -2112,6 +2154,7 @@ fn most_likely_board(q: &SurveyQuestion, answers: &[&SurveyAnswer], members: &[(
         .collect();
     board.sort_by(|a, b| b.points.cmp(&a.points));
     Some(ChoiceRound {
+        prompt_id: None,
         id,
         kind: RoundKind::FamilyFeud,
         title: clean_text(&q.prompt, 280),
@@ -2163,6 +2206,7 @@ fn most_likely_verdict(q: &SurveyQuestion, answers: &[&SurveyAnswer], members: &
     let correct = choice_id_where(&choices, |c| c.member_id.as_deref() == Some(target))?;
     let n = voters.len() as u32;
     Some(ChoiceRound {
+        prompt_id: None,
         id,
         kind: RoundKind::MostLikely,
         title: clean_text(&q.prompt, 280),
@@ -2219,6 +2263,7 @@ fn whose_answer(q: &SurveyQuestion, answers: &[&SurveyAnswer], members: &[(Strin
     let choices = make_choices(shuffled(picks, seed.rotate_left(31)));
     let correct = choice_id_where(&choices, |c| c.member_id.as_deref() == Some(author))?;
     Some(ChoiceRound {
+        prompt_id: None,
         id,
         kind: RoundKind::WhoWroteThat,
         title: clean_text(&q.prompt, 280),
@@ -2265,6 +2310,10 @@ fn name_parts(name: &str) -> Vec<String> {
     std::iter::once(name.to_owned())
         .chain(name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned))
         .collect()
+}
+
+fn caption_key(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
 fn normalized_guess(text: &str) -> String {
@@ -2314,7 +2363,8 @@ enum Receipt<'a> {
 
 fn plan_receipts<'a>(media: &'a [SubmissionItem], prompts: &'a [PromptSubmission]) -> Vec<Receipt<'a>> {
     let media = |act| media.iter().filter(move |m| m.status != SubmissionStatus::Rejected && m.assigned_act == act && !is_freeze(m));
-    let prompts = |act| prompts.iter().filter(move |p| p.status != SubmissionStatus::Rejected && p.assigned_act == act);
+    let prompts = |act| prompts.iter().filter(move |p| p.status != SubmissionStatus::Rejected && p.assigned_act == act
+        && p.category != PromptCategory::InsideJoke && (act != AssignedAct::Unassigned || p.category == PromptCategory::Quote));
     let plan: Vec<_> = media(AssignedAct::Receipts).map(Receipt::Media)
         .chain(prompts(AssignedAct::Receipts).map(Receipt::Prompt))
         .chain(round_robin(media(AssignedAct::Unassigned), |m| &m.member_id).into_iter().map(Receipt::Media))
@@ -2346,6 +2396,50 @@ pub(crate) fn scrapbook_photos<'a>(media: &'a [SubmissionItem], prompts: &[Promp
         .collect()
 }
 
+pub(crate) fn lore(prompts: &[PromptSubmission]) -> Vec<String> {
+    prompts.iter().filter(|p| p.status == SubmissionStatus::Approved && p.category == PromptCategory::InsideJoke)
+        .map(|p| p.answer_text.clone()).collect()
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+struct CreditPool {
+    superlatives: Vec<(String, Superlative)>,
+    highlights: Vec<(String, Highlight)>,
+    lore: Vec<String>,
+}
+
+impl CreditPool {
+    fn unplayed(&self, played: &BTreeSet<String>) -> Credits {
+        Credits {
+            superlatives: self.superlatives.iter().filter(|(id, _)| !played.contains(id)).map(|(_, s)| s.clone()).collect(),
+            highlights: self.highlights.iter().filter(|(id, _)| !played.contains(id)).map(|(_, h)| h.clone()).collect(),
+            lore: self.lore.clone(),
+        }
+    }
+}
+
+fn credits(src: &DeckSource) -> CreditPool {
+    let mut credits = CreditPool { lore: lore(&src.prompts), ..Default::default() };
+    for p in src.prompts.iter().filter(|p| p.status == SubmissionStatus::Approved) {
+        let id = src.members.iter().find(|(id, _)| id == &p.member_id).map(|(id, _)| id.clone());
+        let author = roster_name(&src.members, &p.member_id, &p.member_name);
+        match p.category {
+            PromptCategory::AwardNomination => {
+                let nominee = prompt_non_player_name(p, &src.members).map(str::to_owned)
+                    .unwrap_or_else(|| roster_name(&src.members, prompt_subject(p, &src.members), &p.member_name));
+                credits.superlatives.push((p.id.clone(), Superlative {
+                    award: p.answer_text.clone(), nominee_name: nominee, nominator_name: author, nominator_member_id: id,
+                }));
+            }
+            PromptCategory::BragOrDisaster => credits.highlights.push((p.id.clone(), Highlight {
+                text: p.answer_text.clone(), author_name: author, author_member_id: id,
+            })),
+            _ => {}
+        }
+    }
+    credits
+}
+
 impl ShowDeck {
     /// `run` numbers the round ids; `nonce` (secret) seeds every shuffle.
     pub fn build(src: &DeckSource, run: u64, nonce: u64) -> Self {
@@ -2372,12 +2466,16 @@ impl ShowDeck {
                 ("Who was nominated for this?", format!("Nominated: {name}"))
             };
             let receipts = kind == RoundKind::FunnyPrompt;
+            if !receipts && p.category == PromptCategory::AwardNomination {
+                note.push_str(&format!(" — by {}", roster_name(&members, &p.member_id, &p.member_name)));
+            }
             if receipts {
                 note.push_str(&format!(" (submitted by {})", p.member_name));
             }
             let context = blank(&p.prompt_text);
             let quote = blank(&p.answer_text);
             Some(ChoiceRound {
+                prompt_id: Some(p.id.clone()),
                 id, kind, title: if receipts || context.is_empty() { question.into() } else { context.clone() },
                 body: receipts.then(|| format!("{context}\n“{quote}”")),
                 quote: (!receipts).then_some(quote), media: None, choices: vec![], allow_text: true,
@@ -2395,21 +2493,46 @@ impl ShowDeck {
         // Act 1: Receipts.
         let act1 = plan_receipts(&src.media, &src.prompts);
         let act1_photo_ids = receipt_photo_ids(&act1);
+        let board = jeopardy_play::build_board(src, &members, &live_media, &act1_photo_ids, nonce);
+        let reserved: BTreeSet<String> = board.iter().flat_map(|c| &c.clues).filter_map(|c| c.prompt_id.clone()).collect();
+        // Plan the rotation once so every Guess ballot knows which truths to withhold.
+        let (mut photo, mut dates, mut rotation) = (0, 0, 0);
+        let mut truths = BTreeSet::new();
+        let planned: Vec<_> = act1.into_iter().map(|item| {
+            let slot = rotation % 4;
+            let mut date = None;
+            if let Receipt::Media(m) = &item {
+                if m.kind == MediaKind::Photo {
+                    date = photo_date(m).filter(|_| dates < 3 && photo % 5 == 0);
+                    photo += 1;
+                    if date.is_some() {
+                        dates += 1;
+                    } else {
+                        rotation += 1;
+                        if slot == 3 {
+                            truths.insert(caption_key(&clean_text(&m.caption, MAX_TEXT_ANSWER_CHARS)));
+                        }
+                    }
+                }
+            }
+            (item, slot, date)
+        }).collect();
         let captions: Vec<String> = {
             let mut seen = BTreeSet::new();
-            act1.iter().filter_map(|r| match r { Receipt::Media(m) => Some(*m), _ => None })
-                .filter(|m| photo_date(m).is_none())
+            planned.iter().filter_map(|(r, _, _)| match r { Receipt::Media(m) => Some(*m), _ => None })
+                .filter(|m| m.kind == MediaKind::Photo)
                 .map(|m| clean_text(&m.caption, MAX_TEXT_ANSWER_CHARS))
-                .filter(|c| !c.is_empty() && seen.insert(c.clone()))
+                .filter(|c| !c.is_empty() && !truths.contains(&caption_key(c)) && seen.insert(c.clone()))
                 .collect()
         };
         let mut receipts = Vec::new();
-        for (i, item) in act1.into_iter().enumerate() {
+        for (item, slot, date) in planned {
             let id = rid("a1", receipts.len());
             let seed = mix(nonce, &id);
             let m = match item {
                 Receipt::Media(m) => m,
                 Receipt::Prompt(p) => {
+                    if reserved.contains(&p.id) { continue; }
                     if let Some(round) = write_in(p, id.clone(), RoundKind::FunnyPrompt) {
                         receipts.push(round);
                         continue;
@@ -2426,6 +2549,7 @@ impl ShowDeck {
                     let choices = member_choices(subject, name, seed);
                     let Some(correct) = choice_id_where(&choices, |c| c.member_id.as_deref() == Some(subject)) else { continue };
                     receipts.push(ChoiceRound {
+                        prompt_id: Some(p.id.clone()),
                         id, kind: RoundKind::FunnyPrompt, title: title.into(),
                         body: Some(format!("{}\n“{}”", clean_text(&p.prompt_text, 280), clean_text(&p.answer_text, 280))),
                         media: None, choices, allow_text: false, key: AnswerKey::Correct(correct), note: Some(note),
@@ -2435,8 +2559,9 @@ impl ShowDeck {
                 }
             };
             let caption = clean_text(&m.caption, MAX_TEXT_ANSWER_CHARS);
-            if let Some((day_of_year, iso)) = photo_date(m) {
+            if let Some((day_of_year, iso)) = date {
                 receipts.push(ChoiceRound {
+                    prompt_id: None,
                     id, kind: RoundKind::PhotoDate, title: "When in 2026 did this happen?".into(),
                     body: None, media: Some(media_of(m, false)), choices: vec![], allow_text: false,
                     key: AnswerKey::Date2026 { day_of_year, iso }, note: media_note("Submitted by", &m.member_name, &caption),
@@ -2445,13 +2570,24 @@ impl ShowDeck {
                 continue;
             }
             let note = Some(format!("Submitted by {}", m.member_name));
-            if i % 2 == 1 && !caption.is_empty() && captions.len() >= 2 {
+            if m.kind == MediaKind::Photo && slot >= 2 {
+                let fake = slot == 3 && !caption.is_empty();
+                receipts.push(ChoiceRound {
+                    prompt_id: None,
+                    id, kind: if fake { RoundKind::FakeCaption } else { RoundKind::CaptionThis },
+                    title: if fake { "Write a believable fake caption!" } else { "Caption this!" }.into(),
+                    body: None, media: Some(media_of(m, false)), choices: vec![], allow_text: false,
+                    key: AnswerKey::Sentence { truth: fake.then_some(caption), author_name: None, seed, max_chars: MAX_TEXT_ANSWER_CHARS, preloaded: vec![] },
+                    note, quote: None, sit_out: vec![], respondents: None,
+                });
+            } else if slot == 1 && !caption.is_empty() && !truths.contains(&caption_key(&caption)) && captions.len() >= 2 {
                 let others: Vec<String> = shuffled(captions.iter().filter(|c| **c != caption).cloned().collect(), seed);
                 let mut picks = vec![(caption.clone(), None)];
                 picks.extend(others.into_iter().take(3).map(|c| (c, None)));
                 let choices = make_choices(shuffled(picks, seed.rotate_left(9)));
                 let Some(correct) = choice_id_where(&choices, |c| c.label == caption) else { continue };
                 receipts.push(ChoiceRound {
+                    prompt_id: None,
                     id,
                     kind: RoundKind::GuessCaption,
                     title: "Guess the caption!".into(),
@@ -2469,6 +2605,7 @@ impl ShowDeck {
                 let choices = member_choices(&m.member_id, &m.member_name, seed);
                 let Some(correct) = choice_id_where(&choices, |c| c.member_id.as_deref() == Some(m.member_id.as_str())) else { continue };
                 receipts.push(ChoiceRound {
+                    prompt_id: None,
                     id,
                     kind: RoundKind::WhoSubmitted,
                     title: "Who dropped this receipt?".into(),
@@ -2499,6 +2636,7 @@ impl ShowDeck {
                     GENERIC_CROWD_CHOICES.iter().map(|s| (s.to_string(), None)).collect()
                 };
                 receipts.push(ChoiceRound {
+                    prompt_id: None,
                     id,
                     kind: RoundKind::CrowdPick,
                     title: (*title).into(),
@@ -2521,8 +2659,9 @@ impl ShowDeck {
             let id = rid("a2", freeze.len());
             let seed = mix(nonce, &id);
             let caption = clean_text(&m.caption, MAX_TEXT_ANSWER_CHARS);
-            let key = AnswerKey::Sentence { author_name: None, seed, max_chars: MAX_TEXT_ANSWER_CHARS, preloaded: vec![] };
+            let key = AnswerKey::Sentence { truth: None, author_name: None, seed, max_chars: MAX_TEXT_ANSWER_CHARS, preloaded: vec![] };
             freeze.push(ChoiceRound {
+                prompt_id: None,
                 id,
                 kind: RoundKind::FreezeFrame,
                 title: m.trivia_prompt.as_deref().map(|t| clean_text(t, 280)).filter(|t| !t.is_empty()).unwrap_or_else(|| "What happens next?".into()),
@@ -2537,11 +2676,13 @@ impl ShowDeck {
                 respondents: None,
             });
         }
-        if freeze.is_empty() {
+        let no_clips = freeze.is_empty();
+        if no_clips {
             for (i, (title, body)) in FALLBACK_SCENES.iter().enumerate() {
                 let id = rid("a2", i);
                 let seed = mix(nonce, &id);
                 freeze.push(ChoiceRound {
+                    prompt_id: None,
                     id,
                     kind: RoundKind::FreezeFrame,
                     title: (*title).into(),
@@ -2549,7 +2690,7 @@ impl ShowDeck {
                     media: None,
                     choices: vec![],
                     allow_text: false,
-                    key: AnswerKey::Sentence { author_name: None, seed, max_chars: MAX_TEXT_ANSWER_CHARS, preloaded: vec![] },
+                    key: AnswerKey::Sentence { truth: None, author_name: None, seed, max_chars: MAX_TEXT_ANSWER_CHARS, preloaded: vec![] },
                     note: Some("Roll the imaginary tape!".into()),
                     quote: None,
                     sit_out: vec![],
@@ -2558,8 +2699,8 @@ impl ShowDeck {
             }
         }
 
-        // Act 3: Hot Seat (the Unhinged Survey deck).
-        let hot_from = |qs: &[SurveyQuestion]| -> Vec<ChoiceRound> {
+        // With no clips, pre-answered WYR and Open Wall play in Act 2.
+        let split_questions = |qs: &[SurveyQuestion], survey: &mut Vec<ChoiceRound>| -> Vec<ChoiceRound> {
             let mut out = Vec::new();
             for q in qs {
                 if q.kind == SurveyQuestionKind::Open { continue; }
@@ -2591,7 +2732,7 @@ impl ShowDeck {
                 // (DER-109: from its first answer).
                 if q.kind == SurveyQuestionKind::Wyr && q.choices.len() == 2 {
                     if let Some(r) = read_the_room(q, &answers, &members, rid("a3", out.len()), mix(nonce, &format!("wyr:{}", q.id))) {
-                        out.push(r);
+                        if no_clips { survey.push(r); } else { out.push(r); }
                         continue;
                     }
                 }
@@ -2618,6 +2759,7 @@ impl ShowDeck {
                 }
                 let custom = answers.iter().filter_map(|a| a.custom_answer.as_deref()).map(|c| clean_text(c, 280)).filter(|c| !c.is_empty()).collect();
                 out.push(ChoiceRound {
+                    prompt_id: None,
                     id: rid("a3", out.len()),
                     kind,
                     title: q.prompt.clone(),
@@ -2637,7 +2779,9 @@ impl ShowDeck {
         // D-27: imported Family Feud rounds, interleaved with the survey deck.
         let name_of_member = |id: &str| members.iter().find(|(m, _)| m == id).map(|(_, n)| n.clone());
         let mut who_wrote: Vec<ChoiceRound> = Vec::new();
-        for p in src.prompts.iter().filter(|p| p.status != SubmissionStatus::Rejected && p.assigned_act == AssignedAct::HotSeat) {
+        for p in src.prompts.iter().filter(|p| p.status == SubmissionStatus::Approved && p.assigned_act == AssignedAct::HotSeat
+            && p.category != PromptCategory::InsideJoke) {
+            if reserved.contains(&p.id) { continue; }
             let quote = clean_text(&p.answer_text, 280);
             if quote.is_empty() {
                 continue;
@@ -2650,7 +2794,7 @@ impl ShowDeck {
             let Some(name) = name_of_member(subject) else { continue };
             let (label, note) = match p.category {
                 PromptCategory::Quote => ("Funny Quote", format!("Said by {name}")),
-                PromptCategory::AwardNomination => ("Award Nomination", format!("Nominated: {name}")),
+                PromptCategory::AwardNomination => ("Award Nomination", format!("Nominated: {name} — by {}", roster_name(&members, &p.member_id, &p.member_name))),
                 PromptCategory::BragOrDisaster => ("Brag or Disaster", format!("Written by {name}")),
                 PromptCategory::InsideJoke => ("Inside Joke", format!("Written by {name}")),
             };
@@ -2658,6 +2802,7 @@ impl ShowDeck {
             let choices = member_choices(subject, &name, mix(nonce, &format!("prompt:{}", p.id)));
             let Some(correct) = choice_id_where(&choices, |c| c.member_id.as_deref() == Some(subject)) else { continue };
             who_wrote.push(ChoiceRound {
+                prompt_id: Some(p.id.clone()),
                 id: String::new(), kind: RoundKind::WhoWroteThat, title: if title.is_empty() { label.into() } else { title },
                 body: None, media: None, choices, allow_text: false, key: AnswerKey::Correct(correct),
                 note: Some(note), quote: Some(quote), sit_out: vec![], respondents: None,
@@ -2684,6 +2829,7 @@ impl ShowDeck {
             let choices = make_choices(shuffled(picks, seed.rotate_left(23)));
             let Some(correct) = choice_id_where(&choices, |c| c.member_id.as_deref() == Some(q.author_member_id.as_str())) else { continue };
             who_wrote.push(ChoiceRound {
+                prompt_id: None,
                 id: String::new(),
                 kind: RoundKind::WhoWroteThat,
                 title: clean_text(&q.prompt, 280),
@@ -2721,6 +2867,7 @@ impl ShowDeck {
             let Some(top) = choice_id_where(&choices, |c| c.label == top_label) else { continue };
             let total = q.respondents.max(ranked[0].count);
             survey_says.push(ChoiceRound {
+                prompt_id: None,
                 id: String::new(),
                 kind: RoundKind::SurveySays,
                 title: clean_text(&q.prompt, 280),
@@ -2735,6 +2882,8 @@ impl ShowDeck {
                 respondents: None,
             });
         }
+        let mut survey = Vec::new();
+        let mut hot_from = |qs: &[SurveyQuestion]| split_questions(qs, &mut survey);
         let mut classic = hot_from(&src.survey_questions);
         let mut open_walls = Vec::new();
         for q in src.survey_questions.iter().filter(|q| q.kind == SurveyQuestionKind::Open) {
@@ -2746,20 +2895,26 @@ impl ShowDeck {
             }).collect();
             if preloaded.len() < 2 { continue; }
             open_walls.push(ChoiceRound {
+                prompt_id: None,
                 id: rid("a3", open_walls.len()), kind: RoundKind::OpenWall, title: clean_text(&q.prompt, 280),
                 body: None, media: None, choices: vec![], allow_text: false, respondents: Some(preloaded.len() as u32),
-                key: AnswerKey::Sentence { author_name: None, seed: mix(nonce, &format!("open:{}", q.id)), max_chars: MAX_TEXT_ANSWER_CHARS, preloaded },
+                key: AnswerKey::Sentence { truth: None, author_name: None, seed: mix(nonce, &format!("open:{}", q.id)), max_chars: MAX_TEXT_ANSWER_CHARS, preloaded },
                 note: None, quote: None, sit_out: vec![],
             });
         }
-        // DER-76: the pitched / GM / built-in Family Feud boards.
+        // Keep an import if the local question did not collect enough answers to play.
+        survey_says.retain(|round| !open_walls.iter().any(|wall| wall.title.eq_ignore_ascii_case(&round.title)));
+        // Approved pitches and explicit GM boards only.
         let pitched: Vec<ChoiceRound> = src
             .feud_boards
             .iter()
+            .filter(|b| !src.survey_questions.iter().any(|q| q.kind == SurveyQuestionKind::Open
+                && (q.id == b.id || q.prompt.trim().eq_ignore_ascii_case(b.prompt.trim()))))
             .filter_map(|b| crate::feud_boards::playable_board(b).map(|pa| (b, pa)))
             .map(|(b, (prompt, answers))| {
                 let author = b.author_member_id.as_deref().and_then(|a| name_of_member(a).map(|n| (a.to_string(), n)));
                 ChoiceRound {
+                    prompt_id: None,
                     id: String::new(),
                     kind: RoundKind::FamilyFeud,
                     title: prompt,
@@ -2787,6 +2942,7 @@ impl ShowDeck {
             .map(|(s, text)| {
                 let author_name = s.author_member_id.as_deref().and_then(name_of_member);
                 ChoiceRound {
+                    prompt_id: None,
                     id: String::new(),
                     kind: RoundKind::FinishSentence,
                     title: text,
@@ -2795,7 +2951,7 @@ impl ShowDeck {
                     choices: vec![],
                     allow_text: false,
                     note: author_name.as_ref().map(|n| format!("Submitted by {n}")),
-                    key: AnswerKey::Sentence { author_name, max_chars: MAX_SENTENCE_ENDING_CHARS, preloaded: vec![], seed: mix(nonce, &format!("sentence:{}", s.id)) },
+                    key: AnswerKey::Sentence { truth: None, author_name, max_chars: MAX_SENTENCE_ENDING_CHARS, preloaded: vec![], seed: mix(nonce, &format!("sentence:{}", s.id)) },
                     quote: None,
                     sit_out: vec![],
                     respondents: None,
@@ -2804,12 +2960,12 @@ impl ShowDeck {
             .collect();
         // DER-181: the starter deck only fills an Act 3 with nothing else to play,
         // so a GM who cleared the survey never gets its questions back mid-show.
-        if open_walls.is_empty() && classic.is_empty() && who_wrote.is_empty() && survey_says.is_empty() && pitched.is_empty() && sentences.is_empty() {
+        if survey.is_empty() && open_walls.is_empty() && classic.is_empty() && who_wrote.is_empty() && survey_says.is_empty() && pitched.is_empty() && sentences.is_empty() {
             let preset = match src.spice {
                 SpiceLevel::Cozy => SurveyPresetId::Clean,
                 SpiceLevel::Unhinged => SurveyPresetId::Unhinged,
             };
-            classic = hot_from(&crate::survey::preset(preset));
+            classic = split_questions(&crate::survey::preset(preset), &mut survey);
         }
         // DER-77: a Most Likely To the family answered is a Family Feud board.
         let (ml_boards, classic): (Vec<ChoiceRound>, Vec<ChoiceRound>) = classic.into_iter().partition(|r| r.kind == RoundKind::FamilyFeud);
@@ -2821,20 +2977,27 @@ impl ShowDeck {
             classic.into_iter().partition(|r| r.hot_seat_phase() == Some(HotSeatPhase::MostLikely));
         let mut hot_seat = wyr;
         hot_seat.extend(interleave(sentences, interleave(written, who_wrote)));
-        hot_seat.extend(open_walls);
+        if no_clips && (!survey.is_empty() || !open_walls.is_empty()) {
+            survey.extend(open_walls);
+            freeze = survey;
+            for (i, r) in freeze.iter_mut().enumerate() { r.id = rid("a2", i); }
+        } else {
+            hot_seat.extend(open_walls);
+        }
         hot_seat.extend(interleave(ml_live, ml_boards));
         hot_seat.extend(interleave(pitched, survey_says));
         hot_seat.sort_by_key(ChoiceRound::hot_seat_phase);
-        // DER-77: Act 3 ends on one Personal Jeopardy board.
+        // Family Lore Showdown ends on one Personal Jeopardy board.
         hot_seat.push(ChoiceRound {
+            prompt_id: None,
             id: String::new(),
             kind: RoundKind::PersonalJeopardy,
             title: "Personal Jeopardy".into(),
-            body: Some("Every clue is about someone in this room".into()),
+            body: Some("How well do you know the family?".into()),
             media: None,
             choices: vec![],
             allow_text: false,
-            key: AnswerKey::Jeopardy(jeopardy_play::build_board(src, &members, &live_media, &act1_photo_ids, nonce)),
+            key: AnswerKey::Jeopardy(board),
             note: None,
             quote: None,
             sit_out: vec![],
@@ -2878,6 +3041,7 @@ impl ShowDeck {
         ShowDeck {
             run,
             members: members.clone(),
+            credits: credits(src),
             receipts,
             freeze,
             hot_seat,
@@ -2889,6 +3053,36 @@ impl ShowDeck {
             night_owl: top(|p| p.night_owl_messages),
             act3_capped: vec![],
         }
+    }
+
+    /// An allowlist projection. Arbitrary titles can contain quotes, captions or answers.
+    pub(crate) fn lineup(&self) -> serde_json::Value {
+        use serde_json::json;
+        let act = |title: &str, rounds: Vec<serde_json::Value>| json!({
+            "title": title, "roundCount": rounds.len(), "rounds": rounds,
+        });
+        let quiz = |rounds: &[ChoiceRound]| rounds.iter().map(|r| {
+            let title = match r.kind {
+                RoundKind::WhoWroteThat => "Who said it? / Who got roasted?",
+                RoundKind::FinishSentence => "Finish the Sentence",
+                RoundKind::FreezeFrame => "What happens next?",
+                RoundKind::FunnyPrompt => "Who wrote it?",
+                _ => &r.title,
+            };
+            json!({"kind": r.kind, "title": title})
+        }).collect();
+        json!({"acts": [
+            act("Act 1 · Receipts!", quiz(&self.receipts)),
+            act(if self.survey_mode() { "Act 2 · Unhinged Survey" } else { "Act 2 · Freeze Frame!" }, quiz(&self.freeze)),
+            act("Act 3 · Save 2026!", vec![json!({"kind": "switchboard", "title": "Switchboard"}), json!({"kind": "vault", "title": "Rocket Launch"})]),
+            act("Act 4 · Family Lore Showdown", quiz(&self.hot_seat)),
+            act("Act 5 · Goal Bingo", self.bingo.iter().map(|_| json!({"kind": "bingo", "title": "Goal Bingo"})).collect()),
+            act("Finale", vec![json!({"kind": "podium", "title": "Superlatives & Highlights"})]),
+        ]})
+    }
+
+    fn survey_mode(&self) -> bool {
+        self.freeze.first().is_some_and(|r| r.kind != RoundKind::FreezeFrame)
     }
 
     fn quiz_rounds(&self, act: QuizAct) -> &[ChoiceRound] {
@@ -3750,6 +3944,7 @@ enum Act5Stage {
 
 #[derive(Debug, Clone, PartialEq)]
 struct Finale {
+    credits: Credits,
     awards: Vec<Award>,
     personal: BTreeMap<String, PersonalAward>,
 }
@@ -3788,6 +3983,8 @@ struct Run {
     scores: BTreeMap<String, i64>,
     /// Round ids already scored this run (points are granted once).
     scored: BTreeSet<String>,
+    /// Revealed prompt rounds and opened Jeopardy clues, across skips and revisits.
+    played_prompts: BTreeSet<String>,
     /// How many times each deck round has been opened (for visit round ids).
     visits: BTreeMap<String, u32>,
     names: BTreeMap<String, String>,
@@ -4186,6 +4383,7 @@ impl Run {
             stage: Stage::Quiz(QuizAct::Receipts, QuizStage::Intro),
             scores: BTreeMap::new(),
             scored: BTreeSet::new(),
+            played_prompts: BTreeSet::new(),
             visits: BTreeMap::new(),
             names: BTreeMap::new(),
             stats: BTreeMap::new(),
@@ -4367,10 +4565,10 @@ impl Run {
             match kind {
                 RoundKind::FamilyFeud => rs.feud = Some(feud.unwrap_or_default()),
                 RoundKind::PersonalJeopardy => rs.jeopardy = Some(jeopardy.unwrap_or_default()),
-                RoundKind::FinishSentence | RoundKind::FreezeFrame | RoundKind::OpenWall => {
-                    if let AnswerKey::Sentence { preloaded, seed, .. } = &self.deck.quiz_rounds(act)[index].key {
+                RoundKind::CaptionThis | RoundKind::FakeCaption | RoundKind::FinishSentence | RoundKind::FreezeFrame | RoundKind::OpenWall => {
+                    if let AnswerKey::Sentence { preloaded, seed, truth, .. } = &self.deck.quiz_rounds(act)[index].key {
                         for (id, name, _) in preloaded { self.names.insert(id.clone(), name.clone()); }
-                        rs.sentence = Some(Box::new(if preloaded.is_empty() { SentencePlay::default() }
+                        rs.sentence = Some(Box::new(if preloaded.is_empty() { SentencePlay::with_truth(truth.clone()) }
                             else { SentencePlay::from_preloaded(preloaded, *seed, ctx.now_ms) }));
                     }
                 }
@@ -4418,7 +4616,10 @@ impl Run {
         }
         let scored = match &self.stage {
             Stage::Quiz(act, QuizStage::Round(rs)) if rs.is_open() => {
-                self.deck.quiz_rounds(*act).get(rs.index).map(|r| (r.id.clone(), score_choice(r, rs)))
+                self.deck.quiz_rounds(*act).get(rs.index).map(|r| {
+                    self.played_prompts.extend(r.prompt_id.iter().cloned());
+                    (r.id.clone(), score_choice(r, rs))
+                })
             }
             Stage::Act5(Act5Stage::GoalGuess(rs)) if rs.is_open() => {
                 self.deck.goal_guess.get(rs.index).and_then(Option::as_ref).map(|r| (r.id.clone(), score_choice(r, rs)))
@@ -4490,8 +4691,8 @@ impl Run {
     /// DER-109: the seats the open Act 3 survey-results round is about (they sit it out).
     fn sitting_out(&self) -> Vec<&str> {
         match &self.stage {
-            Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) if rs.is_open() => {
-                self.deck.hot_seat.get(rs.index).map(|r| r.sit_out.iter().map(String::as_str).collect()).unwrap_or_default()
+            Stage::Quiz(act, QuizStage::Round(rs)) if rs.is_open() => {
+                self.deck.quiz_rounds(*act).get(rs.index).map(|r| r.sit_out.iter().map(String::as_str).collect()).unwrap_or_default()
             }
             _ => vec![],
         }
@@ -4691,7 +4892,7 @@ impl Run {
                 (s, PersonalAward { award_id: id, title: id.title().into(), blurb: id.blurb().into() })
             })
             .collect();
-        Finale { awards, personal }
+        Finale { awards, personal, credits: self.deck.credits.unplayed(&self.played_prompts) }
     }
 
     /// The view. `now` makes the sync windows' time left exact.
@@ -4704,8 +4905,10 @@ impl Run {
         match &self.stage {
             Stage::Quiz(act, qs) => {
                 let rounds = self.deck.quiz_rounds(*act);
+                let survey_mode = matches!(act, QuizAct::Freeze) && self.deck.survey_mode();
                 let v = match qs {
                     QuizStage::Intro => QuizView {
+                        survey_mode,
                         step: ShowStep::Intro,
                         round_index: 0,
                         total_rounds: rounds.len(),
@@ -4719,6 +4922,7 @@ impl Run {
                         sentence: None,
                     },
                     QuizStage::Round(rs) => QuizView {
+                        survey_mode,
                         step: if rs.is_open() { act.open_step() } else { act.reveal_step() },
                         round_index: rs.index,
                         total_rounds: rounds.len(),
@@ -4752,6 +4956,7 @@ impl Run {
             }),
             Stage::Act5(a) => ShowView::Act5WrappedBingo(match a {
                 Act5Stage::Intro => Act5View::Quiz(QuizView {
+                    survey_mode: false,
                     step: ShowStep::Intro,
                     round_index: 0,
                     total_rounds: self.goal_guess_count(usize::MAX),
@@ -4765,6 +4970,7 @@ impl Run {
                     sentence: None,
                 }),
                 Act5Stage::GoalGuess(rs) => Act5View::Quiz(QuizView {
+                    survey_mode: false,
                     step: if rs.is_open() { ShowStep::GoalGuess } else { ShowStep::GoalGuessReveal },
                     round_index: self.goal_guess_count(rs.index),
                     total_rounds: self.goal_guess_count(usize::MAX),
@@ -4786,6 +4992,7 @@ impl Run {
                 step: ShowStep::Podium,
                 awards: f.awards.clone(),
                 personal_awards: f.personal.clone(),
+                credits: f.credits.clone(),
             }),
         }
     }
@@ -4924,6 +5131,7 @@ impl Run {
                             cues.feud_board = rs.feud.as_ref().map(|p| FeudHostBoard { answers: answers.clone(), flipped: p.flipped.iter().copied().collect() });
                         }
                         AnswerKey::Jeopardy(_) => cues.jeopardy_board = rs.jeopardy.as_ref().map(|p| self.jeopardy_host_board(r, p)),
+                        AnswerKey::Sentence { truth: Some(_), .. } if rs.is_open() => {}
                         AnswerKey::Sentence { .. } => cues.sentence_board = rs.sentence.as_ref().map(|p| self.sentence_host_board(p)),
                         AnswerKey::Date2026 { day_of_year, iso } => {
                             cues.actual_value = Some(u64::from(*day_of_year));
@@ -5631,7 +5839,7 @@ impl ShowEngine {
     /// open survey-results round (told privately; never in a public frame).
     pub fn sitting_out(&self, seats: &[SeatRef]) -> Vec<(String, String)> {
         let Some(run) = self.run.as_ref() else { return vec![] };
-        let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &run.stage else { return vec![] };
+        let Stage::Quiz(_, QuizStage::Round(rs)) = &run.stage else { return vec![] };
         let out = run.sitting_out();
         seats.iter().filter(|s| out.contains(&s.id.as_str()) && !rs.late.contains(&s.id)).map(|s| (s.id.clone(), rs.round_id.clone())).collect()
     }
@@ -5650,7 +5858,7 @@ impl ShowEngine {
     /// guess (so the count never tells them apart), and scores and shows nothing.
     pub fn sit_out_lock_in(&mut self, seat: &SeatRef, round_id: &str) -> Result<Outcome, ShowError> {
         let run = self.run.as_mut().ok_or(ShowError::NotRunning)?;
-        let Stage::Quiz(QuizAct::HotSeat, QuizStage::Round(rs)) = &mut run.stage else { return Err(ShowError::StaleRound) };
+        let Stage::Quiz(act, QuizStage::Round(rs)) = &mut run.stage else { return Err(ShowError::StaleRound) };
         if rs.round_id != round_id {
             return Err(ShowError::StaleRound);
         }
@@ -5660,7 +5868,7 @@ impl ShowEngine {
         if rs.late.contains(&seat.id) {
             return Err(ShowError::JoinedLate);
         }
-        if !run.deck.hot_seat.get(rs.index).is_some_and(|r| r.sit_out.contains(&seat.id)) {
+        if !run.deck.quiz_rounds(*act).get(rs.index).is_some_and(|r| r.sit_out.contains(&seat.id)) {
             return Err(ShowError::WrongStep);
         }
         Ok(if rs.decoys.insert(seat.id.clone()) { Outcome::Changed } else { Outcome::Unchanged })
@@ -6255,6 +6463,233 @@ mod tests {
         assert_eq!(e.public_snapshot(), after);
     }
 
+    fn caption_photos() -> DeckSource {
+        let mut src = rich_source();
+        src.media = ["Beach day", "Snow day", "Picnic", "Christmas dinner"].into_iter().enumerate()
+            .map(|(i, text)| media(&format!("p{i}"), "ann", MediaKind::Photo, text, AssignedAct::Receipts, None)).collect();
+        src
+    }
+
+    #[test]
+    fn d38_guess_does_not_spoil_later_fake_caption() {
+        let src = caption_photos();
+        let deck = ShowDeck::build(&src, 1, 7);
+        let guess = &deck.receipts[1];
+        assert_eq!(guess.kind, RoundKind::GuessCaption);
+        assert_eq!(deck.receipts[3].kind, RoundKind::FakeCaption);
+        assert!(guess.choices.iter().any(|c| c.label == "Snow day"));
+        assert!(guess.choices.len() >= 2);
+        assert!(!guess.choices.iter().any(|c| c.label == "Christmas dinner"));
+    }
+
+    #[test]
+    fn d38_fake_caption_requires_a_fake() {
+        let src = caption_photos();
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = ShowEngine::default();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act1Receipts }, &src, &seats).unwrap();
+        jump_round(&mut e, &src, &seats, 3);
+        let rid = round_id(&e);
+        for text in ["Christmas dinner", "  CHRISTMAS  dinner ", "Christmas\ndinner"] {
+            assert!(matches!(e.sentence_submit(&seats[0], &rid, text, &ctx(&seats)), Err(ShowError::InvalidAnswer(_))));
+        }
+        e.sentence_submit(&seats[0], &rid, "Christmas brunch", &ctx(&seats)).unwrap();
+        next(&mut e, &src, &seats);
+        let frame = json!(e.public_snapshot());
+        assert_eq!(frame.to_string().matches("Christmas dinner").count(), 1);
+        assert!(frame.to_string().contains("Christmas brunch"));
+    }
+
+    #[test]
+    fn d38_import_cannot_repeat_an_open_wall() {
+        let mut src = wyr_source(&[("ann", 0), ("bob", 1)]);
+        src.feud = imports(0, 2);
+        src.survey_questions[0].kind = SurveyQuestionKind::Open;
+        src.survey_questions[0].prompt = "Name something you pack".into();
+        src.survey_questions[0].choices.clear();
+        src.feud.survey_says[0].prompt = " Name something you pack ".into();
+        for (a, text) in src.survey_answers.iter_mut().zip(["Shoes", "Socks"]) {
+            a.selected_choice = None;
+            a.custom_answer = Some(text.into());
+        }
+        let deck = ShowDeck::build(&src, 1, 7);
+        assert_eq!(deck.freeze[0].kind, RoundKind::OpenWall);
+        let imports: Vec<_> = deck.hot_seat.iter().filter(|r| r.kind == RoundKind::SurveySays).map(|r| r.title.as_str()).collect();
+        assert_eq!(imports, ["Name thing 1"]);
+        src.survey_answers.pop();
+        let short = ShowDeck::build(&src, 1, 7);
+        assert_eq!(short.hot_seat.iter().filter(|r| r.kind == RoundKind::SurveySays).count(), 2);
+    }
+
+    fn custom_grid() -> crate::jeopardy_board::Board {
+        serde_json::from_value(json!({"categories": vec![json!({
+            "title":"Travel", "clues": vec![json!({"clue":"Who visited New\nYork with Mary   Jane?",
+                "answer":"New York", "nominatorName":"Mary Jane"}); 3]
+        }); 3]})).unwrap()
+    }
+
+    #[test]
+    fn d38_redacts_multiline_custom_clues_before_display() {
+        let src = DeckSource { jeopardy: Some(custom_grid()), members: members(), ..Default::default() };
+        let mut e = to_jeopardy(&src, &[]);
+        gm(&mut e, jpick(0, 0), &src, &[]).unwrap();
+        let text = jeo(&e).active.unwrap().clue;
+        assert!(text.contains("Who visited"));
+        assert!(!text.contains("York") && !text.contains("Jane"), "{text}");
+        gm(&mut e, JSKIP, &src, &[]).unwrap();
+        assert_eq!(jeo(&e).revealed_answer.as_deref(), Some("New York"));
+        assert_eq!(jeo(&e).nominator_name.as_deref(), Some("Mary Jane"));
+    }
+
+    #[test]
+    fn d38_skipped_award_and_unopened_clue_reach_finale() {
+        let mut src = wyr_source(&[("ann", 0), ("bob", 1)]);
+        let mut award = quote("award", "ann", PromptCategory::AwardNomination, "Award", "MVP");
+        award.assigned_act = AssignedAct::HotSeat;
+        src.prompts = vec![award, quote("brag", "ann", PromptCategory::BragOrDisaster, "", "Finished a marathon")];
+        let mut board = custom_grid();
+        board.categories[0].clues[0].prompt_id = Some("brag".into());
+        src.jeopardy = Some(board);
+        let seats = [seat("ann"), seat("bob")];
+        let mut e = open_act3(&src, &seats);
+        assert_eq!(open_prompt(&e).kind, RoundKind::WhoWroteThat);
+        gm(&mut e, ShowGmCommand::ShowSkip { expect_version: None }, &src, &seats).unwrap();
+        assert_eq!(jeo(&e).clues_left, 9);
+        next(&mut e, &src, &seats);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::FinaleAwards }, &src, &seats).unwrap();
+        let frame = json!(e.public_snapshot());
+        assert_eq!(frame["superlatives"][0]["award"], "MVP");
+        assert_eq!(frame["highlights"][0]["text"], "Finished a marathon");
+    }
+
+    #[test]
+    fn d38_unlinked_clue_does_not_claim_an_unrelated_award() {
+        let mut board = custom_grid();
+        board.categories[0].clues[0].clue = "Who won the NBA MVP award?".into();
+        let src = DeckSource { jeopardy: Some(board), members: members(),
+            prompts: vec![quote("award", "ann", PromptCategory::AwardNomination, "", "MVP")], ..Default::default() };
+        let mut e = to_jeopardy(&src, &[]);
+        gm(&mut e, jpick(0, 0), &src, &[]).unwrap();
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::FinaleAwards }, &src, &[]).unwrap();
+        assert_eq!(json!(e.public_snapshot())["superlatives"][0]["award"], "MVP");
+    }
+
+    #[test]
+    fn d38_photo_rotation_and_anonymous_caption_scoring() {
+        let seats = [seat("ann"), seat("bob"), seat("cy")];
+        let mut src = rich_source();
+        src.media = (0..30).map(|i| {
+            let mut m = media(&format!("p{i}"), "ann", MediaKind::Photo, &format!("real caption {i}"), AssignedAct::Receipts, None);
+            m.happened_at = Some("2026-04-02".into());
+            m
+        }).collect();
+        let deck = ShowDeck::build(&src, 1, 7);
+        assert_eq!(deck.receipts.len(), 30);
+        assert_eq!(deck.receipts.iter().filter(|r| r.kind == RoundKind::PhotoDate).count(), 3);
+        assert!(!deck.lineup().to_string().contains("real caption"));
+        for kind in [RoundKind::WhoSubmitted, RoundKind::GuessCaption, RoundKind::CaptionThis, RoundKind::FakeCaption] {
+            assert!(deck.receipts.iter().any(|r| r.kind == kind));
+        }
+        for kind in [RoundKind::CaptionThis, RoundKind::FakeCaption] {
+            let mut e = ShowEngine::with_seed(7);
+            gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act1Receipts }, &src, &seats).unwrap();
+            let at = kind_at(&e, kind)[0];
+            for replay in [false, true] {
+                jump_round(&mut e, &src, &seats, at);
+                let rid = round_id(&e);
+                assert!(open_prompt(&e).media.is_some());
+                for seat in &seats { e.sentence_submit(seat, &rid, &format!("writing {}", seat.id), &ctx(&seats)).unwrap(); }
+                let writing = json!(e.public_snapshot());
+                assert_eq!(writing["sentence"]["stage"], "writing");
+                assert!(!writing.to_string().contains("real caption"));
+                next(&mut e, &src, &seats);
+                let vote = json!(e.public_snapshot());
+                let ballot = vote["sentence"]["entries"].as_array().unwrap();
+                let fake = kind == RoundKind::FakeCaption;
+                assert_eq!(ballot.len(), 3 + usize::from(fake));
+                assert!(ballot.iter().all(|entry| entry.as_object().unwrap().len() == 3));
+                assert_eq!(vote.to_string().matches("real caption").count(), usize::from(fake));
+                assert!(!vote.to_string().contains("truth"));
+                let mine = e.sentence_mine(&seats);
+                assert_eq!(mine.len(), 3);
+                assert_eq!(e.sentence_vote(&seats[0], &rid, &mine[0].2, &ctx(&seats)), Err(ShowError::SelfVote));
+                let truth = ballot.iter().find(|x| x["text"].as_str().unwrap().starts_with("real caption"));
+                let pick = truth.map_or(mine[1].2.as_str(), |x| x["id"].as_str().unwrap());
+                e.sentence_vote(&seats[0], &rid, pick, &ctx(&seats)).unwrap();
+                for seat in &seats[1..] { e.sentence_vote(seat, &rid, &mine[0].2, &ctx(&seats)).unwrap(); }
+                next(&mut e, &src, &seats);
+                let shown = e.public_snapshot().view.quiz().unwrap().sentence.clone().unwrap();
+                assert_eq!(shown.stage, SentenceStage::Revealed);
+                assert_eq!(reveal_data(&e).already_scored, replay);
+                assert_eq!(shown.entries.iter().filter(|x| x.name.is_some()).count(), 3);
+                let ann = shown.entries.iter().find(|x| x.seat_id.as_deref() == Some("ann")).unwrap();
+                if fake {
+                    assert_eq!(shown.entries.iter().filter(|x| x.real_caption).count(), 1);
+                    assert_eq!(ann.voter_names, ["BOB", "CY"]);
+                    assert_eq!(e.scores()["ann"], points::CORRECT + 2 * points::SENTENCE_VOTE);
+                } else {
+                    assert!(ann.crowned);
+                    assert_eq!(e.scores()["ann"], points::SENTENCE_CROWN + 2 * points::SENTENCE_VOTE);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn d38_custom_board_secrets_and_single_home_credits() {
+        let mut src = wyr_source(&[("ann", 0), ("bob", 1)]);
+        let mut award = quote("award", "ann", PromptCategory::AwardNomination, "Award", "Best dance");
+        award.about_member_id = Some("bob".into());
+        award.assigned_act = AssignedAct::HotSeat;
+        let mut other = award.clone();
+        other.id = "other".into();
+        other.answer_text = "Pie champ".into();
+        other.assigned_act = AssignedAct::Unassigned;
+        src.prompts = vec![award, other,
+            quote("brag", "cy", PromptCategory::BragOrDisaster, "", "Baked bread"),
+            quote("played", "dee", PromptCategory::BragOrDisaster, "", "Dropped it"),
+            quote("joke", "bob", PromptCategory::InsideJoke, "", "  Verbatim!  "),
+        ];
+        let mut board: crate::jeopardy_board::Board = serde_json::from_value(json!({"categories": vec![json!({
+            "title":"Tiny Menaces", "clues": vec![json!({"clue": "Who did it?", "answer":"Secret answer",
+            "subjectMemberId":"bob", "nominatorName":"Secret author"}); 4]
+        }); 4]})).unwrap();
+        board.categories[3].clues[3].prompt_id = Some("played".into());
+        src.jeopardy = Some(board);
+        let deck = ShowDeck::build(&src, 1, 7);
+        assert!(deck.survey_mode());
+        assert_eq!(deck.freeze.len(), 1);
+        assert_eq!(deck.freeze[0].kind, RoundKind::ReadTheRoom);
+        assert_eq!(deck.hot_seat.len(), 2);
+        assert!(!deck.lineup().to_string().contains("Secret"));
+        let seats = [seat("ann"), seat("bob")];
+        let mut with_clip = src.clone();
+        with_clip.media.push(media("clip", "ann", MediaKind::Video, "video", AssignedAct::FreezeFrame, Some(3.0)));
+        let video = ShowDeck::build(&with_clip, 1, 7);
+        assert_eq!(video.freeze[0].kind, RoundKind::FreezeFrame);
+        assert_eq!(video.hot_seat[0].kind, RoundKind::ReadTheRoom);
+        let mut e = open_act3(&src, &seats);
+        assert!(!json!(e.public_snapshot()).to_string().contains(" — by "));
+        next(&mut e, &src, &seats);
+        assert_eq!(reveal_data(&e).note.as_deref(), Some("Nominated: BOB — by ANN"));
+        next(&mut e, &src, &seats);
+        assert_eq!(jeo(&e).clues_left, 16);
+        for cmd in [None, Some(jpick(3, 3))] {
+            if let Some(cmd) = cmd { gm(&mut e, cmd, &src, &seats).unwrap(); }
+            let frame = json!(e.public_snapshot()).to_string();
+            for key in ["Secret", "nominatorName", "subjectMemberId", "revealedAnswer"] { assert!(!frame.contains(key)); }
+        }
+        assert_eq!(jeo(&e).active.unwrap().value, 800);
+        gm(&mut e, JSKIP, &src, &seats).unwrap();
+        assert_eq!(jeo(&e).nominator_name.as_deref(), Some("Secret author"));
+        assert_eq!(jeo(&e).revealed_answer.as_deref(), Some("Secret answer"));
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::FinaleAwards }, &src, &seats).unwrap();
+        let finale = json!(e.public_snapshot());
+        assert_eq!(finale["superlatives"], json!([{"award":"Pie champ","nomineeName":"BOB","nominatorName":"ANN","nominatorMemberId":"ann"}]));
+        assert_eq!(finale["highlights"], json!([{"text":"Baked bread","authorName":"CY","authorMemberId":"cy"}]));
+        assert_eq!(finale["lore"], json!(["  Verbatim!  "]));
+    }
+
     #[test]
     fn timeline_dates_are_private_and_score_by_distance_once() {
         let mut src = rich_source();
@@ -6310,6 +6745,13 @@ mod tests {
             }
         }
         let deck = ShowDeck::build(&src, 1, 9);
+        assert!(deck.survey_mode());
+        assert_eq!(deck.freeze.len(), 8);
+        assert!(deck.freeze.iter().all(|r| r.kind == RoundKind::OpenWall));
+        assert!(!deck.hot_seat.iter().any(|r| r.kind == RoundKind::OpenWall));
+        src.media.push(media("clip", "ann", MediaKind::Video, "clip", AssignedAct::FreezeFrame, Some(2.0)));
+        let deck = ShowDeck::build(&src, 1, 9);
+        assert!(!deck.survey_mode());
         let count = |kind| deck.hot_seat.iter().filter(|r| r.kind == kind).count();
         assert_eq!((count(RoundKind::Wyr), count(RoundKind::FamilyFeud), count(RoundKind::OpenWall), deck.hot_seat.len()), (3, 7, 8, 19));
         let seats = [seat("ann")];
@@ -6911,7 +7353,7 @@ mod tests {
         src.media[4].status = SubmissionStatus::Rejected;
         let deck = ShowDeck::build(&src, 7, 99);
         let kinds: Vec<RoundKind> = deck.receipts.iter().map(|r| r.kind).collect();
-        assert_eq!(kinds, vec![RoundKind::WhoSubmitted, RoundKind::GuessCaption, RoundKind::WhoSubmitted]);
+        assert_eq!(kinds, vec![RoundKind::WhoSubmitted, RoundKind::GuessCaption, RoundKind::CaptionThis]);
         assert!(deck.receipts.iter().all(|r| r.choices.iter().enumerate().all(|(i, c)| c.id == format!("c{i}"))));
         assert_eq!(deck.freeze.len(), 1);
         assert_eq!(deck.freeze[0].media.as_ref().unwrap().media_id, "v1");
@@ -8999,6 +9441,13 @@ mod tests {
         }
     }
 
+    fn open_survey(src: &DeckSource, seats: &[SeatRef]) -> ShowEngine {
+        let mut e = ShowEngine::with_seed(7);
+        gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act2FreezeFrame }, src, seats).unwrap();
+        next(&mut e, src, seats);
+        e
+    }
+
     fn open_act3(src: &DeckSource, seats: &[SeatRef]) -> ShowEngine {
         let mut e = ShowEngine::with_seed(7);
         gm(&mut e, ShowGmCommand::ShowJumpAct { phase: ShowPhase::Act3HotSeat }, src, seats).unwrap();
@@ -9015,7 +9464,7 @@ mod tests {
         let kinds: Vec<RoundKind> = ShowDeck::build(&src, 1, 7).hot_seat.iter().map(|r| r.kind).collect();
         assert!(!kinds.contains(&RoundKind::Wyr), "{kinds:?}");
         let seats = [seat("ann"), seat("bob"), seat("cy")];
-        let mut e = open_act3(&src, &seats);
+        let mut e = open_survey(&src, &seats);
         let p = open_prompt(&e);
         assert_eq!((p.kind, p.survey_respondents), (RoundKind::SpotTheMinority, Some(1)));
         assert_eq!(p.body.as_deref(), Some("Someone in the family picked “Beach”! Who was it?"));
@@ -9149,7 +9598,7 @@ mod tests {
     fn a_departed_guests_accepted_answer_still_pays_at_the_reveal() {
         let src = wyr_source(&[("ann", 1), ("bob", 0), ("cy", 0), ("dee", 0)]);
         let (gus, cy) = (seat("guest-1"), seat("cy"));
-        let mut e = open_act3(&src, &[gus.clone(), cy.clone()]);
+        let mut e = open_survey(&src, &[gus.clone(), cy.clone()]);
         let p = open_prompt(&e);
         let ann = p.choices.iter().find(|c| c.member_id.as_deref() == Some("ann")).unwrap().id.clone();
         pick(&mut e, &gus, &ann);
@@ -9158,7 +9607,7 @@ mod tests {
         e.seat_left("guest-1", Some("gus-phone"));
         assert_eq!(e.forget_seat("guest-1"), Outcome::Changed);
         e.seats_changed(&ctx(std::slice::from_ref(&cy)));
-        assert_eq!(e.public_snapshot().view.step(), ShowStep::Vote, "Cy is still deciding");
+        assert_eq!(e.public_snapshot().view.step(), ShowStep::Frozen, "Cy is still deciding");
         // PR #173: a phone that arrives now plays this round ...
         let (fresh, cy_phone) = (seat("guest-3"), "cy-phone");
         e.seat_joined("guest-3", Some("fresh-phone"));
@@ -9186,7 +9635,7 @@ mod tests {
     fn der76_spot_the_minority_votes_who_and_reveals_the_split() {
         let src = wyr_source(&[("ann", 1), ("bob", 0), ("cy", 0), ("dee", 0)]);
         let seats = [seat("bob"), seat("cy"), seat("eve")];
-        let mut e = open_act3(&src, &seats);
+        let mut e = open_survey(&src, &seats);
         let p = open_prompt(&e);
         assert_eq!(p.kind, RoundKind::SpotTheMinority);
         assert_eq!(p.title, "Beach or snow?");
@@ -9216,7 +9665,7 @@ mod tests {
         assert_eq!(rd.note.as_deref(), Some("It was ANN!"));
         // Two in the minority: both are right answers.
         let src = wyr_source(&[("ann", 1), ("eve", 1), ("bob", 0), ("cy", 0), ("dee", 0)]);
-        let e = open_act3(&src, &[]);
+        let e = open_survey(&src, &[]);
         let p = open_prompt(&e);
         assert_eq!(p.body.as_deref(), Some("2 people secretly picked “Snow”! Who was it?"));
         assert_eq!(e.host_cues().correct_label.map(|l| l.split(" & ").count()), Some(2));
@@ -9227,7 +9676,7 @@ mod tests {
         // 3 vs 3: no minority of 1-2, a dead tie pays both sides.
         let src = wyr_source(&[("ann", 0), ("bob", 0), ("cy", 0), ("dee", 1), ("eve", 1), ("fay", 1)]);
         let seats = [seat("ann"), seat("bob")];
-        let mut e = open_act3(&src, &seats);
+        let mut e = open_survey(&src, &seats);
         let p = open_prompt(&e);
         assert_eq!(p.kind, RoundKind::ReadTheRoom);
         assert_eq!(p.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Beach", "Snow"]);
@@ -9241,10 +9690,10 @@ mod tests {
         let split = rd.survey_split.unwrap();
         assert_eq!((split[0].percent, split[1].percent, split[0].choice_id.as_deref()), (50, 50, Some("c0")));
         // 1 vs 1: two answers but no majority of 2+, so a bet, not a who-dunnit.
-        let e = open_act3(&wyr_source(&[("ann", 0), ("bob", 1)]), &[]);
+        let e = open_survey(&wyr_source(&[("ann", 0), ("bob", 1)]), &[]);
         assert_eq!(open_prompt(&e).kind, RoundKind::ReadTheRoom);
         // 4 vs 2 (3 is not a minority of 1-2... 2 is): Spot the Minority.
-        let e = open_act3(&wyr_source(&[("ann", 0), ("bob", 0), ("cy", 0), ("dee", 0), ("eve", 1), ("fay", 1)]), &[]);
+        let e = open_survey(&wyr_source(&[("ann", 0), ("bob", 0), ("cy", 0), ("dee", 0), ("eve", 1), ("fay", 1)]), &[]);
         assert_eq!(open_prompt(&e).kind, RoundKind::SpotTheMinority);
         // 1 vs 2: 67% / 33% always sum to 100.
         assert_eq!(split_percents(2, 1), (67, 33));
@@ -9257,7 +9706,7 @@ mod tests {
     fn der76_codex_gm_cues_carry_every_minority_choice() {
         let src = wyr_source(&[("ann", 1), ("eve", 1), ("bob", 0), ("cy", 0), ("dee", 0)]);
         let seats = [seat("bob"), seat("cy"), seat("fay")];
-        let mut e = open_act3(&src, &seats);
+        let mut e = open_survey(&src, &seats);
         let p = open_prompt(&e);
         assert_eq!(p.kind, RoundKind::SpotTheMinority);
         let id_of = |m: &str| p.choices.iter().find(|c| c.member_id.as_deref() == Some(m)).unwrap().id.clone();
@@ -9288,7 +9737,7 @@ mod tests {
         let rd = reveal_data(&e);
         assert!(rd.points.contains_key("bob") && rd.points.contains_key("cy") && !rd.points.contains_key("fay"));
         // A single-answer round keeps one id; a Read the Room bet carries none.
-        let e = open_act3(&wyr_source(&[("ann", 0), ("bob", 0), ("cy", 1), ("dee", 1)]), &[]);
+        let e = open_survey(&wyr_source(&[("ann", 0), ("bob", 0), ("cy", 1), ("dee", 1)]), &[]);
         assert!(e.host_cues().correct_choice_ids.is_empty());
         assert!(!serde_json::to_string(&e.host_cues()).unwrap().contains("correctChoiceIds"));
     }
@@ -9299,7 +9748,7 @@ mod tests {
     fn der76_codex_two_two_tie_is_read_the_room_and_pays_both_sides() {
         let src = wyr_source(&[("ann", 0), ("bob", 0), ("cy", 1), ("dee", 1)]);
         let seats = [seat("eve"), seat("fay")];
-        let mut e = open_act3(&src, &seats);
+        let mut e = open_survey(&src, &seats);
         let p = open_prompt(&e);
         assert_eq!(p.kind, RoundKind::ReadTheRoom, "a 2-2 tie is no minority");
         assert_eq!(p.choices.iter().map(|c| c.label.as_str()).collect::<Vec<_>>(), ["Beach", "Snow"]);
@@ -9321,7 +9770,7 @@ mod tests {
             (&[("ann", 0), ("bob", 0), ("cy", 1)][..], RoundKind::SpotTheMinority),
             (&[("ann", 0), ("bob", 0), ("cy", 0), ("dee", 1), ("eve", 1)][..], RoundKind::SpotTheMinority),
         ] {
-            assert_eq!(open_prompt(&open_act3(&wyr_source(picks), &[])).kind, kind, "{picks:?}");
+            assert_eq!(open_prompt(&open_survey(&wyr_source(picks), &[])).kind, kind, "{picks:?}");
         }
     }
 
@@ -10118,11 +10567,18 @@ something  ".into();
     #[test]
     fn unassigned_prompts_only_fill_empty_receipts() {
         let p = quote("p", "ann", PromptCategory::Quote, "Dinner", "Pie!");
-        let mut src = DeckSource { members: members(), prompts: vec![p.clone(); 15], ..Default::default() };
+        let mut src = DeckSource { members: members(), prompts: (0..15).map(|i| PromptSubmission {
+            id: format!("p{i}"), ..p.clone()
+        }).collect(), ..Default::default() };
         src.media.push(media("v", "ann", MediaKind::Video, "", AssignedAct::Unassigned, Some(2.0)));
         src.media.push(media("m", "ann", MediaKind::Photo, "", AssignedAct::Unassigned, None));
         assert_eq!(ShowDeck::build(&src, 1, 1).receipts.len(), 1);
         src.media[1].status = SubmissionStatus::Rejected;
+        // D-38 reserves each selected prompt for just one home. With a custom
+        // grid of unrelated clues, every unassigned prompt remains available.
+        src.jeopardy = Some(serde_json::from_value(json!({"categories": vec![json!({
+            "title":"Family", "clues":vec![json!({"clue":"A different question","answer":"Other"}); 3]
+        }); 3]})).unwrap());
         assert_eq!(ShowDeck::build(&src, 1, 1).receipts.len(), 15);
         src.prompts[0].assigned_act = AssignedAct::Receipts;
         assert_eq!(ShowDeck::build(&src, 1, 1).receipts.len(), 1);
@@ -10167,7 +10623,7 @@ something  ".into();
                 assert_eq!(rd.winner_seat_ids, ["bob", "cy"]);
                 assert_eq!(rd.text_answers.len(), 3);
                 assert!(rd.text_answers.iter().any(|t| t.text == "Wrong"));
-                let suffix = if act == AssignedAct::Receipts { " (submitted by ANN)" } else { "" };
+                let suffix = if act == AssignedAct::Receipts { " (submitted by ANN)" } else if category == PromptCategory::AwardNomination { " — by ANN" } else { "" };
                 assert_eq!(rd.note.unwrap(), format!("{prefix} Éva Moon{suffix}"));
             }
         }
@@ -10289,7 +10745,7 @@ something  ".into();
                 quote("p2", "bob", PromptCategory::Quote, "", "I am the captain now"),
                 quote("p3", "cy", PromptCategory::Quote, "On the boat", "Where are the snacks"),
                 quote("p4", "dee", PromptCategory::BragOrDisaster, "Worst moment", "DEE set the toaster on fire twice"),
-                quote("p5", "ann", PromptCategory::InsideJoke, "Inside joke", "The llama incident"),
+                quote("p5", "ann", PromptCategory::BragOrDisaster, "Disaster", "The llama incident"),
                 quote("p6", "cy", PromptCategory::AwardNomination, "Award", "Best nap of 2026"),
             ],
             ..Default::default()
@@ -10305,7 +10761,7 @@ something  ".into();
         let titles: Vec<&str> = board.iter().map(|c| c.title.as_str()).collect();
         assert_eq!(titles, ["Who Said It?", "2026 Receipts", "Family Grab Bag"]);
         for c in &board {
-            assert_eq!(c.clues.iter().map(|k| k.value).collect::<Vec<_>>(), JEOPARDY_VALUES, "{}", c.title);
+            assert_eq!(c.clues.iter().map(|k| k.value).collect::<Vec<_>>(), JEOPARDY_VALUES[..3], "{}", c.title);
         }
         let who: BTreeSet<_> = board[0].clues.iter().filter_map(|k| k.subject.as_deref()).collect();
         assert_eq!(who, BTreeSet::from(["ann", "bob", "cy"]), "a different member on each row");
@@ -10332,8 +10788,8 @@ something  ".into();
         let live: Vec<&SubmissionItem> = full.media.iter().collect();
         let board = jeopardy_play::build_board(&full, &members, &live, &BTreeSet::new(), 5);
         let titles: Vec<&str> = board.iter().map(|c| c.title.as_str()).collect();
-        assert_eq!(titles, ["Who Said It?", "Photo Receipts", "2026 Receipts", "Survey Secrets"]);
-        assert!(board[3].clues.iter().all(|k| k.subject.is_some()));
+        assert_eq!(titles, ["Who Said It?", "Photo Receipts", "2026 Receipts"]);
+        assert!(board.iter().flat_map(|c| &c.clues).all(|k| k.subject.is_some()));
         // The deck always ends Act 3 on it.
         assert_eq!(ShowDeck::build(&src, 1, 5).hot_seat.last().map(|r| r.kind), Some(RoundKind::PersonalJeopardy));
     }
@@ -10375,7 +10831,7 @@ something  ".into();
         assert!(s.round_timer.is_none() && s.live_picks.is_none(), "host-paced");
         let j = jeo(&e);
         assert_eq!((j.phase, j.clues_left, j.picking_team), (JeopardyPhase::Board, 9, FeudTeam::Gold));
-        assert_eq!(j.categories[0].clues.iter().map(|c| c.value).collect::<Vec<_>>(), JEOPARDY_VALUES);
+        assert_eq!(j.categories[0].clues.iter().map(|c| c.value).collect::<Vec<_>>(), JEOPARDY_VALUES[..3]);
         let host = e.host_cues().jeopardy_board.unwrap();
         assert_eq!(host.categories.len(), 3);
         let secret = |e: &ShowEngine| serde_json::to_string(&e.public_snapshot()).unwrap();
