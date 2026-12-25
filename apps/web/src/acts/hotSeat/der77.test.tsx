@@ -16,7 +16,6 @@ import {
   JEOPARDY_ACTIVE_QUOTE,
   JEOPARDY_FIT_CASES,
   JEOPARDY_PROMPT,
-  JEOPARDY_REPS,
   JEOPARDY_WORST_NOTE,
   feudView,
   feudVoteShow,
@@ -50,7 +49,6 @@ import {
   jeopardyPhoneStatus,
   jeopardyResultLine,
   jeopardySfx,
-  jeopardyTeamOf,
   memberIndex,
   repLabel,
   repsVersus,
@@ -88,10 +86,12 @@ function feudBuzzer(show: HotSeatShow, seatId: string) {
   return { tree, html: renderToStaticMarkup(tree), button: buttonOf(tree, "hotseat-buzzer"), sent };
 }
 
-function jeopardyPlay(view: JeopardyPublicState, seatId: string, subject: { roundId: string; category: number; row: number } | null = null) {
+function jeopardyPlay(view: JeopardyPublicState, seatId: string, subject: { roundId: string; category: number; row: number } | null = null, count = 10) {
   const sent: ShowRoomClientMessage[] = [];
   const show = jeopardyVoteShow(view) as HotSeatOpenShow;
-  const tree = JeopardyPlay({ show, jeopardy: view, subject, snapshot: makeSnapshot(show), seatId, simpleMode: false, acceptedRoundId: null, sendShow: (m) => void sent.push(m as ShowRoomClientMessage) });
+  const snapshot = makeSnapshot(show);
+  snapshot.players = snapshot.players.slice(0, count);
+  const tree = JeopardyPlay({ show, jeopardy: view, subject, snapshot, seatId, simpleMode: false, acceptedRoundId: null, sendShow: (m) => void sent.push(m as ShowRoomClientMessage) });
   return { tree, html: renderToStaticMarkup(tree), button: buttonOf(tree, "hotseat-jeopardy-buzzer"), sent };
 }
 
@@ -211,26 +211,27 @@ describe("DER-77 Face-Off reps on the phone", () => {
 describe("DER-77 Personal Jeopardy on the TV", () => {
   it("board: a grid of squares (value, solved), whose pick it is and the scores", () => {
     const view = jeopardyView({
-      categories: jeopardyView().categories.map((c, ci) => (ci === 0 ? { ...c, clues: c.clues.map((q, r) => (r === 0 ? { ...q, solved: true, winnerTeam: "coral" as const } : q)) } : c)),
+      categories: jeopardyView().categories.map((c, ci) => (ci === 0 ? { ...c, clues: c.clues.map((q, r) => (r === 0 ? { ...q, solved: true, winnerSeatId: "m-jess" } : q)) } : c)),
       cluesLeft: 11,
-      teamScores: { gold: 0, coral: 200 },
-      pickingTeam: "coral",
+      playerScores: { "m-jess": 200, "m-nana": -200 },
+      pickingSeatId: "m-jess",
+      cooldownSeatId: "m-jess",
     });
     const html = tv(jeopardyVoteShow(view));
     expect(html).toContain('data-jeopardy-phase="board"');
     expect(html).toContain('data-testid="hotseat-jeopardy-board"');
     expect(html.match(/data-testid="hotseat-jeopardy-square"/g)).toHaveLength(12);
-    expect(html).toMatch(/data-testid="hotseat-jeopardy-square" data-category="0" data-row="0" data-value="200" data-solved="true" data-winner="coral"/);
+    expect(html).toMatch(/data-testid="hotseat-jeopardy-square" data-category="0" data-row="0" data-value="200" data-solved="true" data-winner="m-jess"/);
     expect(html).toMatch(/data-category="3" data-row="2" data-value="600" data-solved="false"/);
-    expect(html).toContain("Team Coral&#x27;s pick!");
-    expect(html).toMatch(/data-testid="hotseat-jeopardy-scores" data-gold="0" data-coral="200"/);
-    expect(html).toContain("11 clues left");
+    expect(html).toContain("Jess — pick a square");
+    expect(html).toContain("$200");
+    expect(html).toContain('aria-label="Cooling off"');
     expect(html).not.toContain("hotseat-jeopardy-clue");
     expect(html).not.toContain('class="rr-hs-question"');
   });
 
   it("clue: the card shows category, value and its photo; reps and status; never the answer", () => {
-    const view = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_PHOTO, ...JEOPARDY_REPS, revealedAnswer: "secret" });
+    const view = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_PHOTO, revealedAnswer: "secret" });
     const html = tv(jeopardyVoteShow(view));
     expect(html).toMatch(/data-testid="hotseat-jeopardy-clue" data-has-photo="true"/);
     expect(html).toContain(`src="${JEOPARDY_ACTIVE_PHOTO.media!.url}?w=1600"`);
@@ -241,20 +242,20 @@ describe("DER-77 Personal Jeopardy on the TV", () => {
     expect(video).toContain('<video src="/api/room/media/v/file"');
     expect(html).toContain(">Photo Receipts<");
     expect(html).toMatch(/data-testid="hotseat-jeopardy-value">400</);
-    expect(html).toContain("📣 Nana vs Jess");
+    expect(html).toContain("Buzz in!");
     expect(html).toContain('data-testid="hotseat-jeopardy-status"');
     expect(html).not.toContain("hotseat-jeopardy-answer");
     expect(html).not.toContain("hotseat-jeopardy-board");
     const plain = tv(jeopardyVoteShow(jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_QUOTE })));
     expect(plain).toMatch(/data-testid="hotseat-jeopardy-clue" data-has-photo="false"/);
-    expect(plain).toContain("📣 Reps to the buzzers!");
+    expect(plain).toContain("Buzz in!");
   });
 
-  it("answering and rebound: who buzzed in for which team", () => {
-    const answering = jeopardyView({ phase: "answering", active: JEOPARDY_ACTIVE_QUOTE, ...JEOPARDY_REPS, buzzedSeatId: "m-nana", buzzedTeam: "gold" });
-    expect(tv(jeopardyVoteShow(answering))).toContain("🔔 Nana buzzed in for Team Gold!");
-    const rebound = { ...answering, phase: "rebound" as const, buzzedSeatId: "m-jess", buzzedTeam: "coral" as const, triedTeams: ["gold" as const] };
-    expect(jeopardyBanner(rebound, members)).toBe("↩️ Rebound! Jess answers for Team Coral");
+  it("answering and rebound: who buzzed and when the room can buzz again", () => {
+    const answering = jeopardyView({ phase: "answering", active: JEOPARDY_ACTIVE_QUOTE, buzzedSeatId: "m-nana" });
+    expect(tv(jeopardyVoteShow(answering))).toContain("Nana buzzed first!");
+    const rebound = { ...answering, phase: "clue" as const, buzzedSeatId: undefined, triedSeatIds: ["m-nana"] };
+    expect(jeopardyBanner(rebound, members)).toBe("Rebound! Buzz in!");
   });
 
   it("revealed: the answer and how the clue ended (only now)", () => {
@@ -262,26 +263,26 @@ describe("DER-77 Personal Jeopardy on the TV", () => {
       phase: "revealed",
       active: JEOPARDY_ACTIVE_QUOTE,
       revealedAnswer: "Pops",
-      lastResult: { winnerTeam: "gold", seatId: "m-nana", value: 200 },
-      teamScores: { gold: 200, coral: 0 },
+      lastResult: { winnerSeatId: "m-nana", value: 200 },
+      playerScores: { "m-nana": 200 },
     });
     const html = tv(jeopardyVoteShow(view));
     expect(html).toMatch(/data-testid="hotseat-jeopardy-answer"/);
     expect(html).toContain(">Pops<");
-    expect(html).toContain("✅ Nana got it! Team Gold +200");
+    expect(html).toContain("Nana +$200");
     expect(html).not.toContain("hotseat-jeopardy-reps");
-    expect(jeopardyResultLine({ ...view, lastResult: { value: 200 } }, members)).toBe("❌ Nobody got it!");
+    expect(jeopardyResultLine({ ...view, lastResult: { value: 200 } }, members)).toBe("Nobody got it");
   });
 
   it("done: the final board, totals and the winner note with the countdown", () => {
-    const view = jeopardyView({ phase: "done", cluesLeft: 0, teamScores: { gold: 1200, coral: 800 } });
-    const note = "Team Gold wins Personal Jeopardy, 1200 to 800!";
+    const view = jeopardyView({ phase: "done", cluesLeft: 0, playerScores: { "m-nana": 1200, "m-jess": 800 } });
+    const note = "Personal Jeopardy final scores";
     const html = tv({ ...jeopardyRevealShow(view, { note }), advanceTimer: { totalMs: 7000, remainingMs: 7000, paused: false } } as HotSeatShow);
     expect(html).toContain('data-testid="hotseat-jeopardy-board"');
-    expect(html).toMatch(/data-testid="hotseat-jeopardy-final">Team Gold wins Personal Jeopardy, 1200 to 800!</);
-    expect(html).toMatch(/rr-hs-jp-team is-gold is-winner" data-team="gold" data-score="1200"/);
-    expect(html).not.toMatch(/is-coral is-winner/);
-    expect(html).toContain(">Final<");
+    expect(html).toContain('data-testid="hotseat-jeopardy-final"');
+    expect(html).toContain('data-score="1200"');
+    expect(html).toContain("$1200");
+    expect(html).toContain("$800");
   });
 });
 
@@ -291,7 +292,7 @@ describe("DER-77 Personal Jeopardy on the phone", () => {
   it("names the picker on TV and gives only their phone playable squares", () => {
     const view = jeopardyView({ pickingSeatId: "m-derek" });
     view.categories[0].clues[0].solved = true;
-    expect(tv(jeopardyVoteShow(view))).toContain("Derek (Team Gold)");
+    expect(tv(jeopardyVoteShow(view))).toContain("Derek — pick a square");
     const mine = jeopardyPlay(view, "m-derek");
     expect(mine.html).toContain("Your pick!");
     expect(buttonOf(mine.tree, "jp-pick-0-0")?.props.disabled).toBe(true);
@@ -303,16 +304,16 @@ describe("DER-77 Personal Jeopardy on the phone", () => {
   });
 
   it("the open round mounts the Jeopardy card; board phase says who is picking", () => {
-    const html = play(jeopardyVoteShow(jeopardyView({ pickingTeam: "coral" })), "m-nana");
+    const html = play(jeopardyVoteShow(jeopardyView({ pickingSeatId: "m-jess" })), "m-nana");
     expect(html).toContain('data-testid="hotseat-jeopardy-play"');
-    expect(html).toContain("Team Coral is picking…");
+    expect(html).toContain("Jess is picking from the board");
     expect(html).toContain('data-testid="hotseat-jeopardy-score"');
     expect(html).not.toContain("hotseat-choices");
-    expect(jeopardyPhoneStatus(jeopardyView(), "m-nana", members)).toBe("Your team's pick! Shout a square to the host");
+    expect(jeopardyPhoneStatus(jeopardyView(), "m-nana", members)).toBe("Pick a square");
   });
 
   it("the rep's buzzer sends show-jeopardy-buzz", () => {
-    const view = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_QUOTE, ...JEOPARDY_REPS });
+    const view = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_QUOTE });
     const rep = jeopardyPlay(view, "m-jess");
     expect(rep.html).toContain("YOU&#x27;RE UP AT THE BUZZER!");
     expect(rep.html).toContain('data-testid="hotseat-jeopardy-clue-play"');
@@ -321,13 +322,14 @@ describe("DER-77 Personal Jeopardy on the phone", () => {
     expect(jeopardyBuzzMessage("r1", 7)).toEqual({ type: "show-jeopardy-buzz", roundId: "r1", clueSeq: 7 });
   });
 
-  it("everyone else watches the rep; the subject sits it out with no buzzer", () => {
-    const view = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_PHOTO, ...JEOPARDY_REPS });
-    const fan = jeopardyPlay(view, "m-tio");
-    expect(fan.button).toBeNull();
-    expect(fan.html).toContain('data-testid="hotseat-jeopardy-spectator"');
-    expect(fan.html).toContain("📣 Jess is up at the buzzer!");
-    // The subject is not a rep (the server locked them out): no buzzer, the private notice.
+  it("everyone can buzz except a locked subject, cooling winner or previous miss", () => {
+    const view = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_PHOTO });
+    expect(jeopardyPlay(view, "m-tio").button).not.toBeNull();
+    for (const block of [{ cooldownSeatId: "m-tio" }, { triedSeatIds: ["m-tio"] }]) {
+      const fan = jeopardyPlay({ ...view, ...block }, "m-tio");
+      expect(fan.button).toBeNull();
+      expect(fan.html).toContain(block.cooldownSeatId ? "Cooling off" : "Already tried");
+    }
     const notice = { roundId: JEOPARDY_PROMPT.roundId, category: 1, row: 1 };
     const subject = jeopardyPlay(view, "m-pops", notice);
     expect(subject.button).toBeNull();
@@ -336,10 +338,10 @@ describe("DER-77 Personal Jeopardy on the phone", () => {
     expect(subject.html).not.toContain("hotseat-jeopardy-spectator");
   });
 
-  it("PR #158: a subject the server made their team's rep (alone on their team, or solo) keeps the live buzzer", () => {
-    const view = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_PHOTO, ...JEOPARDY_REPS });
+  it("a subject keeps the live buzzer with only one other phone", () => {
+    const view = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_PHOTO });
     const notice = { roundId: JEOPARDY_PROMPT.roundId, category: 1, row: 1 };
-    const rep = jeopardyPlay(view, "m-nana", notice);
+    const rep = jeopardyPlay(view, "m-nana", notice, 2);
     expect(rep.html).not.toContain("hotseat-jeopardy-subject");
     expect(rep.html).not.toContain('data-subject="true"');
     expect(rep.html).toContain("YOU&#x27;RE UP AT THE BUZZER!");
@@ -360,7 +362,7 @@ describe("DER-77 Personal Jeopardy on the phone", () => {
     noteJeopardySubject("m-pops", { roundId: JEOPARDY_PROMPT.roundId, category: 1, row: 1 });
     expect(jeopardySubjectFor("m-pops")).toMatchObject({ category: 1, row: 1 });
     expect(jeopardySubjectFor("m-nana")).toBeNull();
-    const html = play(jeopardyVoteShow(jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_PHOTO, ...JEOPARDY_REPS })), "m-pops");
+    const html = play(jeopardyVoteShow(jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_PHOTO })), "m-pops");
     expect(html).toContain('data-subject="true"');
     expect(html).toContain('data-testid="hotseat-jeopardy-subject"');
     noteJeopardySubject(null, { roundId: "x", category: 0, row: 0 });
@@ -368,31 +370,30 @@ describe("DER-77 Personal Jeopardy on the phone", () => {
   });
 
   it("status lines while answering, the answer once revealed, the result at the end", () => {
-    const answering = jeopardyView({ phase: "answering", active: JEOPARDY_ACTIVE_QUOTE, ...JEOPARDY_REPS, buzzedSeatId: "m-nana", buzzedTeam: "gold" });
+    const answering = jeopardyView({ phase: "answering", active: JEOPARDY_ACTIVE_QUOTE, buzzedSeatId: "m-nana" });
     expect(jeopardyPlay(answering, "m-nana").html).toContain("You buzzed first! Say your answer out loud!");
-    expect(jeopardyPlay(answering, "m-ava").html).toContain("🔔 Nana buzzed in for Team Gold!");
-    const revealed = { ...answering, phase: "revealed" as const, revealedAnswer: "Pops", lastResult: { winnerTeam: "gold" as const, seatId: "m-nana", value: 200 } };
+    expect(jeopardyPlay(answering, "m-ava").html).toContain("Nana buzzed first!");
+    const revealed = { ...answering, phase: "revealed" as const, revealedAnswer: "Pops", lastResult: { winnerSeatId: "m-nana", value: 200 } };
     const after = jeopardyPlay(revealed, "m-ava").html;
     expect(after).toContain('data-testid="hotseat-jeopardy-answer-play"');
     expect(after).toContain("<b>Pops</b>");
-    expect(jeopardyPlay(answering, "m-ava").html).not.toContain("hotseat-jeopardy-answer-play");
-    expect(jeopardyTeamOf(answering, "m-ava")).toBe("coral");
-    const reveal = jeopardyRevealShow(jeopardyView({ phase: "done" }), { points: { "m-nana": 1200, "m-jess": 800 }, winnerSeatIds: ["m-nana", "m-pops", "m-derek"], note: "Team Gold wins Personal Jeopardy, 1200 to 800!" }) as HotSeatRevealShow;
-    expect(revealLine(reveal, "m-nana")).toBe("Your team won Jeopardy! +1,200 points!");
-    expect(revealLine(reveal, "m-jess")).toBe("Your team scored +800 points!");
-    expect(revealLine(reveal, "m-ava")).toBe("Team Gold wins Personal Jeopardy, 1200 to 800!");
+    expect(jeopardyPlay(answering, "m-ava").button).toBeNull();
+    const reveal = jeopardyRevealShow(jeopardyView({ phase: "done" }), { points: { "m-nana": 1200, "m-jess": -800 }, winnerSeatIds: ["m-nana"] }) as HotSeatRevealShow;
+    expect(revealLine(reveal, "m-nana")).toBe("You won Jeopardy! $1200");
+    expect(revealLine(reveal, "m-jess")).toBe("Your Jeopardy score -$800");
+    expect(revealLine(reveal, "m-ava")).toBe("Your Jeopardy score $0");
   });
 });
 
 describe("DER-77 Jeopardy TV sounds", () => {
-  const clue = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_QUOTE, ...JEOPARDY_REPS });
-  const answering = { ...clue, phase: "answering" as const, buzzedSeatId: "m-nana", buzzedTeam: "gold" as const };
+  const clue = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_QUOTE });
+  const answering = { ...clue, phase: "answering" as const, buzzedSeatId: "m-nana" };
 
   it("buzz on a buzz-in, flip on a right answer, strike on a wrong one", () => {
     expect(jeopardySfx(cueOf(clue), cueOf(answering))).toEqual(["feudBuzz"]);
-    const right = { ...answering, phase: "revealed" as const, lastResult: { winnerTeam: "gold" as const, seatId: "m-nana", value: 200 } };
+    const right = { ...answering, phase: "revealed" as const, lastResult: { winnerSeatId: "m-nana", value: 200 } };
     expect(jeopardySfx(cueOf(answering), cueOf(right))).toEqual(["feudFlip"]);
-    const wrong = { ...answering, phase: "rebound" as const, buzzedSeatId: "m-jess", buzzedTeam: "coral" as const, triedTeams: ["gold" as const] };
+    const wrong = { ...answering, phase: "clue" as const, buzzedSeatId: undefined, triedSeatIds: ["m-nana"] };
     expect(jeopardySfx(cueOf(answering), cueOf(wrong))).toEqual(["feudStrike"]);
   });
 
@@ -426,7 +427,7 @@ function caseText(c: (typeof JEOPARDY_FIT_CASES)[number]) {
   const named = Object.fromEntries(Object.entries(c.names).map(([id, name]) => [id, { name } as never]));
   return {
     banner: c.view.phase === "done" ? JEOPARDY_WORST_NOTE : jeopardyBanner(c.view, named),
-    reps: `📣 ${repsVersus(c.view, named) ?? "Reps to the buzzers!"}`,
+    reps: "Buzzers open",
     status: jeopardyBanner(c.view, named),
     result: jeopardyResultLine(c.view, named),
   };

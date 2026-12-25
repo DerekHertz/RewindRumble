@@ -77,20 +77,21 @@ test("jeopardy: an answer, a subject, or the GM's cursor anywhere on the board l
 
 test("jeopardy: the revealed answer leaks before the clue is over, and is allowed once it is", () => {
   for (const phase of ["clue", "answering", "rebound", "board"]) assert.deepEqual(jeopardyLeaks(publicBoard({ phase, revealedAnswer: "Hal" })), [`$.revealedAnswer while ${phase}`]);
-  assert.deepEqual(jeopardyLeaks(publicBoard({ phase: "revealed", revealedAnswer: "Hal" })), []);
+  assert.deepEqual(jeopardyLeaks(publicBoard({ phase: "clue", nominatorName: "Sam" })), ["$.nominatorName"]);
+  assert.deepEqual(jeopardyLeaks(publicBoard({ phase: "revealed", revealedAnswer: "Hal", nominatorName: "Sam" })), []);
 });
 
-test("jeopardy payout: each winning-team member gets the team total; a zero team pays nobody", () => {
-  const board = { teams: faceoff.teams, teamScores: { gold: 1200, coral: 0 } };
-  assert.deepEqual(jeopardyPayoutFails(board, { sam: 1200, hal: 1200 }), []);
-  assert.deepEqual(jeopardyPayoutFails({ teams: faceoff.teams, teamScores: { gold: 0, coral: 0 } }, {}), []);
+test("jeopardy payout preserves each signed score", () => {
+  const playerScores = { sam: 1200, hal: -200 };
+  assert.deepEqual(jeopardyPayoutFails({ playerScores }, { ...playerScores }), []);
+  assert.deepEqual(jeopardyPayoutFails({ playerScores: {} }, {}), []);
 });
 
-test("jeopardy payout: a missing member, a wrong amount, or a seat paid without a winning team fails", () => {
-  const board = { teams: faceoff.teams, teamScores: { gold: 1200, coral: 600 } };
-  assert.deepEqual(jeopardyPayoutFails(board, { sam: 1200, hal: 1200, rose: 600 }), ["zoe got 0, not 600"]);
-  assert.deepEqual(jeopardyPayoutFails(board, { sam: 1200, hal: 600, rose: 600, zoe: 600 }), ["hal got 600, not 1200"]);
-  assert.deepEqual(jeopardyPayoutFails({ teams: faceoff.teams, teamScores: { gold: 1200, coral: 0 } }, { sam: 1200, hal: 1200, rose: 200 }), ["rose got 200 without a winning team"]);
+test("jeopardy payout catches missing deductions, wrong amounts and extra seats", () => {
+  const board = { playerScores: { sam: 1200, hal: -200 } };
+  assert.deepEqual(jeopardyPayoutFails(board, { sam: 1200 }), ["hal got 0, not -200"]);
+  assert.deepEqual(jeopardyPayoutFails(board, { sam: 1200, hal: 200 }), ["hal got 200, not -200"]);
+  assert.deepEqual(jeopardyPayoutFails(board, { ...board.playerScores, rose: 200 }), ["rose got 200 without playing"]);
 });
 
 test("jeopardy fit: checked at 1280×720, 1920×1080 and 4K; the reveal sizes stay at two", () => {

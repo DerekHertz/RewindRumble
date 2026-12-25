@@ -252,9 +252,11 @@ export function followRowHit(track: HitTrack, spot: BingoSpotlight): HitTrack {
 }
 
 /** DER-124: the recorded charge, a real explosion (the CC0 Red Library's "Huge Explosion", `boom` kind). */
+export const ROW_BOOM_VOLUME = 0.35;
+export const ROW_AIRHORN_VOLUME = 0.55;
 export const ROW_BOOM_TAKE = "boom-redlib-r09-53";
 /** An empty row's thud: the same recording, quieter and pitched down (slower, so deeper and duller). */
-export const DUD_THUD = { volume: 0.35, detune: -700 } as const;
+export const DUD_THUD = { volume: 0.2, detune: -700 } as const;
 
 /** One recorded clip the TV plays for a hit, with its engine options. */
 export interface RowHitSound {
@@ -270,6 +272,6 @@ export interface RowHitSound {
 export function rowHitSfx(hit: RowHit | null): RowHitSound[] {
   if (!hit) return [];
   if (hit.kind === "dud") return [{ name: "boom", opts: { take: ROW_BOOM_TAKE, ...DUD_THUD } }];
-  const boom: RowHitSound = { name: "boom", opts: { take: ROW_BOOM_TAKE } };
-  return hit.line ? [boom, { name: "airhorn" }] : [boom];
+  const boom: RowHitSound = { name: "boom", opts: { take: ROW_BOOM_TAKE, volume: ROW_BOOM_VOLUME } };
+  return hit.line ? [boom, { name: "airhorn", opts: { volume: ROW_AIRHORN_VOLUME } }] : [boom];
 }

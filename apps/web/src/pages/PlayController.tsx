@@ -51,6 +51,7 @@ import { RoundTimerPill } from "../acts/roundTimer";
 import { hasHowToPlay, PhoneHowToPlay } from "../acts/shared/howToPlay";
 import { noteJeopardySubject } from "../acts/hotSeat/jeopardySubject";
 import { dayOfYearToLabel } from "../acts/receipts/timelineDate";
+import { noteMemeHand } from "../acts/receipts/photos";
 import { noteSentenceMine } from "../acts/hotSeat/sentenceMine";
 import { noteJoinedLate, noteSittingOut, useJoinedLate } from "../acts/hotSeat/sittingOut";
 import { buzzRefusalNotice, sentenceRefusalNotice } from "../acts/hotSeat/model";
@@ -426,6 +427,9 @@ function PlayController() {
           // DER-77: only this phone is told the open clue is about its seat.
           noteJeopardySubject(seatRef.current?.memberId, msg);
           return;
+        case "show-meme-hand":
+          noteMemeHand(seatRef.current?.memberId, msg);
+          break;
         case "show-sentence-mine":
           // DER-79: only this phone hears which Finish the Sentence ending is its own ("Your entry").
           noteSentenceMine(seatRef.current?.memberId, msg);

@@ -7,7 +7,6 @@ import { ArcadeButton } from "@rewind-rumble/design-system";
 import {
   JEOPARDY_ACTIVE_PHOTO,
   JEOPARDY_ACTIVE_QUOTE,
-  JEOPARDY_REPS,
   feudView,
   feudVoteShow,
   jeopardyHostBoard,
@@ -67,14 +66,15 @@ describe("DER-77 GM pacing around Personal Jeopardy", () => {
 describe("DER-77 GM Jeopardy host panel", () => {
   it("board: a square per clue (category / row, solved ones off) that opens it; End Jeopardy", () => {
     const view = jeopardyView({
-      categories: jeopardyView().categories.map((c, ci) => (ci === 2 ? { ...c, clues: c.clues.map((q, r) => (r === 1 ? { ...q, solved: true, winnerTeam: "gold" as const } : q)) } : c)),
+      pickingSeatId: "m-derek",
+      categories: jeopardyView().categories.map((c, ci) => (ci === 2 ? { ...c, clues: c.clues.map((q, r) => (r === 1 ? { ...q, solved: true, winnerSeatId: "m-nana" } : q)) } : c)),
     });
     const p = panel(view);
     expect(p.html).toContain('data-testid="gm-jeopardy-panel" data-phase="board"');
     expect(p.html.match(/data-testid="gm-jeopardy-square"/g)).toHaveLength(12);
     expect(p.html).toMatch(/data-testid="gm-jeopardy-square" data-category="2" data-row="1" data-value="400" disabled=""/);
     expect(p.html).not.toMatch(/data-category="0" data-row="0" data-value="200" disabled=""/);
-    expect(p.html).toContain("Team Gold&#x27;s pick");
+    expect(p.html).toContain("Derek is picking");
     expect(p.html).toContain("Photo Receipts");
     findAll(p.tree, "gm-jeopardy-square")[5]!.onClick(TAP);
     expect(p.sent).toEqual([{ type: "show-jeopardy-pick", category: 1, row: 2, expectVersion: 7 }]);
@@ -84,29 +84,25 @@ describe("DER-77 GM Jeopardy host panel", () => {
   });
 
   it("clue: the clue, the secret answer, who it's about, rep swaps and Reveal & Skip", () => {
-    const view = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_PHOTO, ...JEOPARDY_REPS });
+    const view = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_PHOTO });
     const p = panel(view);
     expect(p.html).toContain(JEOPARDY_ACTIVE_PHOTO.clue.replace(/'/g, "&#x27;"));
     expect(p.html).toMatch(/data-testid="gm-jeopardy-answer"[\s\S]*Pops: “Caught the biggest bass at the lake”/);
     expect(p.html).toContain('data-testid="gm-jeopardy-subject"');
     expect(p.html).toContain("About Pops");
-    expect(p.html).toContain("Nana</b>");
-    expect(p.html).toContain("Jess</b>");
+    expect(p.html).not.toContain("gm-jeopardy-swap-gold");
+    expect(p.html).not.toContain("gm-jeopardy-swap-coral");
     expect(p.html).not.toContain("gm-jeopardy-square");
-    p.tap("gm-jeopardy-swap-gold");
-    p.tap("gm-jeopardy-swap-coral");
     p.tap("gm-jeopardy-skip");
     expect(p.sent).toEqual([
-      { type: "show-feud-swap-rep", team: "gold", expectVersion: 7 },
-      { type: "show-feud-swap-rep", team: "coral", expectVersion: 7 },
       { type: "show-jeopardy-skip", expectVersion: 7 },
     ]);
     expect(btn(p.html, "gm-jeopardy-skip")).toContain("⏭️ Reveal &amp; Skip");
-    expect(jeopardyHostLine(view, nameOf)).toBe("Read the clue out loud. The two reps race to buzz.");
+    expect(jeopardyHostLine(view, nameOf)).toBe("Read the clue out loud. Buzzers are open.");
   });
 
   it("answering: Correct (+value) / Wrong; no swaps once someone buzzed", () => {
-    const view = jeopardyView({ phase: "answering", active: JEOPARDY_ACTIVE_QUOTE, ...JEOPARDY_REPS, buzzedSeatId: "m-nana", buzzedTeam: "gold" });
+    const view = jeopardyView({ phase: "answering", active: JEOPARDY_ACTIVE_QUOTE, buzzedSeatId: "m-nana" });
     const p = panel(view);
     expect(btn(p.html, "gm-jeopardy-correct")).toContain("✅ Correct (+200)");
     expect(btn(p.html, "gm-jeopardy-wrong")).toContain("❌ Wrong");
@@ -117,20 +113,18 @@ describe("DER-77 GM Jeopardy host panel", () => {
       { type: "show-jeopardy-judge", correct: true, expectVersion: 7 },
       { type: "show-jeopardy-judge", correct: false, expectVersion: 7 },
     ]);
-    expect(jeopardyHostLine(view, nameOf)).toBe("Nana buzzed for Team Gold. Right or wrong?");
+    expect(jeopardyHostLine(view, nameOf)).toBe("Nana buzzed. Right or wrong?");
   });
 
-  it("rebound: Rebound Correct / No One Got It", () => {
-    const view = jeopardyView({ phase: "rebound", active: JEOPARDY_ACTIVE_QUOTE, ...JEOPARDY_REPS, buzzedSeatId: "m-jess", buzzedTeam: "coral", triedTeams: ["gold"] });
-    const p = panel(view);
-    expect(btn(p.html, "gm-jeopardy-correct")).toContain("✅ Rebound Correct");
-    expect(btn(p.html, "gm-jeopardy-wrong")).toContain("❌ No One Got It");
-    expect(testIds(view)).toEqual(["gm-jeopardy-correct", "gm-jeopardy-wrong"]);
-    expect(jeopardyHostLine(view, nameOf)).toMatch(/^Rebound! Jess answers for Team Coral/);
+  it("rebound reopens the clue before another judgment", () => {
+    const view = jeopardyView({ phase: "clue", active: JEOPARDY_ACTIVE_QUOTE, triedSeatIds: ["m-nana"] });
+    expect(panel(view).html).toContain("1 missed");
+    expect(testIds(view)).toEqual(["gm-jeopardy-skip"]);
+    expect(jeopardyHostLine(view, nameOf)).toContain("Rebound!");
   });
 
   it("revealed: Back to Board or Finish Act 4", () => {
-    const view = jeopardyView({ phase: "revealed", active: JEOPARDY_ACTIVE_QUOTE, revealedAnswer: "Pops", lastResult: { winnerTeam: "coral", seatId: "m-jess", value: 200 }, cluesLeft: 11 });
+    const view = jeopardyView({ phase: "revealed", active: JEOPARDY_ACTIVE_QUOTE, revealedAnswer: "Pops", lastResult: { winnerSeatId: "m-jess", value: 200 }, cluesLeft: 11 });
     const p = panel(view);
     expect(btn(p.html, "gm-jeopardy-back")).toContain("Back to Board");
     expect(btn(p.html, "gm-jeopardy-finish")).toContain("🏁 Finish Act 4");
@@ -140,7 +134,7 @@ describe("DER-77 GM Jeopardy host panel", () => {
       { type: "show-jeopardy-back", expectVersion: 7 },
       { type: "show-next", expectVersion: 7 },
     ]);
-    expect(jeopardyHostLine(view, nameOf)).toBe("Team Coral +200. Back to the board, or finish the act.");
+    expect(jeopardyHostLine(view, nameOf)).toBe("Jess +$200. Back to the board, or finish the act.");
     expect(jeopardyHostButtons(asShow(jeopardyVoteShow({ ...view, cluesLeft: 0 })), { ...view, cluesLeft: 0 })[0]!.label).toMatch(/^Back to Board/);
   });
 
