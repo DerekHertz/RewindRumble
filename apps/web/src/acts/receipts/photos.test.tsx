@@ -18,11 +18,25 @@ it("shows four uncropped photos on a dark mat at TV and phone resolutions", () =
   const phone = renderToStaticMarkup(<PhotoPad prompt={prompt} seatId="a" sendShow={() => true} />);
   expect(tv.match(/<img[^>]*file\?w=1600/g)).toHaveLength(4);
   expect(phone.match(/<img[^>]*file\?w=480/g)).toHaveLength(4);
+  expect(phone).toContain('class="rr-photo-grid" role="group" aria-label="Your answer"');
+  for (const markup of [tv, phone]) expect(markup).not.toContain("rr-photo-caption");
   const css = readFileSync(new URL("../acts.css", import.meta.url), "utf8");
   const lobby = readFileSync(new URL("../../pages/TvLobby.css", import.meta.url), "utf8");
   for (const rule of [css.match(/\.rr-receipts-exhibit img \{[^}]*}/), css.match(/\.rr-photo-grid img \{[^}]*}/), lobby.match(/\.rr-scrapbook img \{[^}]*}/)]) {
     expect(rule?.[0]).toContain("object-fit: contain");
     expect(rule?.[0]).toContain("background: #1b162a");
+  }
+});
+
+it("shows available captions alongside the TV and phone labels", () => {
+  const card = { ...prompt, choices: prompt.choices.map((choice, i) => ({
+    ...choice, media: { ...photos[i], caption: i === 0 ? "Snow day" : "" },
+  })) };
+  const tv = renderToStaticMarkup(<Gallery prompt={card} reveal={null} />);
+  const phone = renderToStaticMarkup(<PhotoPad prompt={card} seatId="a" sendShow={() => true} />);
+  for (const markup of [tv, phone]) {
+    expect(markup.match(/rr-photo-caption/g)).toHaveLength(1);
+    expect(markup).toContain('<span class="rr-photo-caption">“Snow day”</span>');
   }
 });
 

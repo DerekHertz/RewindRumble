@@ -34,6 +34,17 @@ describe("Receipts TV stage", () => {
     for (const { text } of textAnswers) expect(html).toContain(text);
   });
 
+  it("keeps the chosen photo caption and points on the phone at award reveals", () => {
+    for (const kind of ["photo_award", "photo_of_the_year"] as const) {
+      const media = { kind: "photo" as const, mediaId: "snow", url: "/snow", caption: "Snow day" };
+      const card = prompt({ kind, choices: [{ id: "c0", label: "A", media }] });
+      const result = reveal({ points: { sam: 600 }, seatPicks: { sam: { kind: "choice", choiceId: "c0" } } });
+      const shown = asAct1({ ...act1Reveal(result), prompt: card });
+      expect(receiptsModule.revealLine?.(shown, "sam")).toBe("+600 points! “Snow day”");
+      expect(receiptsModule.revealLine?.(shown, "other")).toBeNull();
+    }
+  });
+
   it("shows the month track before revealing the real date and each pin", () => {
     const photo = prompt({ kind: "photo_date", choices: [], title: "When in 2026 did this happen?" });
     const open = asAct1(act1Prompt([], photo));

@@ -646,6 +646,8 @@ pub struct ShowMedia {
     pub kind: MediaKind,
     pub url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freeze_at_sec: Option<f64>,
 }
 
@@ -1550,6 +1552,7 @@ pub struct DeckSource {
     /// `(id, name)` of every roster member.
     pub members: Vec<(String, String)>,
     pub media: Vec<SubmissionItem>,
+    pub media_hashes: BTreeMap<String, String>,
     pub prompts: Vec<PromptSubmission>,
     pub survey_questions: Vec<SurveyQuestion>,
     pub survey_answers: Vec<SurveyAnswer>,
@@ -1828,7 +1831,11 @@ pub struct ShowDeck {
     credits: CreditPool,
     run: u64,
     members: Vec<(String, String)>,
+    /// Include duplicate file aliases so a mid-show reassignment cannot expose them in Scrapbook.
+    act1_photo_ids: BTreeSet<String>,
     photos: Vec<ShowChoice>,
+    award_photos: Vec<ShowChoice>,
+    meme_photos: Vec<ShowChoice>,
     receipts: Vec<ChoiceRound>,
     freeze: Vec<ChoiceRound>,
     hot_seat: Vec<ChoiceRound>,
@@ -2512,6 +2519,7 @@ impl ShowDeck {
             media_id: m.id.clone(),
             kind: m.kind,
             url: m.media_url.clone(),
+            caption: None,
             freeze_at_sec: if freeze { m.freeze_at_sec.filter(|s| s.is_finite() && *s >= 0.0) } else { None },
         };
 
@@ -2520,47 +2528,57 @@ impl ShowDeck {
         let act1_photo_ids = receipt_photo_ids(&act1);
         let board = jeopardy_play::build_board(src, &members, &live_media, &act1_photo_ids, nonce);
         let reserved: BTreeSet<String> = board.iter().flat_map(|c| &c.clues).filter_map(|c| c.prompt_id.clone()).collect();
-        let images: Vec<_> = act1.iter().filter_map(|item| match item {
-            Receipt::Media(m) if m.kind == MediaKind::Photo => Some(*m),
-            _ => None,
+        // Keep the first slot for identical files, preferring a captioned copy.
+        // Missing files have no digest and must not collapse into one another.
+        let mut images: Vec<&SubmissionItem> = Vec::new();
+        let mut slots = BTreeMap::new();
+        for item in &act1 {
+            let Receipt::Media(m) = item else { continue };
+            if m.kind != MediaKind::Photo { continue; }
+            if let Some(hash) = src.media_hashes.get(&m.id) {
+                let slot = *slots.entry(hash).or_insert(images.len());
+                if let Some(first) = images.get_mut(slot) {
+                    if first.caption.trim().is_empty() && !m.caption.trim().is_empty() { *first = m; }
+                    continue;
+                }
+            }
+            images.push(m);
+        }
+        let photos: Vec<_> = images.iter().map(|m| {
+            let text = clean_text(&m.caption, MAX_TEXT_ANSWER_CHARS);
+            let media = ShowMedia { caption: (!text.is_empty()).then_some(text), ..media_of(m, false) };
+            ShowChoice { media: Some(media), member_id: Some(m.member_id.clone()), id: String::new(), label: String::new() }
         }).collect();
-        let photos: Vec<_> = images.iter().map(|m| ShowChoice {
-            media: Some(media_of(m, false)), member_id: Some(m.member_id.clone()), id: String::new(), label: String::new(),
-        }).collect();
+        let award_count = photos.len().saturating_sub(2).clamp(1, 4);
+        let mut award_photos = shuffled(photos.clone(), mix(nonce, "act1-photos"));
+        let meme_photos = award_photos.split_off(photos.len().min(award_count * 4));
         let mut receipts = Vec::new();
         let photo_round = |index, kind, title: &str, choices, key| ChoiceRound {
             id: rid("a1", index), kind, title: title.into(), choices, key, media: None, prompt_id: None,
             body: None, allow_text: false, note: None, quote: None, sit_out: vec![], respondents: None,
         };
-        // The full photo pool stays available for hands, awards and the final.
-        // Each pair of photos unlocks a meme prompt. Awards start with two photos.
-        let zoom_slots = 0..4;
-        for (_, m) in zoom_slots.zip(&images) {
-            let index = receipts.len();
-            let choices = member_choices(&m.member_id, &m.member_name, mix(nonce, &rid("a1", index)));
-            let Some(correct) = choice_id_where(&choices, |c| c.member_id.as_ref() == Some(&m.member_id)) else { continue };
-            receipts.push(ChoiceRound {
-                media: Some(media_of(m, false)), note: Some(format!("Submitted by {}", m.member_name)),
-                ..photo_round(index, RoundKind::ZoomRoulette, "Who submitted this photo?", choices, AnswerKey::Correct(correct))
-            });
-        }
-        let prompts = ["When someone says “one more family photo”", "Me pretending I know what’s going on", "When the family group chat goes quiet"];
-        for (title, _) in prompts.into_iter().zip(photos.chunks(2)) {
-            let seed = mix(nonce, &rid("a1", receipts.len()));
-            receipts.push(photo_round(receipts.len(), RoundKind::PhotoMeme, title, vec![], AnswerKey::Meme { seed }));
-        }
         if photos.len() >= 2 {
             let awards = ["Best Album Cover of 2026", "Most Chaotic Energy", "Needs the Most Explanation", "Purest Wholesome Vibe"];
-            let pool = shuffled(photos.clone(), mix(nonce, "awards"));
-            for (i, title) in (0..photos.len().saturating_sub(2).max(1)).zip(awards) {
-                let start = i * 4 % pool.len();
-                let choices = photo_choices(pool[start..].iter().chain(&pool[..start]));
+            for (i, title) in awards.into_iter().take(award_count).enumerate() {
+                let start = i * 4 % award_photos.len();
+                let choices = photo_choices(award_photos[start..].iter().chain(&award_photos[..start]));
                 receipts.push(photo_round(receipts.len(), RoundKind::PhotoAward, title, choices, AnswerKey::Majority));
             }
-            receipts.push(photo_round(receipts.len(), RoundKind::PhotoOfTheYear, "2026 Photo of the Year", photo_choices(pool.iter()), AnswerKey::Majority));
+            let prompts = ["When someone says “one more family photo”", "Me pretending I know what’s going on",
+                "When the family group chat goes quiet", "POV: you’re about to make a questionable decision"];
+            for title in prompts.into_iter().take(photos.len() / 2) {
+                let seed = mix(nonce, &rid("a1", receipts.len()));
+                receipts.push(photo_round(receipts.len(), RoundKind::PhotoMeme, title, vec![], AnswerKey::Meme { seed }));
+            }
+            receipts.push(photo_round(receipts.len(), RoundKind::PhotoOfTheYear, "2026 Photo of the Year", photo_choices(award_photos.iter()), AnswerKey::Majority));
         }
-        // Without photos, preserve the curated prompt and video fallback.
-        for item in act1.into_iter().filter(|_| photos.is_empty()) {
+        // A lone photo plays WhoSubmitted. With none, retain the prompt/video plan.
+        let fallback = match images.as_slice() {
+            [] => act1,
+            [only] => vec![Receipt::Media(only)],
+            _ => vec![],
+        };
+        for item in fallback {
             let id = rid("a1", receipts.len());
             let seed = mix(nonce, &id);
             let m = match item {
@@ -3034,7 +3052,10 @@ impl ShowDeck {
             run,
             members: members.clone(),
             credits: credits(src),
+            act1_photo_ids,
             photos,
+            award_photos,
+            meme_photos,
             receipts,
             freeze,
             hot_seat,
@@ -3971,8 +3992,11 @@ struct Run {
     scores: BTreeMap<String, i64>,
     /// Round ids already scored this run (points are granted once).
     scored: BTreeSet<String>,
-    /// Revealed prompt rounds and opened Jeopardy clues, across skips and revisits.
     award_winners: BTreeMap<usize, ShowChoice>,
+    meme_seat_seen: BTreeMap<String, BTreeSet<String>>,
+    meme_ballot_used: BTreeSet<String>,
+    meme_winner_used: BTreeSet<String>,
+    /// Revealed prompt rounds and opened Jeopardy clues, across skips and revisits.
     played_prompts: BTreeSet<String>,
     /// How many times each deck round has been opened (for visit round ids).
     visits: BTreeMap<String, u32>,
@@ -4384,6 +4408,9 @@ impl Run {
             scores: BTreeMap::new(),
             scored: BTreeSet::new(),
             award_winners: BTreeMap::new(),
+            meme_seat_seen: BTreeMap::new(),
+            meme_ballot_used: BTreeSet::new(),
+            meme_winner_used: BTreeSet::new(),
             played_prompts: BTreeSet::new(),
             visits: BTreeMap::new(),
             names: BTreeMap::new(),
@@ -4566,7 +4593,8 @@ impl Run {
             match kind {
                 RoundKind::PhotoMeme => rs.sentence = Some(Box::default()),
                 RoundKind::PhotoOfTheYear => {
-                    self.deck.receipts[index].choices = photo_choices(self.award_winners.values().chain(self.deck.photos.iter()));
+                    self.deck.receipts[index].choices = photo_choices(self.award_winners.values()
+                        .chain(&self.deck.award_photos).chain(&self.deck.photos));
                 }
                 RoundKind::FamilyFeud => rs.feud = Some(feud.unwrap_or_default()),
                 RoundKind::PersonalJeopardy => rs.jeopardy = Some(jeopardy.unwrap_or_default()),
@@ -4583,6 +4611,7 @@ impl Run {
                 self.deal_new_seats(ctx.seats);
             }
             self.stage = Stage::Quiz(act, QuizStage::Round(rs));
+            if kind == RoundKind::PhotoMeme { self.ensure_meme_hands(ctx.seats); }
             // DER-77: the Face-Off reps for this board.
             self.refresh_picker(ctx.seats);
             self.refresh_reps(ctx.seats);
@@ -5247,7 +5276,7 @@ impl ShowEngine {
         let mut ids = HashSet::new();
         let Some(run) = &self.run else { return ids };
         let deck = &run.deck;
-        ids.extend(deck.photos.iter().filter_map(|c| c.media.as_ref().map(|m| m.media_id.clone())));
+        ids.extend(deck.act1_photo_ids.iter().cloned());
         for round in deck.receipts.iter().chain(&deck.freeze).chain(&deck.hot_seat) {
             if let Some(media) = &round.media {
                 ids.insert(media.media_id.clone());
@@ -5407,7 +5436,10 @@ impl ShowEngine {
             };
             // DER-79: the last seat still writing (or voting) left: everyone's in.
             let settled = match self.run.as_mut() {
-                Some(r) if r.sentence_open() => r.sentence_settle(ctx),
+                Some(r) if r.sentence_open() => {
+                    let moved = r.sentence_settle(ctx);
+                    r.ensure_meme_hands(ctx.seats) || moved
+                }
                 _ => false,
             };
             if dealt || settled {
@@ -6360,7 +6392,7 @@ mod tests {
 
     #[test]
     fn act1_scoring_and_spoiler_safety() {
-        let src = rich_source();
+        let src = photo_source(1);
         let (a, b) = (seat("ann"), seat("bob"));
         let mut e = ShowEngine::default();
         gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[a.clone(), b.clone()]).unwrap();
@@ -6507,10 +6539,83 @@ mod tests {
         src
     }
 
+    fn photo_source(n: usize) -> DeckSource {
+        let mut src = rich_source();
+        src.media = (0..n).map(|i| media(&format!("p{i}"), "ann", MediaKind::Photo,
+            &format!("  real caption {i}  "), AssignedAct::Receipts, None)).collect();
+        src
+    }
+
     #[test]
-    fn d39_deck_scales_and_winners_advance_even_after_skips() {
+    fn d40_awards_then_memes_then_four_winners() {
+        let src = photo_source(37);
+        let seats = [seat("bob")];
+        let mut e = ShowEngine::with_seed(7);
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &seats).unwrap();
+        let deck = &e.run.as_ref().unwrap().deck;
+        use RoundKind::{PhotoAward, PhotoMeme, PhotoOfTheYear};
+        assert_eq!(deck.receipts.iter().map(|r| r.kind).collect::<Vec<_>>(),
+            [PhotoAward, PhotoAward, PhotoAward, PhotoAward, PhotoMeme, PhotoMeme, PhotoMeme, PhotoMeme, PhotoOfTheYear]);
+        let ids = |pool: &[ShowChoice]| pool.iter().map(|c| c.media.as_ref().unwrap().media_id.clone()).collect::<BTreeSet<_>>();
+        let awards = ids(&deck.award_photos);
+        let memes = ids(&deck.meme_photos);
+        assert_eq!((awards.len(), memes.len()), (16, 21));
+        assert!(awards.is_disjoint(&memes));
+        assert_eq!(awards.union(&memes).cloned().collect::<HashSet<_>>(), e.active_deck_media_ids());
+        let mut displayed = BTreeSet::new();
+        let mut winners = BTreeSet::new();
+        for at in 0..4 {
+            jump_round(&mut e, &src, &seats, at);
+            assert_eq!(e.public_snapshot().round_timer.unwrap().total_ms, 45_000);
+            let p = open_prompt(&e);
+            assert_eq!(p.choices.len(), 4);
+            for choice in &p.choices {
+                let m = choice.media.as_ref().unwrap();
+                assert!(displayed.insert(m.media_id.clone()));
+                assert_eq!(m.caption, Some(format!("real caption {}", &m.media_id[1..])));
+                assert!(choice.member_id.is_none());
+            }
+            let c = &p.choices[at];
+            assert!(winners.insert(c.media.as_ref().unwrap().media_id.clone()));
+            e.submit_answer(&seats[0], &p.round_id, AnswerInput { choice_id: Some(c.id.clone()), ..Default::default() }).unwrap();
+            next(&mut e, &src, &seats);
+            assert_eq!(open_prompt(&e).choices, p.choices);
+        }
+        assert_eq!(displayed, awards);
+        jump_round(&mut e, &src, &seats, 8);
+        assert_eq!(e.public_snapshot().round_timer.unwrap().total_ms, 45_000);
+        let finalists = open_prompt(&e).choices;
+        assert_eq!(ids(&finalists), winners);
+        assert!(finalists.iter().all(|c| c.media.as_ref().unwrap().caption.is_some()));
+        next(&mut e, &src, &seats);
+        assert_eq!(open_prompt(&e).choices, finalists);
+    }
+
+    #[test]
+    fn d40_duplicate_files_prefer_first_caption_and_keep_unknown_files() {
+        let mut src = photo_source(5);
+        src.media[0].caption = "   ".into();
+        src.media[4].caption.clear();
+        for m in &src.media[..3] { src.media_hashes.insert(m.id.clone(), "ab".repeat(32)); }
+        let deck = ShowDeck::build(&src, 1, 7);
+        let photos: Vec<_> = deck.photos.iter().map(|c| c.media.as_ref().unwrap()).collect();
+        assert_eq!(photos.iter().map(|m| m.media_id.as_str()).collect::<Vec<_>>(), ["p1", "p3", "p4"]);
+        assert_eq!(photos[0].caption.as_deref(), Some("real caption 1"));
+        assert_eq!(photos[2].caption, None);
+        src.media.truncate(3);
+        let single = ShowDeck::build(&src, 1, 7);
+        assert_eq!(single.receipts.len(), 1);
+        assert_eq!(single.receipts[0].kind, RoundKind::WhoSubmitted);
+        assert_eq!(single.receipts[0].media.as_ref().unwrap().media_id, "p1");
+        let mut e = ShowEngine::with_seed(7);
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[]).unwrap();
+        assert_eq!(e.active_deck_media_ids(), src.media.iter().map(|m| m.id.clone()).collect());
+    }
+
+    #[test]
+    fn d40_deck_scales_and_winners_advance_even_after_skips() {
         let mut src = caption_photos();
-        for n in 0..=12 {
+        for n in 0usize..=20 {
             src.media = (0..n).map(|i| media(&format!("p{i}"), "ann", MediaKind::Photo, "secret", AssignedAct::Receipts, None)).collect();
             let deck = ShowDeck::build(&src, 1, 7);
             assert!(!deck.receipts.is_empty());
@@ -6522,12 +6627,21 @@ mod tests {
                         let ids: BTreeSet<_> = r.choices.iter().map(|c| &c.media.as_ref().unwrap().media_id).collect();
                         assert_eq!(ids.len(), n.min(4));
                     }
-                    RoundKind::ZoomRoulette => assert_eq!(r.choices.len(), 4),
+                    RoundKind::WhoSubmitted => assert_eq!(n, 1),
                     RoundKind::PhotoMeme | RoundKind::CrowdPick => {}
                     _ => panic!("unexpected kind {:?}", r.kind),
                 }
             }
-            if n >= 6 { assert_eq!(deck.receipts.len(), 12); }
+            if n == 0 { assert!(deck.receipts.iter().all(|r| r.kind == RoundKind::CrowdPick)); }
+            if n == 1 { assert_eq!((deck.receipts.len(), deck.receipts[0].kind), (1, RoundKind::WhoSubmitted)); }
+            if n >= 2 {
+                let awards = (n - 2).clamp(1, 4);
+                let memes = (n / 2).min(4);
+                assert_eq!(deck.receipts.len(), awards + memes + 1);
+                assert!(deck.receipts[..awards].iter().all(|r| r.kind == RoundKind::PhotoAward));
+                assert!(deck.receipts[awards..awards + memes].iter().all(|r| r.kind == RoundKind::PhotoMeme));
+                assert_eq!(deck.receipts.last().unwrap().kind, RoundKind::PhotoOfTheYear);
+            }
         }
         let seats = [seat("bob")];
         let mut e = ShowEngine::default();
@@ -6551,6 +6665,79 @@ mod tests {
     }
 
     #[test]
+    fn d40_frozen_meme_hands_spread_and_avoid_repeats_across_rounds() {
+        let seats = [seat("ann"), seat("bob"), seat("cy"), seat("dee")];
+        for n in [32, 37] {
+            let src = photo_source(n);
+            let mut e = ShowEngine::with_seed(7);
+            gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &seats).unwrap();
+            let pool: BTreeSet<_> = e.run.as_ref().unwrap().deck.meme_photos.iter()
+                .map(|c| c.media.as_ref().unwrap().media_id.clone()).collect();
+            let mut seen = BTreeSet::new();
+            for at in 4..8 {
+                jump_round(&mut e, &src, &seats[..3], at);
+                assert!(e.public_snapshot().round_timer.is_none());
+                let mut frozen = e.current_round_mut().unwrap().sentence.as_ref().unwrap().hands.clone();
+                assert_eq!(frozen.len(), 3);
+                assert_eq!(e.seats_changed(&ctx(&seats)), Outcome::Changed);
+                let joined = &e.current_round_mut().unwrap().sentence.as_ref().unwrap().hands;
+                frozen.insert("dee".into(), joined["dee"].clone());
+                assert_eq!(&frozen, joined);
+                e.seats_changed(&ctx(&seats[1..]));
+                e.seats_changed(&ctx(&seats));
+                let rid = round_id(&e);
+                let mut used = BTreeSet::new();
+                for s in &seats {
+                    let (id, cards) = e.meme_hand(&s.id).unwrap();
+                    assert_eq!(id, rid);
+                    assert_eq!(cards, frozen[&s.id]);
+                    assert_eq!(cards.len(), 4);
+                    for m in &cards {
+                        assert!(pool.contains(&m.media_id));
+                        assert!(seen.insert((s.id.clone(), m.media_id.clone())));
+                        used.insert(m.media_id.clone());
+                    }
+                    e.meme_pick(s, &rid, &cards[0].media_id, &ctx(&seats)).unwrap();
+                }
+                if at == 4 { assert_eq!(used.len(), 16); }
+                next(&mut e, &src, &seats);
+                let ballot = &e.run.as_ref().unwrap().meme_ballot_used;
+                assert!(frozen.values().all(|cards| ballot.contains(&cards[0].media_id)));
+                let ann = e.sentence_mine(&seats).into_iter().find(|row| row.0 == "ann").unwrap().2;
+                e.meme_vote(&seats[1], &rid, &ann, &ctx(&seats)).unwrap();
+                next(&mut e, &src, &seats);
+                assert!(e.run.as_ref().unwrap().meme_winner_used.contains(&frozen["ann"][0].media_id));
+            }
+            assert_eq!(seen.len(), 64);
+        }
+    }
+
+    #[test]
+    fn d40_meme_deal_prefers_unused_then_uncrowned_then_winners_before_repeats() {
+        let src = photo_source(22);
+        let mut e = ShowEngine::with_seed(9);
+        gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[]).unwrap();
+        let run = e.run.as_mut().unwrap();
+        let ids: Vec<_> = run.deck.meme_photos.iter().map(|c| c.media.as_ref().unwrap().media_id.clone()).collect();
+        run.meme_ballot_used.extend(ids[1..4].iter().cloned());
+        run.meme_winner_used.insert(ids[3].clone());
+        run.meme_seat_seen.insert("ann".into(), ids[4..].iter().cloned().collect());
+        jump_round(&mut e, &src, &[], 4);
+        let fallback = e.meme_hand("ann").unwrap();
+        assert_eq!(e.meme_hand("ann").unwrap(), fallback);
+        e.seats_changed(&ctx(&[seat("ann")]));
+        let deal = e.meme_hand("ann").unwrap();
+        assert_eq!(deal, fallback);
+        assert_eq!(deal.1[0].media_id, ids[0]);
+        assert_eq!(deal.1[3].media_id, ids[3]);
+        assert!(deal.1[1..3].iter().all(|m| ids[1..3].contains(&m.media_id)));
+        jump_round(&mut e, &src, &[seat("ann")], 4);
+        let replay = e.meme_hand("ann").unwrap().1;
+        assert_eq!(replay.iter().map(|m| &m.media_id).collect::<BTreeSet<_>>().len(), 4);
+        assert!(replay.iter().all(|m| ids.contains(&m.media_id)));
+    }
+
+    #[test]
     fn d39_meme_private_hands_anonymous_vote_and_solo_auto_reveal() {
         let src = caption_photos();
         let players = [seat("ann"), seat("bob")];
@@ -6562,6 +6749,7 @@ mod tests {
             let id = round_id(&e);
             for s in seats {
                 let (_, hand) = e.meme_hand(&s.id).unwrap();
+                assert!(hand.iter().all(|m| m.caption.is_some()));
                 assert_eq!(hand.iter().map(|m| &m.media_id).collect::<BTreeSet<_>>().len(), 4);
                 assert!(e.sentence_submit(s, &id, "fake", &ctx(seats)).is_err());
                 assert!(e.meme_pick(s, &id, "foreign", &ctx(seats)).is_err());
@@ -6574,6 +6762,7 @@ mod tests {
                 let vote = &frame["photoMeme"];
                 assert_eq!(vote["stage"], "voting");
                 for entry in vote["entries"].as_array().unwrap() {
+                    assert!(entry["media"].get("caption").is_none());
                     assert!(entry.get("seatId").is_none() && entry.get("name").is_none());
                 }
                 let own = &e.sentence_mine(seats)[0].2;
@@ -6584,13 +6773,17 @@ mod tests {
             }
             let frame = json!(e.public_snapshot());
             assert_eq!(frame["photoMeme"]["stage"], "revealed");
+            assert!(frame["photoMeme"]["entries"].as_array().unwrap().iter().all(|e| e["media"]["caption"].is_string()));
             assert_eq!(frame["photoMeme"]["entries"].as_array().unwrap().len(), seats.len());
             assert!(frame["photoMeme"]["entries"][0]["seatId"].is_string());
         }
     }
 
     fn legacy_caption(e: &mut ShowEngine, kind: RoundKind, truth: &str) {
-        let r = &mut e.run.as_mut().unwrap().deck.receipts[3];
+        let deck = &mut e.run.as_mut().unwrap().deck;
+        let r = &mut deck.receipts[3];
+        r.media = deck.photos[3].media.clone();
+        r.media.as_mut().unwrap().caption = None;
         r.kind = kind;
         r.choices.clear();
         r.allow_text = true;
@@ -6700,9 +6893,9 @@ mod tests {
             m
         }).collect();
         let deck = ShowDeck::build(&src, 1, 7);
-        assert_eq!(deck.receipts.len(), 12);
+        assert_eq!(deck.receipts.len(), 9);
         assert!(!deck.lineup().to_string().contains("real caption"));
-        for (kind, count) in [(RoundKind::ZoomRoulette, 4), (RoundKind::PhotoMeme, 3), (RoundKind::PhotoAward, 4), (RoundKind::PhotoOfTheYear, 1)] {
+        for (kind, count) in [(RoundKind::ZoomRoulette, 0), (RoundKind::PhotoMeme, 4), (RoundKind::PhotoAward, 4), (RoundKind::PhotoOfTheYear, 1)] {
             assert_eq!(deck.receipts.iter().filter(|r| r.kind == kind).count(), count);
         }
         for kind in [RoundKind::CaptionThis, RoundKind::FakeCaption] {
@@ -7474,7 +7667,7 @@ mod tests {
         src.media[4].status = SubmissionStatus::Rejected;
         let deck = ShowDeck::build(&src, 7, 99);
         let kinds: Vec<RoundKind> = deck.receipts.iter().map(|r| r.kind).collect();
-        assert_eq!(kinds, vec![RoundKind::ZoomRoulette, RoundKind::ZoomRoulette, RoundKind::ZoomRoulette, RoundKind::PhotoMeme, RoundKind::PhotoMeme, RoundKind::PhotoAward, RoundKind::PhotoOfTheYear]);
+        assert_eq!(kinds, vec![RoundKind::PhotoAward, RoundKind::PhotoMeme, RoundKind::PhotoOfTheYear]);
         assert!(deck.receipts.iter().all(|r| r.choices.iter().enumerate().all(|(i, c)| c.id == format!("c{i}"))));
         assert_eq!(deck.freeze.len(), 1);
         assert_eq!(deck.freeze[0].media.as_ref().unwrap().media_id, "v1");
@@ -7487,6 +7680,7 @@ mod tests {
     #[test]
     fn round_ids_never_predict_the_answer() {
         let mut src = rich_source();
+        src.media.remove(1); // A single photo has a correct submitter choice.
         src.chat_stats = Some(serde_json::from_value(json!({
             "sourceFormat": "whatsapp", "parsedAt": "x", "yearFilter": 2026, "totalMessages": 100, "totalWords": 500,
             "totalMediaMentions": 3, "busiestDay": null, "topEmojis": [], "participants": [],
@@ -7525,7 +7719,7 @@ mod tests {
 
     #[test]
     fn fastest_correct_goes_by_the_latest_edit() {
-        let src = rich_source();
+        let src = photo_source(1);
         let (a, b) = (seat("ann"), seat("bob"));
         let mut e = ShowEngine::with_seed(1);
         gm(&mut e, ShowGmCommand::ShowStart { expect_version: None }, &src, &[]).unwrap();
@@ -10725,7 +10919,7 @@ something  ".into();
         }).collect(), ..Default::default() };
         src.media.push(media("v", "ann", MediaKind::Video, "", AssignedAct::Unassigned, Some(2.0)));
         src.media.push(media("m", "ann", MediaKind::Photo, "", AssignedAct::Unassigned, None));
-        assert_eq!(ShowDeck::build(&src, 1, 1).receipts.len(), 2);
+        assert_eq!(ShowDeck::build(&src, 1, 1).receipts.len(), 1);
         src.media[1].status = SubmissionStatus::Rejected;
         // D-38 reserves each selected prompt for just one home. With a custom
         // grid of unrelated clues, every unassigned prompt remains available.
@@ -10815,7 +11009,7 @@ something  ".into();
             src.media.push(media(id, "bob", MediaKind::Photo, "", act, None));
         }
         let deck = ShowDeck::build(&src, 1, 9);
-        assert_eq!(deck.receipts.len(), 12);
+        assert_eq!(deck.receipts.len(), 9);
         let ids: Vec<_> = deck.photos.iter().filter_map(|r| r.media.as_ref().map(|m| m.media_id.as_str())).collect();
         assert_eq!(ids, ["first", "a0", "b", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "a8", "a9", "a10"]);
         let mut fallback = src.clone();
@@ -11122,7 +11316,7 @@ something  ".into();
             src.media.push(media(&format!("video{i}"), "bob", MediaKind::Video, "", AssignedAct::FreezeFrame, Some(1.0)));
         }
         let deck = ShowDeck::build(&src, 1, 9);
-        assert_eq!((deck.receipts.len(), deck.freeze.len()), (12, 13));
+        assert_eq!((deck.receipts.len(), deck.freeze.len()), (9, 13));
         let seats = [seat("ann"), seat("bob"), seat("cy")];
         let mut e = to_jeopardy(&src, &seats);
         guest_leaves(&mut e, "ann", &seats[1..]);

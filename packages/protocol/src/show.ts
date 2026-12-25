@@ -450,6 +450,8 @@ export interface JeopardyHostBoard {
 export interface ShowMedia {
   mediaId: string;
   kind: MediaKind;
+  /** Omitted on anonymous meme ballots. */
+  caption?: string;
   /** GM-listener URL (`/api/gm/media/:id/file`); carries no member id. */
   url: string;
   /** Freeze Frame: pause point in seconds. */
