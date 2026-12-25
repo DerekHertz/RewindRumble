@@ -713,8 +713,9 @@ async fn seed_demo(
     demo_boards.include_builtins = true;
 
     let mut store = state.store.lock().await;
+    let jeopardy = store.dir().join(crate::jeopardy_board::FILE);
     let has_data = !store.members.is_empty() || !store.media.is_empty() || !store.prompts.is_empty();
-    if has_data && !force {
+    if !force && (has_data || jeopardy.try_exists()?) {
         return Err(ApiError::conflict(
             "workspace_not_empty",
             "The workspace already has family data; pass ?force=true to replace it with the demo family",
@@ -723,6 +724,11 @@ async fn seed_demo(
     // Bingo first: the reseeded bingo.json is durable before any in-memory state
     // changes, and the old proof photos are unlinked only after that write.
     crate::bingo::replace_all(&mut store, bingo_cards)?;
+    match std::fs::remove_file(jeopardy) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
     match demo_feud {
         Some(bank) => {
             store.feud = bank;
@@ -841,7 +847,22 @@ async fn lineup(State(state): State<AppState>) -> Json<serde_json::Value> {
 }
 
 async fn jeopardy_board(State(state): State<AppState>) -> Json<crate::jeopardy_board::Board> {
-    Json(crate::lobby::deck_source(&state).await.jeopardy.unwrap_or_default())
+    use crate::model::SubmissionStatus::Approved;
+    let store = state.store.lock().await;
+    let Some(mut board) = crate::lobby::saved_jeopardy(&store) else { return Json(Default::default()) };
+    // Repair only the editor copy. Runtime and PUT still require a fully valid board.
+    for clue in board.categories.iter_mut().flat_map(|c| &mut c.clues) {
+        clue.subject_member_id = clue.subject_member_id.take().filter(|id| store.members.iter().any(|m| &m.id == id));
+        clue.media_id = clue.media_id.take().filter(|id| store.media.iter().any(|m| &m.id == id && m.status == Approved));
+        clue.prompt_id = clue.prompt_id.take().filter(|id| store.prompts.iter().any(|p| &p.id == id && p.status == Approved));
+    }
+    Json(validate_jeopardy(&store, board).unwrap_or_default())
+}
+
+fn validate_jeopardy(store: &Store, board: crate::jeopardy_board::Board) -> Result<crate::jeopardy_board::Board, &'static str> {
+    let members: Vec<_> = store.members.iter().map(|m| (m.id.clone(), m.name.clone())).collect();
+    let media: Vec<_> = store.media.iter().map(|m| m.to_api(UrlScope::Room)).collect();
+    board.validate(&members, &media, &store.prompts)
 }
 
 async fn save_jeopardy_board(
@@ -849,9 +870,7 @@ async fn save_jeopardy_board(
     ApiJson(board): ApiJson<crate::jeopardy_board::Board>,
 ) -> ApiResult<Json<crate::jeopardy_board::Board>> {
     let store = state.store.lock().await;
-    let members: Vec<_> = store.members.iter().map(|m| (m.id.clone(), m.name.clone())).collect();
-    let media: Vec<_> = store.media.iter().map(|m| m.to_api(UrlScope::Room)).collect();
-    let board = board.validate(&members, &media, &store.prompts)
+    let board = validate_jeopardy(&store, board)
         .map_err(|reason| ApiError::bad_request("invalid_board", reason))?;
     let bytes = serde_json::to_vec_pretty(&board).map_err(ApiError::internal)?;
     crate::store::atomic_write(&state.config.data_dir.join(crate::jeopardy_board::FILE), &bytes)?;

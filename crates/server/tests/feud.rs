@@ -990,6 +990,46 @@ async fn import_keeps_every_playable_survey() {
     assert_eq!(v["capped"], json!([]), "{v}");
 }
 
+const GRID: &str = "/api/gm/jeopardy-board";
+
+fn family_grid() -> Value {
+    json!({"categories": vec![json!({"title":"Family", "clues":
+        vec![json!({"clue":"Family story", "answer":"Our family answer"}); 4]}); 4]})
+}
+
+#[tokio::test]
+async fn d38_force_demo_removes_private_custom_board() {
+    let h = harness();
+    seed_demo(&h).await;
+    assert_eq!(send(&h.gm, json_req(Method::PUT, GRID, &family_grid())).await.0, StatusCode::OK);
+    assert_eq!(send(&h.gm, json_req(Method::POST, "/api/gm/seed-demo", &json!({}))).await.0, StatusCode::CONFLICT);
+    assert!(lobby::deck_source(&h.state).await.jeopardy.is_some());
+    assert_eq!(send(&h.gm, json_req(Method::POST, "/api/gm/seed-demo?force=true", &json!({}))).await.0, StatusCode::OK);
+    assert!(lobby::deck_source(&h.state).await.jeopardy.is_none());
+    assert_eq!(send(&h.gm, get(GRID)).await.1, json!({"categories":[]}));
+}
+
+#[tokio::test]
+async fn d38_editor_keeps_clues_when_a_link_is_rejected() {
+    use rewind_rumble_server::model::{AssignedAct, PromptCategory, PromptSubmission, SubmissionStatus};
+    let h = harness();
+    h.state.store.lock().await.prompts.push(PromptSubmission {
+        id: "link".into(), member_id: "m".into(), member_name: "M".into(),
+        category: PromptCategory::Quote, prompt_text: "Quote".into(), answer_text: "A quote".into(),
+        about_member_id: None, about_name: None, status: SubmissionStatus::Approved,
+        assigned_act: AssignedAct::Unassigned, created_at: "x".into(),
+    });
+    let mut linked = family_grid();
+    linked["categories"][2]["clues"][3]["promptId"] = json!("link");
+    assert_eq!(send(&h.gm, json_req(Method::PUT, GRID, &linked)).await.0, StatusCode::OK);
+    assert_eq!(send(&h.gm, get(GRID)).await.1, linked);
+    h.state.store.lock().await.prompts[0].status = SubmissionStatus::Rejected;
+    assert!(lobby::deck_source(&h.state).await.jeopardy.is_none());
+    assert_eq!(send(&h.gm, get(GRID)).await.1, family_grid());
+    assert_eq!(send(&h.gm, json_req(Method::PUT, GRID, &linked)).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(send(&h.gm, json_req(Method::PUT, GRID, &family_grid())).await.0, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn d38_guarded_board_validation_lineup_and_room_lore() {
     let h = harness();

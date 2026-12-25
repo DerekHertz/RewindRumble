@@ -447,18 +447,16 @@ pub(super) fn build_board(src: &super::DeckSource, members: &[(String, String)],
     if let Some(custom) = &src.jeopardy {
         return custom.categories.iter().map(|cat| {
             let clues = cat.clues.iter().map(|c| {
-                let mut names = vec![c.answer.clone()];
+                let normalize = |text: &str, limit| clean_text(text, limit).split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut names = vec![normalize(&c.answer, ANSWER_CHARS)];
                 if let Some(subject) = &c.subject_member_id { names.extend(words(subject)); }
-                names.extend(c.nominator_name.iter().cloned());
+                names.extend(c.nominator_name.iter().map(|name| normalize(name, 80)));
                 let media = live_media.iter().find(|m| Some(&m.id) == c.media_id.as_ref()).map(|m| ShowMedia {
                     media_id: m.id.clone(), kind: m.kind, url: m.media_url.clone(), freeze_at_sec: None,
                 });
-                let mut d = draft(redact(&c.clue, &names), c.answer.clone(), media, c.subject_member_id.clone());
+                let mut d = draft(redact(&normalize(&c.clue, CLUE_CHARS), &names), c.answer.clone(), media, c.subject_member_id.clone());
                 d.nominator = c.nominator_name.clone();
-                d.prompt_id = c.prompt_id.clone().or_else(|| src.prompts.iter().find(|p| {
-                    let text = p.answer_text.trim();
-                    !text.is_empty() && (c.clue.contains(text) || c.answer == text)
-                }).map(|p| p.id.clone()));
+                d.prompt_id = c.prompt_id.clone();
                 d
             }).collect();
             category(&cat.title, clues)
@@ -785,6 +783,7 @@ impl Run {
         let members = |t: FeudTeam| roster[usize::from(t == FeudTeam::Coral)].clone();
         let mut finish = false;
         let mut pick = false;
+        let mut opened_prompt = None;
         let mut missed: Option<(FeudTeam, bool)> = None;
         {
             let (p, cats) = self.jeopardy_mut()?;
@@ -794,13 +793,14 @@ impl Run {
                         return Err(ShowError::InvalidInput("Finish the open clue first"));
                     }
                     let at = (*category, *row);
-                    clue_at(&cats, at).ok_or(ShowError::InvalidInput("No such square"))?;
+                    let clue = clue_at(&cats, at).ok_or(ShowError::InvalidInput("No such square"))?;
                     if p.solved.contains_key(&at) {
                         return Err(ShowError::InvalidInput("That square is already done"));
                     }
                     if let Some(id) = p.picker.take() {
                         *p.pick_counts.entry(id).or_default() += 1;
                     }
+                    opened_prompt = clue.prompt_id.clone();
                     p.active = Some(at);
                     p.clue_seq += 1;
                     p.phase = JeopardyPhase::Clue;
@@ -864,6 +864,7 @@ impl Run {
         }
         self.refresh_picker(ctx.seats);
         if pick {
+            self.played_prompts.extend(opened_prompt);
             self.refresh_reps(ctx.seats);
         }
         if let Some((team, first)) = missed {

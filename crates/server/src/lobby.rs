@@ -1123,12 +1123,17 @@ pub async fn host_cues(state: &AppState) -> HostCues {
     state.lobby.state.lock().await.show.host_cues()
 }
 
+pub(crate) fn saved_jeopardy(store: &crate::store::Store) -> Option<crate::jeopardy_board::Board> {
+    let bytes = std::fs::read(store.dir().join(crate::jeopardy_board::FILE)).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// Copies what the show deck needs from the store (the store lock is released
 /// before the lobby lock is taken), plus the optional `bingo.json`.
 pub async fn deck_source(state: &AppState) -> DeckSource {
     let mut src = {
         let store = state.store.lock().await;
-        DeckSource {
+        let mut src = DeckSource {
             members: store.members.iter().map(|m| (m.id.clone(), display_name(m))).collect(),
             // Jeopardy blanks the display name above plus this alternate name.
             nicknames: store.members.iter().filter(|m| m.nickname.is_some()).map(|m| (m.id.clone(), m.name.clone())).collect(),
@@ -1147,12 +1152,10 @@ pub async fn deck_source(state: &AppState) -> DeckSource {
                 .filter(|b| b.source != crate::feud_boards::FeudBoardSource::Builtin).collect(),
             sentence_starters: store.sentence_starters.show_starters(store.settings.spice).into_iter()
                 .filter(|s| s.source != crate::sentence_starters::StarterSource::Builtin).collect(),
-        }
+        };
+        src.jeopardy = saved_jeopardy(&store).and_then(|board| board.validate(&src.members, &src.media, &src.prompts).ok());
+        src
     };
-    if let Ok(bytes) = tokio::fs::read(state.config.data_dir.join(crate::jeopardy_board::FILE)).await {
-        src.jeopardy = serde_json::from_slice::<crate::jeopardy_board::Board>(&bytes).ok()
-            .and_then(|board| board.validate(&src.members, &src.media, &src.prompts).ok());
-    }
     if let Ok(bytes) = tokio::fs::read(state.config.data_dir.join(show::BINGO_FILE)).await {
         src.bingo = show::parse_bingo(&bytes);
     }

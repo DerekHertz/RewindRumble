@@ -499,6 +499,9 @@ impl ShowEngine {
         if text.is_empty() || text.chars().count() > max_chars {
             return Err(ShowError::InvalidAnswer("Write a non-empty answer within the character limit"));
         }
+        if p.truth.as_ref().is_some_and(|truth| super::caption_key(truth) == super::caption_key(&text)) {
+            return Err(ShowError::InvalidAnswer("Write a different fake caption instead"));
+        }
         let first = match p.entries.insert(seat.id.clone(), text.clone()) {
             Some(old) if old == text => return Ok(Outcome::Unchanged),
             old => old.is_none(),
