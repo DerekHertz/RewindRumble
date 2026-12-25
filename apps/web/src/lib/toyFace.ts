@@ -144,14 +144,16 @@ export async function downscaleImage(file: File, maxSide = 1280): Promise<Blob> 
   }
 }
 
-let webglSupport: boolean | null = null;
+let webglSupported = false;
 export function hasWebGL(): boolean {
-  if (webglSupport !== null) return webglSupport;
+  if (webglSupported) return true;
   try {
     const c = document.createElement("canvas");
-    webglSupport = !!(c.getContext("webgl2") || c.getContext("webgl"));
+    const gl = c.getContext("webgl2") || c.getContext("webgl");
+    gl?.getExtension("WEBGL_lose_context")?.loseContext();
+    if (gl) webglSupported = true;
+    return webglSupported;
   } catch {
-    webglSupport = false;
+    return false;
   }
-  return webglSupport;
 }

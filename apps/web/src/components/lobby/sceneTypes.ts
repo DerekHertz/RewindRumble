@@ -29,6 +29,8 @@ export interface LobbySceneProps {
   onMorph: (state: QrMorphState) => void;
   /** Physics + first frame are up. */
   onReady: () => void;
+  onContextLost?: () => void;
+  onContextRestored?: () => void;
   /** Scene-originated sounds (boing, whoosh, honk…); the page applies TV mute. */
   onSfx: (name: ArcadeSfxName, detune?: number) => void;
   /** D-22: which stage set is up and what it shows (`stageCueFor(show)`). */

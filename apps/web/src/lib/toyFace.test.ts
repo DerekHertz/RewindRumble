@@ -1,5 +1,27 @@
-import { describe, expect, it } from "vitest";
-import { clampCrop, computeCropRect } from "./toyFace";
+import { describe, expect, it, vi } from "vitest";
+import { clampCrop, computeCropRect, hasWebGL } from "./toyFace";
+
+it("retries unavailable and throwing WebGL probes, releases the context and caches only success", () => {
+  const loseContext = vi.fn();
+  const getExtension = vi.fn().mockReturnValue({ loseContext });
+  const getContext = vi.fn()
+    .mockReturnValueOnce(null).mockReturnValueOnce(null)
+    .mockImplementationOnce(() => { throw new Error("GPU unavailable"); })
+    .mockReturnValue({ getExtension });
+  const createElement = vi.fn(() => ({ getContext }));
+  vi.stubGlobal("document", { createElement });
+  try {
+    expect(hasWebGL()).toBe(false);
+    expect(hasWebGL()).toBe(false);
+    expect(hasWebGL()).toBe(true);
+    expect(getExtension).toHaveBeenCalledWith("WEBGL_lose_context");
+    expect(loseContext).toHaveBeenCalledOnce();
+    expect(hasWebGL()).toBe(true);
+    expect(createElement).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("selfie crop math", () => {
   it("returns a centered square at zoom 1", () => {
