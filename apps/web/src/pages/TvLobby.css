@@ -1,3 +1,8 @@
+.rr-tv-fallback.is-act {
+  background: radial-gradient(ellipse at center, transparent 30%, rgba(27, 22, 42, 0.32));
+  pointer-events: none;
+}
+
 /* D-25 TV sound bar: the unlock hint, the show-music mute/volume and the CC BY 4.0 credit. Top-centre in the
    lobby; during the acts it takes the bottom-left corner the sound pill always used (scoreboard sits above). */
 .rr-tv-soundbar {

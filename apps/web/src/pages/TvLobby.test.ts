@@ -4,11 +4,124 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ShowStateSnapshot } from "@rewind-rumble/protocol";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { TomatoGlass, allCredits, DOCK_COLUMNS, MusicCredits, playTvSfx, TvMuteGate, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, SPLAT_MS, SplatGag, splatsFor, type ScreenSplat, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
+import { SceneRecovery, tvFallbackMode, TomatoGlass, allCredits, DOCK_COLUMNS, MusicCredits, playTvSfx, TvMuteGate, dockSeats, DOCK_MAX_CHIPS, expectedPlayers, livePickCount, MAX_SPLATS, shortCredit, SPLAT_MS, SplatGag, splatsFor, type ScreenSplat, tvChrome, tvCreditMood, tvMusicMood } from "./TvLobby";
+import { listenForWebGLContext } from "../components/lobby/LobbyScene";
 import { deckScaleFor } from "../kit3d/Island";
 import { cardGeometry, FLAT_FILL, FRAME_DECOR_PIVOT, moonFrameDecorGeometry, SLAB } from "../kit3d/QrSlab";
 import { frameDecorScale } from "../kit3d/qrCity";
 import { YEET_WINDUP_MS, YeetRouter } from "../components/lobby/yeetWindup";
+
+describe("D-41 TV fallback", () => {
+  it("keeps play and recovery clear, preserving the lobby and explicit QR snap after failure", () => {
+    expect(tvFallbackMode({ inAct: true, qrSnapped: false, recovering: false })).toBe("backdrop");
+    expect(tvFallbackMode({ inAct: false, qrSnapped: false, recovering: true })).toBe("backdrop");
+    expect(tvFallbackMode({ inAct: true, qrSnapped: true, recovering: true })).toBe("backdrop");
+    expect(tvFallbackMode({ inAct: false, qrSnapped: false, recovering: false })).toBe("qr");
+    expect(tvFallbackMode({ inAct: true, qrSnapped: true, recovering: false })).toBe("qr");
+  });
+
+  it("allows browser restoration and detaches both canvas listeners on cleanup", () => {
+    const canvas = new EventTarget();
+    const lost = vi.fn(), restored = vi.fn();
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const cleanup = listenForWebGLContext(canvas, lost, restored);
+      const event = new Event("webglcontextlost", { cancelable: true });
+      canvas.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+      expect(warn).toHaveBeenCalledOnce();
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(lost).toHaveBeenCalledOnce();
+      expect(restored).toHaveBeenCalledOnce();
+      cleanup();
+      canvas.dispatchEvent(new Event("webglcontextlost"));
+      canvas.dispatchEvent(new Event("webglcontextrestored"));
+      expect(lost).toHaveBeenCalledOnce();
+      expect(restored).toHaveBeenCalledOnce();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
+describe("D-41 scene recovery", () => {
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  function setup(supported = true) {
+    const remount = vi.fn(), fallback = vi.fn();
+    const recovery = new SceneRecovery({ supported: () => supported, remount, fallback }, { now: Date.now, setTimeout, clearTimeout });
+    return { recovery, remount, fallback };
+  }
+
+  it("waits 350ms per error, stops on the fourth and frees attempts on a rolling minute", () => {
+    const { recovery, remount, fallback } = setup();
+    for (let i = 0; i < 3; i++) {
+      recovery.sceneError();
+      expect(fallback).toHaveBeenLastCalledWith(true);
+      vi.advanceTimersByTime(349);
+      expect(remount).toHaveBeenCalledTimes(i);
+      vi.advanceTimersByTime(1);
+      expect(remount).toHaveBeenCalledTimes(i + 1);
+    }
+    recovery.sceneError();
+    expect(fallback).toHaveBeenLastCalledWith(false);
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(60_000 - 3 * 350);
+    expect(remount).toHaveBeenCalledTimes(3);
+    recovery.sceneError();
+    vi.advanceTimersByTime(350);
+    expect(remount).toHaveBeenCalledTimes(4);
+  });
+
+  it("stays in fallback without WebGL", () => {
+    const { recovery, fallback, remount } = setup(false);
+    recovery.sceneError();
+    expect(fallback).toHaveBeenCalledWith(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(remount).not.toHaveBeenCalled();
+  });
+
+  it("lets the browser restore in place without spending any of the three remounts", () => {
+    const { recovery, remount, fallback } = setup();
+    recovery.contextLost();
+    vi.advanceTimersByTime(1799);
+    recovery.contextRestored();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.advanceTimersByTime(1800);
+    expect(remount).not.toHaveBeenCalled();
+    expect(fallback).not.toHaveBeenCalled();
+    for (let i = 0; i < 3; i++) {
+      recovery.contextLost();
+      vi.advanceTimersByTime(1799);
+      expect(remount).toHaveBeenCalledTimes(i);
+      vi.advanceTimersByTime(1);
+      expect(remount).toHaveBeenCalledTimes(i + 1);
+    }
+    recovery.sceneError();
+    expect(fallback).toHaveBeenLastCalledWith(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a boundary error supersedes context loss even if the old canvas reports restoration", () => {
+    const { recovery, remount } = setup();
+    recovery.contextLost();
+    recovery.sceneError();
+    recovery.contextRestored();
+    vi.advanceTimersByTime(350);
+    expect(remount).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(["sceneError", "contextLost"] as const)("cancels %s on dispose", (event) => {
+    const { recovery, remount } = setup();
+    recovery[event]();
+    recovery.dispose();
+    expect(vi.getTimerCount()).toBe(0);
+    vi.runAllTimers();
+    expect(remount).not.toHaveBeenCalled();
+  });
+});
 
 describe("/tv chrome around the snapped QR (tvChrome)", () => {
   it("lobby: the HUD shows in 3D chaos and steps aside while snapped", () => {

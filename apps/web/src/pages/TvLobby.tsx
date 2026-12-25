@@ -23,17 +23,80 @@ import "./TvLobby.css";
 
 const LobbyScene = lazy(() => import("../components/lobby/LobbyScene"));
 
-class SceneBoundary extends Component<{ fallback: ReactNode; onFail: () => void; children: ReactNode }, { failed: boolean }> {
+export function tvFallbackMode({ inAct, qrSnapped, recovering }: { inAct: boolean; qrSnapped: boolean; recovering: boolean }) {
+  return recovering || (inAct && !qrSnapped) ? "backdrop" : "qr";
+}
+
+const MAX_RECOVERIES = 3;
+const RECOVERY_WINDOW_MS = 60_000;
+const REMOUNT_DELAY_MS = 350;
+const CONTEXT_LOST_REMOUNT_MS = 1_800;
+
+/** Share one rolling budget across boundary errors and contexts that didn't restore in place. */
+export class SceneRecovery {
+  private attempts: number[] = [];
+  private pending: { kind: "context" | "error"; timer: ReturnType<typeof setTimeout> } | null = null;
+
+  constructor(
+    private readonly actions: { supported: () => boolean; fallback: (recovering: boolean) => void; remount: () => void },
+    private readonly clock = { now: () => performance.now(), setTimeout, clearTimeout },
+  ) {}
+
+  private takeAttempt() {
+    const now = this.clock.now();
+    this.attempts = this.attempts.filter(at => now - at < RECOVERY_WINDOW_MS);
+    if (this.attempts.length >= MAX_RECOVERIES || !this.actions.supported()) return false;
+    this.attempts.push(now);
+    return true;
+  }
+
+  sceneError = () => {
+    if (this.pending?.kind === "error") return;
+    this.dispose();
+    const retry = this.takeAttempt();
+    this.actions.fallback(retry);
+    if (!retry) return;
+    const { setTimeout } = this.clock;
+    const timer = setTimeout(() => {
+      this.pending = null;
+      this.actions.remount();
+    }, REMOUNT_DELAY_MS);
+    this.pending = { kind: "error", timer };
+  };
+
+  contextLost = () => {
+    if (this.pending) return;
+    const { setTimeout } = this.clock;
+    const timer = setTimeout(() => {
+      this.pending = null;
+      if (this.takeAttempt()) this.actions.remount();
+      else this.actions.fallback(false);
+    }, CONTEXT_LOST_REMOUNT_MS);
+    this.pending = { kind: "context", timer };
+  };
+
+  contextRestored = () => {
+    if (this.pending?.kind === "context") this.dispose();
+  };
+
+  dispose() {
+    const { clearTimeout } = this.clock;
+    if (this.pending) clearTimeout(this.pending.timer);
+    this.pending = null;
+  }
+}
+
+class SceneBoundary extends Component<{ onFail: () => void; children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() {
     return { failed: true };
   }
   componentDidCatch(err: unknown) {
-    console.warn("3D lobby failed, showing the 2D lobby", err);
+    console.warn("3D lobby scene failed", err);
     this.props.onFail();
   }
   render() {
-    return this.state.failed ? this.props.fallback : this.props.children;
+    return this.state.failed ? null : this.props.children;
   }
 }
 
@@ -453,8 +516,20 @@ export function tvChrome({ qrSnapped, morph, inAct }: { qrSnapped: boolean; morp
 export default function TvLobby() {
   const scene = useRef<LobbySceneHandle | null>(null);
   const [webgl] = useState(() => typeof document !== "undefined" && hasWebGL());
-  const [sceneFailed, setSceneFailed] = useState(false);
-  const [sceneReady, setSceneReady] = useState(false);
+  const [sceneKey, setSceneKey] = useState(0);
+  const [sceneStatus, setSceneStatus] = useState<"loading" | "ready" | "waiting" | "remounting" | "failed">("loading");
+  const sceneFailed = sceneStatus === "failed" || sceneStatus === "waiting";
+  const recovering = sceneStatus === "waiting" || sceneStatus === "remounting";
+  const sceneReady = sceneStatus === "ready";
+  const [recovery] = useState(() => new SceneRecovery({
+    supported: hasWebGL,
+    fallback: retry => setSceneStatus(retry ? "waiting" : "failed"),
+    remount: () => {
+      setSceneStatus("remounting");
+      setSceneKey(key => key + 1);
+    },
+  }));
+  useEffect(() => () => recovery.dispose(), [recovery]);
   const [feed, setFeed] = useState<FeedEntry[]>([]);
   const [lastSfx, setLastSfx] = useState<SoundboardClipId | "">("");
   const [yeets, setYeets] = useState(0);
@@ -631,7 +706,7 @@ export default function TvLobby() {
   const membersById = useMemo<Record<string, LobbyMember>>(() => Object.fromEntries((roomPlayers ?? []).map((p) => [p.memberId, p])), [roomPlayers]);
 
   const onRiders = useCallback((ids: string[]) => setRiders((prev) => updateRiders(prev, ids, Date.now())), []);
-  const onReady = useCallback(() => setSceneReady(true), []);
+  const onReady = useCallback(() => setSceneStatus("ready"), []);
   const onMorph = useCallback((m: QrMorphState) => setMorph(m), []);
 
   useEffect(() => {
@@ -676,10 +751,14 @@ export default function TvLobby() {
   useEffect(() => {
     if (!qrSnapped) splatGag.qrSnapped(false);
   }, [qrSnapped, splatGag]);
-  const { lobbyHud, actAside } = tvChrome({ qrSnapped, morph, inAct: !!actShow });
   const show3D = webgl && !sceneFailed;
+  // A failed scene can no longer report the end of a QR release animation.
+  const { lobbyHud, actAside } = tvChrome({ qrSnapped, morph: show3D && !recovering ? morph : "chaos", inAct: !!actShow });
+  const mode = tvFallbackMode({ inAct: !!actShow, qrSnapped, recovering });
 
-  const flat2D = room ? (
+  const flat2D = mode === "backdrop" ? (
+    <div className="rr-tv-fallback is-act" data-testid="tv-fallback-stage" aria-hidden />
+  ) : room ? (
     <div className="rr-tv-fallback">
       <MiniQr text={room.joinUrl} size={320} label={`Scan to join: ${room.joinUrl}`} testId="tv-fallback-qr" />
       <p className="rr-tv-fallback-hint rr-tv-card">The 3D lobby needs WebGL — scan the code to join anyway!</p>
@@ -739,8 +818,8 @@ export default function TvLobby() {
         </div>
       )}
       <div className="rr-tv-canvas">
-        {room && show3D ? (
-          <SceneBoundary fallback={flat2D} onFail={() => setSceneFailed(true)}>
+        {room && show3D && (
+          <SceneBoundary key={sceneKey} onFail={recovery.sceneError}>
             <Suspense fallback={null}>
               <LobbyScene
                 players={players}
@@ -753,15 +832,16 @@ export default function TvLobby() {
                 onRiders={onRiders}
                 onMorph={onMorph}
                 onReady={onReady}
+                onContextLost={recovery.contextLost}
+                onContextRestored={recovery.contextRestored}
                 onSfx={playSfx}
                 cue={stageCue}
                 onPhoto={onPhoto}
               />
             </Suspense>
           </SceneBoundary>
-        ) : (
-          flat2D
         )}
+        {room && (!show3D || recovering) && flat2D}
       </div>
 
       {/* Like the dock and mini-QR, the title card steps aside while the QR is snapped flat (clear quiet zone). */}

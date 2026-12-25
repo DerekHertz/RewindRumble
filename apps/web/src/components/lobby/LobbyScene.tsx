@@ -95,7 +95,14 @@ function SlabBody({ joinUrl, snapped, still }: { joinUrl: string; snapped: boole
   const shapes = useMemo(() => slabColliders(city), [city]);
   const pos = useMemo(() => new THREE.Vector3(), []);
   useEffect(() => {
-    for (const c of colliders.current) c?.setEnabled(!snapped);
+    const refs = colliders.current;
+    return () => { refs.length = 0; };
+  }, []);
+  useEffect(() => {
+    colliders.current.length = shapes.length;
+    for (const c of colliders.current) {
+      if (c?.isValid()) c.setEnabled(!snapped);
+    }
   }, [snapped, shapes]);
   useFrame(({ clock }) => {
     pos.copy(SLAB_POSE.position);
@@ -913,7 +920,28 @@ function World({
 
 const noop = () => {};
 
-export default function LobbyScene({ expectedPlayers, ...props }: LobbyStageProps) {
+export function listenForWebGLContext(canvas: EventTarget, onLost?: () => void, onRestored?: () => void) {
+  const lost = (event: Event) => {
+    event.preventDefault();
+    console.warn("3D lobby lost its WebGL context, waiting for restoration");
+    onLost?.();
+  };
+  const restored = () => onRestored?.();
+  canvas.addEventListener("webglcontextlost", lost);
+  canvas.addEventListener("webglcontextrestored", restored);
+  return () => {
+    canvas.removeEventListener("webglcontextlost", lost);
+    canvas.removeEventListener("webglcontextrestored", restored);
+  };
+}
+
+function WebGLContextGuard({ onLost, onRestored }: { onLost?: () => void; onRestored?: () => void }) {
+  const gl = useThree((s) => s.gl);
+  useEffect(() => listenForWebGLContext(gl.domElement, onLost, onRestored), [gl, onLost, onRestored]);
+  return null;
+}
+
+export default function LobbyScene({ expectedPlayers, onContextLost, onContextRestored, ...props }: LobbyStageProps) {
   // The deck only ever grows within a mount: a phone dropping out never shrinks the floor under the crowd.
   const peak = useRef(1);
   peak.current = Math.max(peak.current, deckScaleFor(Math.max(props.players.length, expectedPlayers ?? 0)));
@@ -931,6 +959,7 @@ export default function LobbyScene({ expectedPlayers, ...props }: LobbyStageProp
       gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
       camera={{ position: CAMERA_POSITION.toArray(), zoom: 36, near: 1, far: 400 }}
     >
+      <WebGLContextGuard onLost={onContextLost} onRestored={onContextRestored} />
       <StageCamera target={camera.target} viewHeight={camera.viewHeight} shake={shake} />
       <SkyClouds aspect={16 / 9} center={CAMERA_TARGET} />
       <Suspense fallback={null}>
