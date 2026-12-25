@@ -32,7 +32,9 @@ it("uses a stable focal point, 12-second zoom and three discrete steps for reduc
   const css = readFileSync(new URL("../acts.css", import.meta.url), "utf8");
   expect(css).toMatch(/data-zoom="true"[^}]+rr-zoom-out 12s/);
   expect(css).toMatch(/@keyframes rr-zoom-out\s*\{\s*from \{ transform: scale\(4\); }\s*to \{ transform: scale\(1\); }/);
-  expect(css).toMatch(/prefers-reduced-motion: reduce\)\s*\{\s*\.rr-zoom-frame[^}]+steps\(3, end\)/);
+  const reduced = css.match(/prefers-reduced-motion: reduce\)\s*\{\s*\.rr-zoom-frame\[data-zoom="true"\] img\s*\{([^}]*)}/)?.[1];
+  expect(reduced).toContain("animation-timing-function: steps(3, end)");
+  expect(reduced).toContain("animation-duration: 12s !important");
 });
 
 it("keeps the hand private on seat changes and disables exactly the author's own entry", () => {

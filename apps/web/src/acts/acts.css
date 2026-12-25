@@ -552,7 +552,11 @@
   to { transform: scale(1); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .rr-zoom-frame[data-zoom="true"] img { animation-timing-function: steps(3, end); }
+  .rr-zoom-frame[data-zoom="true"] img {
+    /* Keep the timed clues visible despite the global reduced-motion reset. */
+    animation-duration: 12s !important;
+    animation-timing-function: steps(3, end);
+  }
 }
 .rr-photo-grid {
   display: grid;
