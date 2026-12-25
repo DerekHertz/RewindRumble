@@ -2551,7 +2551,7 @@ impl ShowDeck {
         }).collect();
         let award_count = photos.len().saturating_sub(2).clamp(1, 4);
         let mut award_photos = shuffled(photos.clone(), mix(nonce, "act1-photos"));
-        let meme_photos = award_photos.split_off(photos.len().min(award_count * 4));
+        let split = award_count * 4; let meme_photos = if split < award_photos.len() { award_photos.split_off(split) } else { Vec::new() };
         let mut receipts = Vec::new();
         let photo_round = |index, kind, title: &str, choices, key| ChoiceRound {
             id: rid("a1", index), kind, title: title.into(), choices, key, media: None, prompt_id: None,
@@ -2559,14 +2559,14 @@ impl ShowDeck {
         };
         if photos.len() >= 2 {
             let awards = ["Best Album Cover of 2026", "Most Chaotic Energy", "Needs the Most Explanation", "Purest Wholesome Vibe"];
-            for (i, title) in awards.into_iter().take(award_count).enumerate() {
+            for (i, title) in (0..award_count).zip(awards) {
                 let start = i * 4 % award_photos.len();
                 let choices = photo_choices(award_photos[start..].iter().chain(&award_photos[..start]));
                 receipts.push(photo_round(receipts.len(), RoundKind::PhotoAward, title, choices, AnswerKey::Majority));
             }
             let prompts = ["When someone says “one more family photo”", "Me pretending I know what’s going on",
                 "When the family group chat goes quiet", "POV: you’re about to make a questionable decision"];
-            for title in prompts.into_iter().take(photos.len() / 2) {
+            for (title, _) in prompts.into_iter().zip(photos.chunks_exact(2)) {
                 let seed = mix(nonce, &rid("a1", receipts.len()));
                 receipts.push(photo_round(receipts.len(), RoundKind::PhotoMeme, title, vec![], AnswerKey::Meme { seed }));
             }
