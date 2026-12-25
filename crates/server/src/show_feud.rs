@@ -326,23 +326,6 @@ fn team_index(team: FeudTeam) -> usize {
     }
 }
 
-/// Deals every seat without a team to the smaller one (Gold on a tie), in
-/// join order, so the first board splits the room alternately. `true` if any
-/// seat was dealt.
-pub(super) fn deal_new_seats(teams: &mut BTreeMap<String, FeudTeam>, seats: &[SeatRef]) -> bool {
-    let mut moved = false;
-    for s in seats {
-        if teams.contains_key(&s.id) {
-            continue;
-        }
-        let gold = teams.values().filter(|t| **t == FeudTeam::Gold).count();
-        let coral = teams.len() - gold;
-        teams.insert(s.id.clone(), if gold <= coral { FeudTeam::Gold } else { FeudTeam::Coral });
-        moved = true;
-    }
-    moved
-}
-
 fn board_parts(round: &ChoiceRound) -> Option<(&[FeudBoardAnswer], Option<&str>)> {
     match &round.key {
         AnswerKey::Board { answers, author, .. } => Some((answers, author.as_deref())),
@@ -351,6 +334,24 @@ fn board_parts(round: &ChoiceRound) -> Option<(&[FeudBoardAnswer], Option<&str>)
 }
 
 impl Run {
+    /// Shuffle only undealt seats, then fill the smaller team (Gold on a tie).
+    pub(super) fn deal_new_seats(&mut self, seats: &[SeatRef]) -> bool {
+        let teams = &mut self.feud_teams;
+        let undealt: Vec<_> = seats.iter().filter(|s| !teams.contains_key(&s.id)).collect();
+        if undealt.is_empty() {
+            return false;
+        }
+        let mut gold = teams.values().filter(|t| **t == FeudTeam::Gold).count();
+        for seat in shuffled(undealt, mix(self.deck.coop_seed, "feud-teams:init")) {
+            let team = if gold <= teams.len() - gold { FeudTeam::Gold } else { FeudTeam::Coral };
+            if let std::collections::btree_map::Entry::Vacant(slot) = teams.entry(seat.id.clone()) {
+                slot.insert(team);
+                gold += usize::from(team == FeudTeam::Gold);
+            }
+        }
+        true
+    }
+
     /// `team`'s members right now (connected or not), by seat id.
     pub(super) fn team_members(&self, team: FeudTeam) -> BTreeSet<String> {
         self.feud_teams.iter().filter(|(_, t)| **t == team).map(|(s, _)| s.clone()).collect()
@@ -493,7 +494,7 @@ impl Run {
 
     /// GM "🔄 Swap Rep": `team`'s buzzer goes to the next eligible teammate.
     pub(super) fn swap_rep(&mut self, team: FeudTeam, ctx: &ShowCtx) -> Result<(), ShowError> {
-        deal_new_seats(&mut self.feud_teams, ctx.seats);
+        self.deal_new_seats(ctx.seats);
         let Some(locked) = self.rep_race(ctx.seats) else { return Err(ShowError::InvalidInput("Swap the rep before anyone buzzes")) };
         self.refresh_reps(ctx.seats);
         let cur = self.reps()[team_index(team)].clone();
@@ -544,7 +545,7 @@ impl Run {
             self.refresh_reps(ctx.seats);
             return Ok(());
         }
-        deal_new_seats(&mut self.feud_teams, ctx.seats);
+        self.deal_new_seats(ctx.seats);
         let roster = [self.team_members(FeudTeam::Gold), self.team_members(FeudTeam::Coral)];
         let members = |t: FeudTeam| roster[team_index(t)].clone();
         let (rs, answers) = self.board_mut()?;
@@ -715,8 +716,8 @@ impl ShowEngine {
         if rs.feud.as_ref().is_none_or(|p| p.stage != FeudStage::Faceoff) {
             return Ok(Outcome::Unchanged);
         }
-        deal_new_seats(&mut run.feud_teams, ctx.seats);
-        deal_new_seats(&mut run.feud_teams, std::slice::from_ref(seat));
+        run.deal_new_seats(ctx.seats);
+        run.deal_new_seats(std::slice::from_ref(seat));
         let refreshed = run.refresh_reps(ctx.seats);
         let team = run.feud_teams[&seat.id];
         if run.reps()[team_index(team)].as_deref() != Some(seat.id.as_str()) {

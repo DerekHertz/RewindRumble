@@ -24,7 +24,7 @@ use super::{
     clean_text, mix, shuffled, AnswerKey, ChoiceRound, Outcome, QuizAct, QuizStage, RevealData, RoundState, RoundStep, Run, Scored, SeatRef, ShowCtx,
     ShowEngine, ShowError, ShowGmCommand, ShowMedia, Stage,
 };
-use super::feud_play::{deal_new_seats, FeudTeam, FeudTeamScores, FeudTeams, TeamCredits};
+use super::feud_play::{FeudTeam, FeudTeamScores, FeudTeams, TeamCredits};
 use crate::model::{AssignedAct, MediaKind, PromptCategory, SubmissionItem, SubmissionStatus, SurveyQuestionKind};
 
 /// The value of each row (one clue per category per row).
@@ -778,7 +778,7 @@ impl Run {
     }
 
     pub(super) fn jeopardy_command(&mut self, cmd: &ShowGmCommand, ctx: &ShowCtx) -> Result<(), ShowError> {
-        deal_new_seats(&mut self.feud_teams, ctx.seats);
+        self.deal_new_seats(ctx.seats);
         let roster = [self.team_members(FeudTeam::Gold), self.team_members(FeudTeam::Coral)];
         let members = |t: FeudTeam| roster[usize::from(t == FeudTeam::Coral)].clone();
         let mut finish = false;
@@ -1074,7 +1074,7 @@ impl ShowEngine {
         if rs.jeopardy.as_ref().is_none_or(|p| !p.reps_live()) {
             return Ok(Outcome::Unchanged);
         }
-        deal_new_seats(&mut run.feud_teams, ctx.seats);
+        run.deal_new_seats(ctx.seats);
         let refreshed = run.refresh_reps(ctx.seats);
         let locked = run.jeopardy_locked(ctx.seats);
         let Stage::Quiz(_, QuizStage::Round(RoundState { jeopardy: Some(p), .. })) = &mut run.stage else { return Err(ShowError::WrongStep) };

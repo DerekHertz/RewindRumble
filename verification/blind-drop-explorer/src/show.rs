@@ -5771,8 +5771,8 @@ async fn act3_phases(world: &World) -> Vec<Option<HotSeatPhase>> {
     out
 }
 
-/// DER-77 (SH15 reps / SH16) controls. A guest joins (Gold: Alice + Gus,
-/// Coral: Bob), then on Personal Jeopardy: a clue opens (its subject's phone
+/// DER-77 (SH15 reps / SH16) controls. A guest joins (two on Gold, one
+/// on Coral), then on Personal Jeopardy: a clue opens (its subject's phone
 /// is told), the non-rep's buzz is refused, the Gold rep buzzes and answers
 /// wrong, the rebound misses; Gold's rep is swapped, buzzes and is right;
 /// End Jeopardy pays Gold; a replay (#v2) of a board with points on it pays
@@ -5792,8 +5792,8 @@ async fn jeopardy_self_check(world: &World) -> Vec<String> {
         .collect();
     let mut seen: Vec<(SOp, ShowStateSnapshot, ShowStateSnapshot)> = Vec::new();
     for (i, op) in walk.iter().copied().enumerate() {
-        // Swap needs two eligible Gold reps. A shuffled clue about Alice
-        // excludes her, so select a subject-free square for this control.
+        // Swap needs two eligible Gold reps. Select a subject-free square
+        // so neither player on Gold is locked out.
         let op = if matches!(walk.get(i + 1), Some(SOp::BuzzRepStale)) {
             let board = lobby::host_cues(state).await.jeopardy_board.unwrap();
             let square = board.categories.iter().enumerate().find_map(|(c, col)| {
@@ -5827,7 +5827,7 @@ async fn jeopardy_self_check(world: &World) -> Vec<String> {
     }
     let swapped = at(SOp::SwapRep(false), 0).map(|i| (reps_of(&seen[i].1), reps_of(&seen[i].2)));
     if !swapped.as_ref().is_some_and(|(b, a)| b[0].is_some() && a[0].is_some() && b[0] != a[0]) {
-        fails.push(format!("SH15/SH16 control: Swap Rep did not hand Gold's buzzer to Gus/Alice: {swapped:?}"));
+        fails.push(format!("SH15/SH16 control: Swap Rep did not hand Gold's buzzer to the other teammate: {swapped:?}"));
     }
     let reveals: Vec<RevealData> = seen
         .iter()
